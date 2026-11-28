@@ -1,11 +1,14 @@
 package mcpjack
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"reflect"
 	"strings"
@@ -14,6 +17,7 @@ import (
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/client"
+	"github.com/PHPCraftdream/ssjack/internal/mcpflow"
 )
 
 type signer struct {
@@ -39,6 +43,25 @@ func fixture(t *testing.T, route http.RoundTripper) (*Adapter, *signer) {
 		t.Fatal(err)
 	}
 	return ad, s
+}
+
+func TestOversizedInvokeAndCallRefuseBeforeSignerOrRoute(t *testing.T) {
+	var routes int
+	a, s := fixture(t, routeFunc(func(*http.Request) (*http.Response, error) {
+		routes++
+		return nil, errors.New("unexpected route")
+	}))
+	oversized := strings.Repeat("x", mcpflow.MaxRequest)
+	var out map[string]any
+	if err := a.Invoke(context.Background(), "tools/list", map[string]any{"large": oversized}, &out); err != ErrCall {
+		t.Fatalf("oversized Invoke error = %v, want %v", err, ErrCall)
+	}
+	if err := a.Call(context.Background(), "ordinary", map[string]any{"large": oversized}, &out); err != ErrCall {
+		t.Fatalf("oversized Call error = %v, want %v", err, ErrCall)
+	}
+	if s.calls != 0 || routes != 0 {
+		t.Fatalf("signer calls=%d route calls=%d, want 0", s.calls, routes)
+	}
 }
 
 func TestCallVerifiesAndRefusesJackToolsBeforeNetwork(t *testing.T) {
@@ -87,6 +110,92 @@ func TestCallVerifiesAndRefusesJackToolsBeforeNetwork(t *testing.T) {
 		t.Fatalf("route calls %d", calls)
 	}
 }
+
+func TestSignedInvokePreservesNumbers(t *testing.T) {
+	serverPub, serverPriv, _ := ed25519.GenerateKey(rand.Reader)
+	userPub, userPriv, _ := ed25519.GenerateKey(rand.Reader)
+	var observed string
+	route := routeFunc(func(req *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(req.Body)
+		observed = string(body)
+		response := []byte(`{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"ok":true}}}`)
+		auth, _ := jack.ParseRequestAuth(req.Header.Values("Jack-Auth"))
+		ts := time.Now().Unix()
+		sig := ed25519.Sign(serverPriv, []byte(jack.ResponseSigningString(200, auth.Sig, jack.KeyID(serverPub), ts, response)))
+		h := make(http.Header)
+		h.Set("Jack-Auth", jack.FormatResponseAuth(jack.ResponseAuth{Kid: jack.KeyID(serverPub), TS: ts, Sig: jack.EncodeBase64URL(sig)}))
+		return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(strings.NewReader(string(response))), Request: req}, nil
+	})
+	a, err := New(Config{Endpoint: "https://gateway.example/mcp", Audience: "numbers", ServerKey: serverPub, Signer: &signer{private: userPriv, public: userPub}, Route: route, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	if err := a.Invoke(context.Background(), "tools/call", map[string]any{"name": "numbers", "arguments": map[string]any{"big": json.Number("9007199254740993"), "decimal": json.Number("1.234567890123456789"), "exponent": json.Number("1.2e+30")}}, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, exact := range []string{`9007199254740993`, `1.234567890123456789`, `1.2e+30`} {
+		if !strings.Contains(observed, exact) {
+			t.Fatalf("request %s lost number %s", observed, exact)
+		}
+	}
+}
+
+func TestCallClassifiesActualLoopbackUncertainty(t *testing.T) {
+	serverPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userPub, userPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var routes int
+	peerDone := make(chan error, 1)
+	route, err := NewLoopbackRoute("127.0.0.1:8185", func(context.Context, string, string) (net.Conn, error) {
+		clientConn, peerConn := net.Pipe()
+		go func() {
+			defer peerConn.Close()
+			req, readErr := http.ReadRequest(bufio.NewReader(peerConn))
+			if readErr != nil {
+				peerDone <- readErr
+				return
+			}
+			defer req.Body.Close()
+			if _, readErr = io.Copy(io.Discard, req.Body); readErr != nil {
+				peerDone <- readErr
+				return
+			}
+			routes++
+			peerDone <- nil
+		}()
+		return clientConn, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(Config{Endpoint: "http://127.0.0.1:8185/mcp", Audience: "uncertain", ServerKey: serverPub, Signer: &signer{private: userPriv, public: userPub}, Route: route, Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Call(context.Background(), "ordinary.echo", map[string]any{}, nil); err != ErrUncertain {
+		t.Fatalf("Call error = %v, want %v", err, ErrUncertain)
+	}
+	select {
+	case peerErr := <-peerDone:
+		if peerErr != nil {
+			t.Fatalf("peer: %v", peerErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("peer goroutine did not exit")
+	}
+	if routes != 1 {
+		t.Fatalf("route requests = %d, want exactly one", routes)
+	}
+}
+
 func TestCallClassifiesSignedRejection(t *testing.T) {
 	serverPub, serverPriv, _ := ed25519.GenerateKey(rand.Reader)
 	userPub, userPriv, _ := ed25519.GenerateKey(rand.Reader)
@@ -125,6 +234,7 @@ func TestRouteFailureOneAttemptAndNilRoute(t *testing.T) {
 		t.Fatalf("nil route accepted: %v", err)
 	}
 }
+
 func TestHTTPPolicyAndRedirectRefusal(t *testing.T) {
 	userPub, userPriv, _ := ed25519.GenerateKey(rand.Reader)
 	serverPub, _, _ := ed25519.GenerateKey(rand.Reader)
@@ -398,8 +508,45 @@ func TestRouteBodyErrorCannotImpersonateSignedRejection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = a.Call(context.Background(), "svc.run", nil, nil); err != ErrRoute || strings.Contains(err.Error(), "sensitive") {
-		t.Fatalf("route body error class = %v, want %v", err, ErrRoute)
+	if err = a.Call(context.Background(), "svc.run", nil, nil); err != ErrUncertain || strings.Contains(err.Error(), "sensitive") {
+		t.Fatalf("route body error class = %v, want %v", err, ErrUncertain)
+	}
+}
+
+func TestInvokeValidatesResponseEnvelope(t *testing.T) {
+	serverPub, serverPriv, _ := ed25519.GenerateKey(rand.Reader)
+	userPub, userPriv, _ := ed25519.GenerateKey(rand.Reader)
+	validResult := `"jsonrpc":"2.0","id":1,"result":{"ok":true}`
+	for _, tc := range []struct {
+		name string
+		body string
+		want error
+	}{
+		{"valid result", `{` + validResult + `}`, nil},
+		{"missing jsonrpc result", `{"id":1,"result":{"ok":true}}`, ErrCall},
+		{"wrong jsonrpc result", `{"jsonrpc":"1.0","id":1,"result":{"ok":true}}`, ErrCall},
+		{"missing jsonrpc error", `{"id":1,"error":{"code":-1,"message":"no"}}`, ErrCall},
+		{"wrong jsonrpc error", `{"jsonrpc":false,"id":1,"error":{"code":-1,"message":"no"}}`, ErrCall},
+		{"extra envelope key", `{` + validResult + `,"extra":true}`, ErrCall},
+		{"valid JSON-RPC error", `{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"remote detail"}}`, ErrCall},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			route := signedRoute(jack.KeyID(serverPub), serverPriv, http.StatusOK, []byte(tc.body))
+			a, err := New(Config{Endpoint: "https://gateway.example/mcp", Audience: "envelope", ServerKey: serverPub, Signer: &signer{private: userPriv, public: userPub}, Route: route, Timeout: time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out struct {
+				OK bool `json:"ok"`
+			}
+			err = a.Invoke(context.Background(), "tools/list", map[string]any{}, &out)
+			if err != tc.want {
+				t.Fatalf("Invoke error = %v, want %v", err, tc.want)
+			}
+			if tc.want == nil && !out.OK {
+				t.Fatal("valid result was not decoded")
+			}
+		})
 	}
 }
 

@@ -92,8 +92,13 @@ func (r *loopbackRoute) RoundTrip(req *http.Request) (*http.Response, error) {
 			delete(copyReq.Header, key)
 		}
 	}
-	// After the first write the server may have acted: every failure is uncertain.
-	if err := copyReq.Write(conn); err != nil {
+	// A failed write before any bytes reached the peer is definite; after the
+	// first byte the peer may have acted, so it is uncertain.
+	counted := &countingWriter{Writer: conn}
+	if err := copyReq.Write(counted); err != nil {
+		if counted.written == 0 {
+			return nil, errLoopbackRoute
+		}
 		return nil, errLoopbackUncertain
 	}
 	reader := &headerBoundReader{r: conn, left: maxLoopbackResponseHeaderBytes}
@@ -106,6 +111,17 @@ func (r *loopbackRoute) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp.Body = &connectionBody{ReadCloser: resp.Body, conn: conn, stop: stopClose}
 	owned = true
 	return resp, nil
+}
+
+type countingWriter struct {
+	io.Writer
+	written int64
+}
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	w.written += int64(n)
+	return n, err
 }
 
 type headerBoundReader struct {
@@ -150,7 +166,7 @@ func (b *connectionBody) Read(p []byte) (int, error) {
 	} else if err != nil {
 		b.stop()
 		_ = b.conn.Close()
-		return n, errLoopbackRoute
+		return n, errLoopbackUncertain
 	}
 	return n, err
 }

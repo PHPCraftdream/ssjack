@@ -269,6 +269,51 @@ func TestAdapterSignedResponseAndRedirectFailClosed(t *testing.T) {
 	}
 }
 
+func TestLoopbackOversizeResponseClosesPeerAndJoins(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	defer serverConn.Close()
+	route, err := NewLoopbackRoute("127.0.0.1:8080", func(context.Context, string, string) (net.Conn, error) { return clientConn, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerDone := make(chan error, 1)
+	go func() {
+		defer serverConn.Close()
+		_, err := http.ReadRequest(bufio.NewReader(serverConn))
+		if err != nil {
+			peerDone <- err
+			return
+		}
+		_, err = io.WriteString(serverConn, "HTTP/1.1 200 OK\r\nContent-Length: "+strconv.Itoa(maxResponseBytes+1)+"\r\n\r\n"+strings.Repeat("x", maxResponseBytes+1))
+		if err != nil {
+			peerDone <- err
+			return
+		}
+		var b [1]byte
+		_, err = serverConn.Read(b[:])
+		peerDone <- err
+	}()
+	limiter := &responseLimit{next: route}
+	req, _ := http.NewRequest("GET", "http://127.0.0.1:8080/", nil)
+	resp, err := limiter.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, readErr := io.Copy(io.Discard, resp.Body)
+	if !errors.Is(readErr, errResponseLimit) {
+		t.Fatalf("oversize body read error = %v, want response limit", readErr)
+	}
+	_ = resp.Body.Close()
+	select {
+	case err := <-peerDone:
+		if err == nil {
+			t.Fatal("peer connection remained open after oversize response")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("peer goroutine did not observe close and join")
+	}
+}
+
 func TestLoopbackRoundTripCancellationWhileWaitingForHeaders(t *testing.T) {
 	clientConn, serverConn := net.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -367,23 +412,34 @@ func TestLoopbackCloseAndCancellationCloseConnection(t *testing.T) {
 func TestLoopbackDialAndWriteFailuresAreFixedAndNotRetried(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		dial func() (net.Conn, net.Conn)
+		mode string
 		want error
 	}{
-		{name: "dial", dial: func() (net.Conn, net.Conn) { return nil, nil }, want: errLoopbackRoute},
-		{name: "write", dial: func() (net.Conn, net.Conn) {
-			client, peer := net.Pipe()
-			go peer.Close()
-			return client, peer
-		}, want: errLoopbackUncertain},
+		{name: "dial", mode: "dial", want: errLoopbackRoute},
+		{name: "after request", mode: "after", want: errLoopbackUncertain},
+		{name: "mid header", mode: "header", want: errLoopbackUncertain},
+		{name: "truncated body", mode: "body", want: errLoopbackUncertain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			var server net.Conn
 			route, err := NewLoopbackRoute("127.0.0.1:8080", func(context.Context, string, string) (net.Conn, error) {
 				calls++
-				client, peer := tc.dial()
+				if tc.mode == "dial" {
+					return nil, errors.New("private dial detail")
+				}
+				client, peer := net.Pipe()
 				server = peer
+				go func() {
+					defer peer.Close()
+					_, _ = http.ReadRequest(bufio.NewReader(peer))
+					switch tc.mode {
+					case "header":
+						_, _ = io.WriteString(peer, "HTTP/1.1 200 OK\r\nContent-Length:")
+					case "body":
+						_, _ = io.WriteString(peer, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort")
+					}
+				}()
 				return client, nil
 			})
 			if err != nil {
@@ -393,7 +449,12 @@ func TestLoopbackDialAndWriteFailuresAreFixedAndNotRetried(t *testing.T) {
 				defer server.Close()
 			}
 			req, _ := http.NewRequest("POST", "http://127.0.0.1:8080/", strings.NewReader(strings.Repeat("x", 1024)))
-			if _, err := route.RoundTrip(req); err != tc.want {
+			resp, err := route.RoundTrip(req)
+			if tc.mode == "body" && err == nil {
+				_, err = io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+			}
+			if err != tc.want {
 				t.Fatalf("error=%v want %v", err, tc.want)
 			}
 			if calls != 1 {
@@ -410,7 +471,7 @@ func TestConnectionBodyMapsInjectedErrors(t *testing.T) {
 		readErr, closeErr   error
 		wantRead, wantClose error
 	}{
-		{name: "read", readErr: boom, wantRead: errLoopbackRoute},
+		{name: "read", readErr: boom, wantRead: errLoopbackUncertain},
 		{name: "close", closeErr: boom, wantClose: errLoopbackRoute},
 		{name: "eof", readErr: io.EOF, wantRead: io.EOF},
 	} {

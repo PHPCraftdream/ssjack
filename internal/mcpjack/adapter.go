@@ -30,6 +30,7 @@ const (
 	ErrSignedRejection ErrorClass = "signed_rejection"
 	ErrForbiddenTool   ErrorClass = "forbidden_tool"
 	ErrCall            ErrorClass = "call_failed"
+	ErrUncertain       ErrorClass = "outcome_uncertain"
 )
 
 func (e ErrorClass) Error() string { return string(e) }
@@ -56,6 +57,7 @@ func New(cfg Config) (*Adapter, error) {
 		return nil, ErrInvalidConfig
 	}
 	key := append([]byte(nil), cfg.ServerKey...)
+	// Legacy mode omits gateway initialization; provisioned-gateway compatibility is unverified.
 	httpClient := &http.Client{Transport: &responseLimit{next: cfg.Route}}
 	c, err := client.NewClient(client.Config{BaseURL: cfg.Endpoint, Aud: cfg.Audience, ServerKey: key, Signer: cfg.Signer, HTTP: httpClient, Era: client.EraLegacy})
 	if err != nil {
@@ -81,6 +83,9 @@ type responseLimit struct{ next http.RoundTripper }
 func (l *responseLimit) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := l.next.RoundTrip(req)
 	if err != nil {
+		if errors.Is(err, errLoopbackUncertain) {
+			return nil, err
+		}
 		return nil, errRouteFailure
 	}
 	if resp == nil || resp.Body == nil {
@@ -108,7 +113,7 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 		return n, errResponseLimit
 	}
 	if err != nil && err != io.EOF {
-		return n, errRouteFailure
+		return n, errLoopbackUncertain
 	}
 	return n, err
 }
@@ -126,11 +131,17 @@ func (a *Adapter) Call(ctx context.Context, name string, arguments any, out any)
 	if forbidden(name) {
 		return ErrForbiddenTool
 	}
+	if !requestWithinLimit(map[string]any{"name": name, "arguments": arguments}) {
+		return ErrCall
+	}
 	callCtx, cancel := context.WithTimeout(ctx, a.timeout)
 	defer cancel()
 	err := a.client.CallTool(callCtx, name, arguments, out)
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, errLoopbackUncertain) {
+		return ErrUncertain
 	}
 	var httpErr *client.HTTPError
 	if errors.As(err, &httpErr) {
