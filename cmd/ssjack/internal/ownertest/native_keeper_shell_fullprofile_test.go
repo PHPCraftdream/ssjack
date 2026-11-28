@@ -40,6 +40,13 @@ const (
 	nativeInteractiveUnlockFailure   nativeChildFailure = "interactive-cli-unlock"
 )
 
+// nativeChildNoTerminalProbe keeps Bubble Tea from sending its startup
+// capability queries (synchronized output and unicode core mode requests) in
+// the native children: their replies reach the child as input at the moment
+// the test sends its first key, an input source the test does not control.
+// Bubble Tea skips the probe when SSH_TTY is set outside Windows Terminal.
+const nativeChildNoTerminalProbe = "SSH_TTY=ssjack-native-test"
+
 // nativeChildTrace returns the fixed-vocabulary event trace of a cancelled or
 // unfinished owner command, restricted to the characters that vocabulary uses.
 func nativeChildTrace(err error) string {
@@ -189,7 +196,7 @@ func nativeKeeperCycles(t *testing.T, ctx context.Context, path string, password
 					environment = append(environment, entry)
 				}
 			}
-			environment = append(environment, "TERM=xterm-256color", "NO_COLOR=1", "SSJACK_OWNER_KEEPER_CHILD=1", "SSJACK_OWNER_TUI_CHILD=1", "SSJACK_OWNER_TUI_CHILD_SECONDS=600")
+			environment = append(environment, "TERM=xterm-256color", "NO_COLOR=1", nativeChildNoTerminalProbe, "SSJACK_OWNER_KEEPER_CHILD=1", "SSJACK_OWNER_TUI_CHILD=1", "SSJACK_OWNER_TUI_CHILD_SECONDS=600")
 			arguments := []string{"-test.run=^TestNativeKeeperProcessChild$", "--", "--vault", path, "--server", name, "--account", "main"}
 			if cycle == "bypass" {
 				arguments = append(arguments, "--no-output-filter")
@@ -590,7 +597,7 @@ func nativeHumanSSHAcceptance(t *testing.T, diagnostics *testing.T, ctx context.
 			environment = append(environment, entry)
 		}
 	}
-	environment = append(environment, "TERM=xterm-256color", "NO_COLOR=1", "SSJACK_OWNER_NATIVE_TUI_CHILD=1", "SSJACK_OWNER_TUI_CHILD=1")
+	environment = append(environment, "TERM=xterm-256color", "NO_COLOR=1", nativeChildNoTerminalProbe, "SSJACK_OWNER_NATIVE_TUI_CHILD=1", "SSJACK_OWNER_TUI_CHILD=1")
 	trace.attach(t, ctx, ownerterminal.Command{Executable: executable, UnixBridge: bridge, Directory: t.TempDir(), Environment: environment,
 		Args: []string{"-test.run=^TestNativeInteractiveProcessChild$", "--", "--vault", path, "--interactive"}})
 	trace.addInteractiveTerminalFailureMarkers()

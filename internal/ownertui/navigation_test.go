@@ -862,7 +862,7 @@ func TestSecretEventNamesEveryOutcomeWithAFixedLabel(t *testing.T) {
 			t.Fatalf("secretEvent(%v)=%q want %q", tc.err, got, tc.want)
 		}
 	}
-	for name, want := range map[string]string{"tab": "tab", "ctrl+c": "ctrl+c", "enter": "enter", "x": "key", "A": "key", "space": "key"} {
+	for name, want := range map[string]string{"tab": "tab", "ctrl+c": "ctrl+c", "enter": "enter", "x": "rune", "A": "rune", "$": "rune", "alt+[": "alt-key", "ctrl+x": "ctrl-key", "space": "key", "f1": "key"} {
 		if got := keyEvent(name); got != want {
 			t.Fatalf("keyEvent(%q)=%q want %q", name, got, want)
 		}

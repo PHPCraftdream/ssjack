@@ -772,7 +772,7 @@ func nativeOwnerCommandAcceptance(t *testing.T, diagnostics *testing.T, ctx cont
 			if mode == "cancel" {
 				cancelled = "1"
 			}
-			environment = append(environment, "TERM=xterm-256color", "NO_COLOR=1", "SSJACK_OWNER_NATIVE_CHILD=1", "SSJACK_OWNER_COMMAND_CHILD=1", "SSJACK_OWNER_COMMAND_CANCEL="+cancelled)
+			environment = append(environment, "TERM=xterm-256color", "NO_COLOR=1", nativeChildNoTerminalProbe, "SSJACK_OWNER_NATIVE_CHILD=1", "SSJACK_OWNER_COMMAND_CHILD=1", "SSJACK_OWNER_COMMAND_CANCEL="+cancelled)
 			trace = startNativeTerminal(t, diagnostics, lifetime, "native owner command "+mode, ownerterminal.Command{Executable: executable, UnixBridge: bridge, Environment: environment,
 				Args: []string{"-test.run=^TestOwnerNativeCommandChild$", "--", "--vault", path, "owner", "add-account", "--server", name, "--account", account, "--login", "native-user", "--auth", "password", "--usage", "agent"}})
 			trace.addOwnerCommandChildFailureMarkers()
@@ -922,7 +922,7 @@ func nativeInteractiveAcceptance(t *testing.T, diagnostics *testing.T, ctx conte
 				environment = append(environment, entry)
 			}
 		}
-		environment = append(environment, "TERM=xterm-256color", "NO_COLOR=1", "SSJACK_OWNER_NATIVE_TUI_CHILD=1", "SSJACK_OWNER_TUI_CHILD=1")
+		environment = append(environment, "TERM=xterm-256color", "NO_COLOR=1", nativeChildNoTerminalProbe, "SSJACK_OWNER_NATIVE_TUI_CHILD=1", "SSJACK_OWNER_TUI_CHILD=1")
 		trace := startNativeTerminal(t, diagnostics, lifetime, "interactive helper "+mode, ownerterminal.Command{Executable: executable, UnixBridge: bridge, Directory: t.TempDir(), Environment: environment,
 			Args: []string{"-test.run=^TestNativeInteractiveProcessChild$", "--", "--vault", path, "--interactive"}})
 		if mode == "apply" {

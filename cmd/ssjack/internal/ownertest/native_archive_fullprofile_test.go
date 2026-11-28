@@ -306,7 +306,7 @@ func nativeArchiveCommand(t *testing.T, ctx context.Context, database, label str
 	if cancelled {
 		decision = "1"
 	}
-	environment = append(environment, "TERM=xterm-256color", "NO_COLOR=1", "SSJACK_OWNER_NATIVE_CHILD=1", "SSJACK_OWNER_COMMAND_CHILD=1", "SSJACK_OWNER_COMMAND_CANCEL="+decision)
+	environment = append(environment, "TERM=xterm-256color", "NO_COLOR=1", nativeChildNoTerminalProbe, "SSJACK_OWNER_NATIVE_CHILD=1", "SSJACK_OWNER_COMMAND_CHILD=1", "SSJACK_OWNER_COMMAND_CANCEL="+decision)
 	args := append([]string{"-test.run=^TestOwnerNativeCommandChild$", "--", "--vault", database, "owner"}, arguments...)
 	trace := startNativeTerminal(t, t, lifetime, label, ownerterminal.Command{Executable: executable, UnixBridge: bridge, Environment: environment, Args: args})
 	trace.addOwnerCommandChildFailureMarkers()

@@ -498,11 +498,21 @@ func (m *Model) note(event string) {
 	}
 }
 
-// keyEvent names a key for the failure trace; printable keys never keep their text.
+// keyEvent names a key for the failure trace; printable keys never keep their
+// text, only their class: a typed rune, an alt or ctrl chord (what a terminal
+// reply parsed as keys looks like) or any other key.
 func keyEvent(name string) string {
 	switch name {
 	case "tab", "shift+tab", "enter", "esc", "escape", "ctrl+c", "left", "right", "up", "down", "backspace":
 		return name
+	}
+	switch {
+	case strings.HasPrefix(name, "alt+"):
+		return "alt-key"
+	case strings.HasPrefix(name, "ctrl+"):
+		return "ctrl-key"
+	case utf8.RuneCountInString(name) == 1:
+		return "rune"
 	}
 	return "key"
 }
