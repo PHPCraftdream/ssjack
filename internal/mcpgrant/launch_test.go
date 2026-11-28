@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
-	"github.com/PHPCraftdream/ssjack/internal/mcphttp"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 )
 
@@ -47,10 +46,10 @@ func TestIssueMintsOneShotLaunchWithUnionGuard(t *testing.T) {
 	if len(handles) != 2 {
 		t.Fatal("launch lost a minted capability")
 	}
-	if _, err := handles[0].Take(); err != nil {
+	if _, err := handles[0].TakeTransport(); err != nil {
 		t.Fatal("capability refused its first use")
 	}
-	if _, err := handles[0].Take(); err == nil {
+	if _, err := handles[0].TakeTransport(); err == nil {
 		t.Fatal("capability was reused")
 	}
 	guard, err := launch.Guard()
@@ -92,7 +91,7 @@ func TestIssueMintsOneShotLaunchWithUnionGuard(t *testing.T) {
 
 func TestLaunchCloseFailureRetainsStateAndCanBeWaitedAgain(t *testing.T) {
 	ctx := grantContext(t)
-	broken := &Launch{cancel: func() {}, upstreams: []*mcphttp.Upstream{{}}}
+	broken := &Launch{cancel: func() {}, upstreams: []MintedUpstream{&testMintedUpstream{closeErr: ErrGrant}}}
 	if err := broken.Close(ctx); err != ErrGrant {
 		t.Fatal("failed cleanup claimed success")
 	}

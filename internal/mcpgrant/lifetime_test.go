@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
-	"github.com/PHPCraftdream/ssjack/internal/mcphttp"
 )
 
 func assertCleared(t *testing.T, value []byte, what string) {
@@ -162,7 +161,7 @@ func TestCaptureParentCancellationRevokesIssuedUpstreams(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("capture-parent cancellation did not complete launch propagation")
 	}
-	if _, err := handles[0].Take(); err == nil {
+	if _, err := handles[0].TakeTransport(); err == nil {
 		t.Fatal("capture-parent cancellation did not revoke the issued upstream")
 	}
 	if err := launch.Close(issue); err != nil {
@@ -198,7 +197,7 @@ func TestIncompleteMintCleanupStaysRetainedUntilClosed(t *testing.T) {
 		now:      time.Now,
 		records:  make(map[string]Record),
 	}
-	broken := &Launch{cancel: func() {}, upstreams: []*mcphttp.Upstream{{}}}
+	broken := &Launch{cancel: func() {}, upstreams: []MintedUpstream{&testMintedUpstream{closeErr: ErrGrant}}}
 	if err := capture.abandon(broken); err != ErrGrant {
 		t.Fatal("failed mint cleanup lost its fixed refusal")
 	}
@@ -219,7 +218,7 @@ func TestIncompleteMintCleanupStaysRetainedUntilClosed(t *testing.T) {
 	}
 	// The same failure, retention and retry contract on a holder that still
 	// owns its failing handle.
-	stuck := &Launch{cancel: func() {}, upstreams: []*mcphttp.Upstream{{}}}
+	stuck := &Launch{cancel: func() {}, upstreams: []MintedUpstream{&testMintedUpstream{closeErr: ErrGrant}}}
 	if err := stuck.Close(ctx); err != ErrGrant {
 		t.Fatal("failed cleanup claimed success")
 	}

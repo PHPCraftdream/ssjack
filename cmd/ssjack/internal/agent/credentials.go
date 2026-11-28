@@ -232,7 +232,11 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 				}
 				handles := make([]mcpbridge.UpstreamHandle, 0, len(launch.Upstreams()))
 				for _, upstream := range launch.Upstreams() {
-					handles = append(handles, &mcpbridge.LaunchUpstream{Upstream: upstream})
+					mapped, mapErr := mapLaunchUpstream("generic", upstream)
+					if mapErr != nil {
+						return credentials, errors.New("remote MCP launch preparation failed")
+					}
+					handles = append(handles, mapped)
 				}
 				runtime, openErr := mcpbridge.Open(ctx, handles, launchGuard, launch.Close, choice.Bindings)
 				if openErr != nil {
@@ -290,6 +294,15 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 }
 
 var errOwnerShutdown = errors.New("owner session could not close safely; inspect database persistence and pending recovery before retrying")
+
+var errUnsupportedLaunchKind = errors.New("remote MCP launch capability unavailable")
+
+func mapLaunchUpstream(kind string, upstream mcpgrant.MintedUpstream) (mcpbridge.UpstreamHandle, error) {
+	if kind != "generic" || upstream == nil {
+		return nil, errUnsupportedLaunchKind
+	}
+	return &mcpbridge.LaunchUpstream{Upstream: upstream}, nil
+}
 
 // ErrOwnerShutdown is reported by Finish whenever any close stage fails.
 var ErrOwnerShutdown error = errOwnerShutdown

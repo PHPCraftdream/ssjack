@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
-	"github.com/PHPCraftdream/ssjack/internal/mcphttp"
 )
 
 // ErrGrant is the fixed sentinel; error values carry no diagnostics.
@@ -44,7 +43,8 @@ type Capture struct {
 	revision uint64
 	digest   [32]byte
 	records  map[string]Record
-	doomed   []*mcphttp.Upstream
+	mint     func(context.Context, Record) (MintedUpstream, error)
+	doomed   []MintedUpstream
 	issued   bool
 	closed   bool
 }
@@ -72,6 +72,7 @@ func NewCapture(ctx context.Context, profile string, revision uint64, digest [32
 		revision: revision,
 		digest:   digest,
 		records:  make(map[string]Record, len(records)),
+		mint:     mintGenericUpstream,
 	}
 	if err := capture.adopt(records); err != nil {
 		return nil, err
@@ -165,7 +166,7 @@ func (c *Capture) Close(ctx context.Context) error {
 	defer c.mu.Unlock()
 	c.clearRecords()
 	c.closed = true
-	kept := make([]*mcphttp.Upstream, 0, len(c.doomed))
+	kept := make([]MintedUpstream, 0, len(c.doomed))
 	for _, upstream := range c.doomed {
 		if upstream.Close(ctx) != nil {
 			kept = append(kept, upstream)

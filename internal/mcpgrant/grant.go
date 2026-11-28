@@ -7,7 +7,40 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/mcphttp"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// MintedUpstream is the narrow capability owned by one account in a launch.
+// TakeTransport transfers the per-account transport once, OutputGuard
+// contributes transmitted authentication literals, and Close joins its lifetime.
+type MintedUpstream interface {
+	TakeTransport() (mcp.Transport, error)
+	OutputGuard() (*outputguard.Snapshot, error)
+	Close(context.Context) error
+}
+
+type genericUpstream struct{ upstream *mcphttp.Upstream }
+
+func (upstream *genericUpstream) TakeTransport() (mcp.Transport, error) {
+	if upstream == nil || upstream.upstream == nil {
+		return nil, ErrGrant
+	}
+	return upstream.upstream.Take()
+}
+
+func (upstream *genericUpstream) OutputGuard() (*outputguard.Snapshot, error) {
+	if upstream == nil || upstream.upstream == nil {
+		return nil, ErrGrant
+	}
+	return upstream.upstream.OutputGuard()
+}
+
+func (upstream *genericUpstream) Close(ctx context.Context) error {
+	if upstream == nil || upstream.upstream == nil {
+		return ErrGrant
+	}
+	return upstream.upstream.Close(ctx)
+}
 
 // Launch is the bounded one-shot result of a successful issue: per-account
 // capability handles plus the union literal capability of the whole launch.
@@ -16,7 +49,7 @@ type Launch struct {
 	cancel     context.CancelFunc
 	stop       func() bool
 	propagated <-chan struct{}
-	upstreams  []*mcphttp.Upstream
+	upstreams  []MintedUpstream
 	guard      *outputguard.Snapshot
 	closed     bool
 }
@@ -75,13 +108,17 @@ func (c *Capture) Issue(ctx context.Context, profile string, revision uint64, bi
 		close(propagated)
 	})
 	launch := &Launch{cancel: cancel, stop: stop, propagated: propagated}
+	mint := c.mint
+	if mint == nil {
+		mint = mintGenericUpstream
+	}
 	for _, binding := range bindings {
 		if !c.admissible(ctx) {
 			return nil, c.abandon(launch)
 		}
 		record := c.records[binding.AccountID]
-		upstream, err := mcphttp.NewUpstream(launchCtx, record.Server.URL, record.Account)
-		if err != nil {
+		upstream, err := mint(launchCtx, record)
+		if err != nil || upstream == nil {
 			return nil, c.abandon(launch)
 		}
 		launch.upstreams = append(launch.upstreams, upstream)
@@ -103,6 +140,14 @@ func (c *Capture) Issue(ctx context.Context, profile string, revision uint64, bi
 		return nil, c.abandon(launch)
 	}
 	return launch, nil
+}
+
+func mintGenericUpstream(ctx context.Context, record Record) (MintedUpstream, error) {
+	upstream, err := mcphttp.NewUpstream(ctx, record.Server.URL, record.Account)
+	if err != nil {
+		return nil, err
+	}
+	return &genericUpstream{upstream: upstream}, nil
 }
 
 // admissible reports whether the capture context, the issue context and the
@@ -147,7 +192,7 @@ func (l *Launch) abort() {
 	}
 	cleanup, stop := context.WithTimeout(context.Background(), abortCloseBudget)
 	defer stop()
-	kept := make([]*mcphttp.Upstream, 0, len(l.upstreams))
+	kept := make([]MintedUpstream, 0, len(l.upstreams))
 	for _, upstream := range l.upstreams {
 		if upstream.Close(cleanup) != nil {
 			kept = append(kept, upstream)
@@ -159,7 +204,7 @@ func (l *Launch) abort() {
 
 // Upstreams returns the one-shot per-account capability handles in binding
 // order. Each handle refuses reuse; the whole launch refuses after Close.
-func (l *Launch) Upstreams() []*mcphttp.Upstream {
+func (l *Launch) Upstreams() []MintedUpstream {
 	if l == nil {
 		return nil
 	}
@@ -168,7 +213,7 @@ func (l *Launch) Upstreams() []*mcphttp.Upstream {
 	if l.closed {
 		return nil
 	}
-	return append([]*mcphttp.Upstream{}, l.upstreams...)
+	return append([]MintedUpstream{}, l.upstreams...)
 }
 
 // Guard returns the union literal capability covering every transmitted

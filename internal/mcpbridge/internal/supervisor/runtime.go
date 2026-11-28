@@ -10,24 +10,25 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/broker"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/mcpexchange"
-	"github.com/PHPCraftdream/ssjack/internal/mcphttp"
+	"github.com/PHPCraftdream/ssjack/internal/mcpgrant"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/PHPCraftdream/ssjack/internal/wire"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type UpstreamHandle interface{ TakeTransport() (mcp.Transport, error) }
-type LaunchUpstream struct{ Upstream *mcphttp.Upstream }
+type LaunchUpstream struct{ Upstream mcpgrant.MintedUpstream }
 
 func (handle *LaunchUpstream) TakeTransport() (mcp.Transport, error) {
 	if handle == nil || handle.Upstream == nil {
 		return nil, errUnavailable
 	}
-	transport, err := handle.Upstream.Take()
-	if err != nil || transport == nil || transport.MaxRetries != -1 || transport.HTTPClient == http.DefaultClient || transport.HTTPClient == nil {
+	transport, err := handle.Upstream.TakeTransport()
+	streamable, ok := transport.(*mcp.StreamableClientTransport)
+	if err != nil || !ok || streamable == nil || streamable.MaxRetries != -1 || streamable.HTTPClient == http.DefaultClient || streamable.HTTPClient == nil {
 		return nil, errUnavailable
 	}
-	owned, err := mcpexchange.New(transport.Endpoint, transport.HTTPClient)
+	owned, err := mcpexchange.New(streamable.Endpoint, streamable.HTTPClient)
 	if err != nil {
 		return nil, errUnavailable
 	}
