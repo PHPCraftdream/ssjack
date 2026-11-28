@@ -39,6 +39,7 @@ func Marshal(v *Vault) ([]byte, error) {
 		records[name] = record
 	}
 	root := map[string]any{"version": v.Version, "targets": records}
+	var remoteRecord map[string]any
 	if v.Version == 2 {
 		servers, secrets := directoryRecords(v)
 		root["servers"], root["secrets"] = servers, secrets
@@ -46,7 +47,8 @@ func Marshal(v *Vault) ([]byte, error) {
 			root["owner_store"] = ownerStoreRecord(v.OwnerStore)
 		}
 		if v.RemoteMCP != nil {
-			root["remote_mcp"] = v.RemoteMCP.Record()
+			remoteRecord = v.RemoteMCP.Record()
+			root["remote_mcp"] = remoteRecord
 		}
 		if v.Rotation != nil {
 			root["rotation"] = rotationRecord(v.Rotation)
@@ -56,6 +58,7 @@ func Marshal(v *Vault) ([]byte, error) {
 		}
 	}
 	body, err := pure.EmitCanonical(root)
+	clearRemoteRecord(remoteRecord)
 	if err != nil {
 		return nil, err
 	}
@@ -63,6 +66,24 @@ func Marshal(v *Vault) ([]byte, error) {
 		return nil, errors.New("vault exceeds the 64 KiB plaintext limit")
 	}
 	return []byte(body), nil
+}
+
+func clearRemoteRecord(record map[string]any) {
+	bindings, ok := record["jack_bindings"].(map[string]any)
+	if !ok {
+		return
+	}
+	for _, value := range bindings {
+		binding, ok := value.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, key := range []string{"seed", "server_key", "generation"} {
+			if data, ok := binding[key].([]byte); ok {
+				clear(data)
+			}
+		}
+	}
 }
 
 func Unmarshal(data []byte) (*Vault, error) {

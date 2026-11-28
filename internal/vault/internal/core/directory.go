@@ -184,7 +184,7 @@ func (v *Vault) directoryCopy() (*Vault, error) {
 	if v.Version != 2 {
 		return nil, errors.New("directory payload schema v2 is required")
 	}
-	copy := &Vault{Version: 2, Targets: make(map[string]Target), Servers: make(map[string]Server), Secrets: make(map[string]SecretBinding), OwnerStore: v.OwnerStore}
+	copy := &Vault{Version: 2, Targets: make(map[string]Target), Servers: make(map[string]Server), Secrets: make(map[string]SecretBinding), OwnerStore: v.OwnerStore, RemoteMCP: v.RemoteMCP}
 	for name, target := range v.Targets {
 		copy.Targets[name] = target
 	}
@@ -211,8 +211,15 @@ func (v *Vault) applyDirectory(copy *Vault) error {
 	if err := copy.validate(); err != nil {
 		return err
 	}
+	previousRemote := v.RemoteMCP
 	v.Targets, v.Servers, v.Secrets = copy.Targets, copy.Servers, copy.Secrets
 	v.Approvals = copy.Approvals
+	if copy.RemoteMCP != previousRemote {
+		v.RemoteMCP = copy.RemoteMCP
+		if previousRemote != nil {
+			previousRemote.Clear()
+		}
+	}
 	return nil
 }
 
@@ -385,6 +392,15 @@ func (v *Vault) validateRemoteMCP() error {
 		return err
 	}
 	if v.RemoteMCP != nil {
+		sshServers := make(map[string]map[string]string, len(v.Servers))
+		for id, server := range v.Servers {
+			sshServers[id] = server.Accounts
+		}
+		for id, binding := range v.RemoteMCP.JackBindings {
+			if !binding.ValidFor(id, v.RemoteMCP.Accounts, sshServers) {
+				return mcpdirectory.ErrInvalid
+			}
+		}
 		for profile := range v.RemoteMCP.Last {
 			if _, exists := v.Targets[profile]; !exists {
 				return mcpdirectory.ErrInvalid
@@ -392,6 +408,102 @@ func (v *Vault) validateRemoteMCP() error {
 		}
 	}
 	return nil
+}
+
+func (v *Vault) AddRemoteMCPJackBinding(accountID string, binding mcpdirectory.JackBinding) error {
+	if v == nil || v.RemoteMCP == nil {
+		return mcpdirectory.ErrInvalid
+	}
+	candidate, err := v.directoryCopy()
+	if err != nil {
+		return mcpdirectory.ErrInvalid
+	}
+	candidate.RemoteMCP = v.RemoteMCP.CloneOwned()
+	if candidate.Version != 2 || candidate.RemoteMCP == nil {
+		if candidate.RemoteMCP != nil {
+			candidate.RemoteMCP.Clear()
+		}
+		return mcpdirectory.ErrInvalid
+	}
+	sshServers := make(map[string]map[string]string, len(candidate.Servers))
+	for id, server := range candidate.Servers {
+		sshServers[id] = server.Accounts
+	}
+	if err := candidate.RemoteMCP.AddJackBinding(accountID, binding, sshServers); err != nil {
+		candidate.RemoteMCP.Clear()
+		return err
+	}
+	if err := v.applyDirectory(candidate); err != nil {
+		candidate.RemoteMCP.Clear()
+		return err
+	}
+	return nil
+}
+
+func (v *Vault) ReplaceRemoteMCPJackBinding(accountID string, expected mcpdirectory.BindingToken, binding mcpdirectory.JackBinding) error {
+	if v == nil || v.RemoteMCP == nil {
+		return mcpdirectory.ErrInvalid
+	}
+	candidate, err := v.directoryCopy()
+	if err != nil {
+		return mcpdirectory.ErrInvalid
+	}
+	candidate.RemoteMCP = v.RemoteMCP.CloneOwned()
+	if candidate.RemoteMCP == nil {
+		return mcpdirectory.ErrMissing
+	}
+	sshServers := make(map[string]map[string]string, len(candidate.Servers))
+	for id, server := range candidate.Servers {
+		sshServers[id] = server.Accounts
+	}
+	if err := candidate.RemoteMCP.ReplaceJackBinding(accountID, expected, binding, sshServers); err != nil {
+		candidate.RemoteMCP.Clear()
+		return err
+	}
+	if err := v.applyDirectory(candidate); err != nil {
+		candidate.RemoteMCP.Clear()
+		return err
+	}
+	return nil
+}
+
+func (v *Vault) RemoveRemoteMCPJackBinding(accountID string, expected mcpdirectory.BindingToken) error {
+	if v == nil || v.RemoteMCP == nil {
+		return mcpdirectory.ErrInvalid
+	}
+	candidate, err := v.directoryCopy()
+	if err != nil {
+		return mcpdirectory.ErrInvalid
+	}
+	candidate.RemoteMCP = v.RemoteMCP.CloneOwned()
+	if candidate.RemoteMCP == nil {
+		return mcpdirectory.ErrMissing
+	}
+	if err := candidate.RemoteMCP.RemoveJackBinding(accountID, expected); err != nil {
+		candidate.RemoteMCP.Clear()
+		return err
+	}
+	if err := v.applyDirectory(candidate); err != nil {
+		candidate.RemoteMCP.Clear()
+		return err
+	}
+	return nil
+}
+
+// RemoteMCPJackBindingToken returns non-secret identity for conditional mutations.
+func (v *Vault) RemoteMCPJackBindingToken(accountID string) (mcpdirectory.BindingToken, error) {
+	if v == nil || v.RemoteMCP == nil || v.validate() != nil {
+		return mcpdirectory.BindingToken{}, mcpdirectory.ErrMissing
+	}
+	return v.RemoteMCP.JackBindingToken(accountID)
+}
+
+// RemoteMCPJackBindingCopy returns an independent owned copy for keeper-scoped use.
+func (v *Vault) RemoteMCPJackBindingCopy(accountID string) (mcpdirectory.JackBinding, error) {
+	if v == nil || v.RemoteMCP == nil || v.validate() != nil {
+		return mcpdirectory.JackBinding{}, mcpdirectory.ErrMissing
+	}
+	return v.RemoteMCP.JackBindingCopy(accountID)
 }
 
 // RememberRemoteMCP stores a preference, never a grant to access credentials.

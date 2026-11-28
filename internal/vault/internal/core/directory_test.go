@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,10 +18,167 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreref"
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/sshproxy"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/record"
 	"github.com/ktav-lang/golang/pure"
 )
+
+func testJackBinding(accountID, serverID, sshID string) mcpdirectory.JackBinding {
+	seed := bytes.Repeat([]byte{4}, ed25519.SeedSize)
+	userPrivate := ed25519.NewKeyFromSeed(seed)
+	userPublic := append([]byte(nil), userPrivate[ed25519.SeedSize:]...)
+	clear(userPrivate)
+	clear(seed)
+	serverKey := bytes.Repeat([]byte{8}, ed25519.PublicKeySize)
+	return mcpdirectory.JackBinding{ServerID: serverID, AccountName: "work", Seed: bytes.Repeat([]byte{4}, ed25519.SeedSize), UserKID: testKid(userPublic), ServerKey: serverKey, ServerKID: testKid(serverKey), Audience: "gateway", Port: 12000, SSHServerID: sshID, SSHAccount: "main", Era: "legacy"}
+}
+
+func testKid(key []byte) string {
+	sum := sha256.Sum256(key)
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func TestRemoteMCPJackBindingVaultAtomicRoundTrip(t *testing.T) {
+	v, sshID, _ := remoteFixture(t)
+	remoteID := ""
+	for id := range v.RemoteMCP.Accounts {
+		remoteID = id
+	}
+	serverID := v.RemoteMCP.Accounts[remoteID].ServerID
+	candidate := testJackBinding(remoteID, serverID, sshID)
+	if err := v.AddRemoteMCPJackBinding(remoteID, candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.AddRemoteMCPJackBinding(remoteID, candidate); err == nil {
+		t.Fatal("duplicate vault binding accepted")
+	}
+	clear(candidate.Seed)
+	copy, err := v.RemoteMCPJackBindingCopy(remoteID)
+	if err != nil || bytes.Equal(copy.Seed, nil) || bytes.Equal(copy.Seed, make([]byte, len(copy.Seed))) {
+		t.Fatal("vault binding copy missing or not independently owned")
+	}
+	copySeed := copy.Seed
+	copy.Clear()
+	if !bytes.Equal(copy.Seed, nil) || !bytes.Equal(copySeed, make([]byte, len(copySeed))) {
+		t.Fatal("clearing scoped copy did not zero its owned seed")
+	}
+	badRoute := testJackBinding(remoteID, serverID, "00112233445566778899aabbccddeeff")
+	before, err := Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := v.RemoteMCPJackBindingToken(remoteID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.ReplaceRemoteMCPJackBinding(remoteID, token, badRoute); err == nil {
+		t.Fatal("unknown SSH route was accepted")
+	}
+	after, err := Marshal(v)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("failed replacement changed vault state")
+	}
+	binding := testJackBinding(remoteID, serverID, sshID)
+	if err := v.ReplaceRemoteMCPJackBinding(remoteID, token, binding); err != nil {
+		t.Fatalf("current token refused after a failed replacement: %v", err)
+	}
+	current, err := v.RemoteMCPJackBindingToken(remoteID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.ReplaceRemoteMCPJackBinding(remoteID, current, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.ReplaceRemoteMCPJackBinding(remoteID, token, binding); err != mcpdirectory.ErrChanged {
+		t.Fatal("stale replacement token was accepted")
+	}
+	staleRemoveBefore, err := Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.RemoveRemoteMCPJackBinding(remoteID, token); err != mcpdirectory.ErrChanged {
+		t.Fatal("stale vault remove token was accepted")
+	}
+	staleRemoveAfter, err := Marshal(v)
+	if err != nil || !bytes.Equal(staleRemoveBefore, staleRemoveAfter) {
+		t.Fatal("failed stale vault remove changed serialized state")
+	}
+	encoded, err := Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Unmarshal(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip, err := Marshal(decoded)
+	if err != nil || !bytes.Equal(encoded, roundTrip) {
+		t.Fatal("binding vault payload did not re-encode identically")
+	}
+	decoded.Close()
+	decoded, err = Unmarshal(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteIDDecoded := remoteID
+	if !bytes.Equal(decoded.RemoteMCP.JackBindings[remoteIDDecoded].Seed, v.RemoteMCP.JackBindings[remoteID].Seed) || !bytes.Equal(decoded.RemoteMCP.JackBindings[remoteIDDecoded].ServerKey, v.RemoteMCP.JackBindings[remoteID].ServerKey) {
+		t.Fatal("vault binding bytes changed during round trip")
+	}
+	decoded.Close()
+	previous := v.RemoteMCP.JackBindings[remoteID].Seed
+	removeToken, err := v.RemoteMCPJackBindingToken(remoteID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.RemoveRemoteMCPJackBinding(remoteID, removeToken); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(previous, make([]byte, len(previous))) {
+		t.Fatal("removed binding seed was not zeroed")
+	}
+}
+
+func TestJackBindingProjectionRedaction(t *testing.T) {
+	d, _ := directoryFixture(t)
+	d.RemoteMCP = mcpdirectory.New()
+	remoteID, err := d.RemoteMCP.AddServer("safe", "https://safe.invalid/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountID, err := d.RemoteMCP.AddAccount(mcpdirectory.Account{ServerID: remoteID, Name: "work", Enabled: true, Auth: mcpdirectory.Authentication{Kind: "none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshID := "00112233445566778899aabbccddeeff"
+	binding := testJackBinding(accountID, remoteID, sshID)
+	binding.Seed = bytes.Repeat([]byte{0xa7}, ed25519.SeedSize)
+	private := ed25519.NewKeyFromSeed(binding.Seed)
+	public := append([]byte(nil), private[ed25519.SeedSize:]...)
+	clear(private)
+	binding.UserKID = testKid(public)
+	clear(public)
+	binding.ServerKey = bytes.Repeat([]byte{0xb8}, ed25519.PublicKeySize)
+	binding.ServerKID = testKid(binding.ServerKey)
+	if err := d.RemoteMCP.AddJackBinding(accountID, binding, map[string]map[string]string{sshID: {"main": ""}}); err != nil {
+		t.Fatal(err)
+	}
+	metadata := d.RemoteMCP.Metadata()
+	for _, format := range []string{"%v", "%+v", "%#v", "%x"} {
+		text := fmt.Sprintf(format, binding)
+		if strings.Contains(text, string(binding.Seed)) || strings.Contains(text, string(binding.ServerKey)) || strings.Contains(text, base64.StdEncoding.EncodeToString(binding.Seed)) || strings.Contains(text, base64.StdEncoding.EncodeToString(binding.ServerKey)) || strings.Contains(text, fmt.Sprint(binding.Seed)) || strings.Contains(text, fmt.Sprint(binding.ServerKey)) {
+			t.Fatal("formatted binding exposed private key bytes")
+		}
+	}
+	encoded, err := json.Marshal(binding)
+	if err != nil || strings.Contains(string(encoded), fmt.Sprint(binding.Seed)) || strings.Contains(string(encoded), fmt.Sprint(binding.ServerKey)) || strings.Contains(string(encoded), base64.StdEncoding.EncodeToString(binding.Seed)) || strings.Contains(string(encoded), base64.StdEncoding.EncodeToString(binding.ServerKey)) {
+		t.Fatal("JSON binding exposed private key bytes")
+	}
+	text := fmt.Sprint(binding, metadata)
+	if strings.Contains(text, string(binding.Seed)) || strings.Contains(text, string(binding.ServerKey)) || strings.Contains(text, "seed:") || strings.Contains(text, "server_key:") {
+		t.Fatal("private binding bytes appeared in string or metadata projection")
+	}
+}
 
 func directoryFixture(t *testing.T) (*Vault, string) {
 	t.Helper()

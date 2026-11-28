@@ -118,6 +118,9 @@ func (d *Directory) setAccount(id string, value Account) error {
 			return ErrInvalid
 		}
 	}
+	if _, bound := d.JackBindings[id]; bound {
+		return ErrChanged
+	}
 	owned := ownAccount(value)
 	if previous, ok := d.Accounts[id]; ok {
 		previous.Clear()
@@ -133,6 +136,9 @@ func (d *Directory) RemoveAccount(id string) error {
 	if !ok {
 		return ErrMissing
 	}
+	if _, bound := d.JackBindings[id]; bound {
+		return ErrChanged
+	}
 	previous.Clear()
 	delete(d.Accounts, id)
 	d.prune(id)
@@ -144,6 +150,13 @@ func (d *Directory) RemoveServer(id string) error {
 	}
 	if _, ok := d.Servers[id]; !ok {
 		return ErrMissing
+	}
+	for accountID, account := range d.Accounts {
+		if account.ServerID == id {
+			if _, bound := d.JackBindings[accountID]; bound {
+				return ErrChanged
+			}
+		}
 	}
 	for accountID, account := range d.Accounts {
 		if account.ServerID == id {

@@ -44,9 +44,10 @@ type Binding struct {
 	AccountRevision uint64 `json:"account_revision"`
 }
 type Directory struct {
-	Servers  map[string]Server    `json:"servers"`
-	Accounts map[string]Account   `json:"accounts"`
-	Last     map[string][]Binding `json:"last"`
+	Servers      map[string]Server      `json:"servers"`
+	Accounts     map[string]Account     `json:"accounts"`
+	Last         map[string][]Binding   `json:"last"`
+	JackBindings map[string]JackBinding `json:"jack_bindings,omitempty"`
 }
 
 func New() *Directory {
@@ -68,6 +69,10 @@ func (d *Directory) Clear() {
 	for id, account := range d.Accounts {
 		account.Clear()
 		delete(d.Accounts, id)
+	}
+	for id, binding := range d.JackBindings {
+		binding.Clear()
+		delete(d.JackBindings, id)
 	}
 	clear(d.Servers)
 	clear(d.Last)

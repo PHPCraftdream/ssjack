@@ -716,7 +716,40 @@ func remoteFixture(t *testing.T) (*Vault, string, string) {
 	return v, ssh, account
 }
 
+func oldRemoteFields(value any) bool {
+	fields, ok := value.(map[string]any)
+	if !ok || len(fields) != 3 {
+		return false
+	}
+	_, servers := fields["servers"]
+	_, accounts := fields["accounts"]
+	_, last := fields["last"]
+	return servers && accounts && last
+}
+
 func TestRemoteMCPOldPayloadAndUnknownFieldsRefuseLoss(t *testing.T) {
+	legacy, _ := directoryFixture(t)
+	legacyEncoded, err := Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRoot, err := pure.LoadsStrict(string(legacyEncoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRoot.(map[string]any)["jack_bindings"] = map[string]any{}
+	legacyBad, err := pure.EmitCanonical(legacyRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded, err := Unmarshal([]byte(legacyBad)); err == nil {
+		decoded.Close()
+		t.Fatal("legacy root accepted an added top-level key")
+	}
+	duplicateRoot := string(legacyEncoded) + "\nversion: 2\n"
+	if _, err := pure.LoadsStrict(duplicateRoot); err == nil {
+		t.Fatal("strict decoder accepted duplicate top-level key")
+	}
 	old, _ := directoryFixture(t)
 	encoded, err := Marshal(old)
 	if err != nil {
@@ -743,6 +776,34 @@ func TestRemoteMCPOldPayloadAndUnknownFieldsRefuseLoss(t *testing.T) {
 	}
 	root := raw.(map[string]any)
 	remote := root["remote_mcp"].(map[string]any)
+	delete(remote, "jack_bindings")
+	oldRecord, err := pure.EmitCanonical(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRecordRaw, err := pure.LoadsStrict(oldRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mcpdirectory.ValidateFields(oldRecordRaw.(map[string]any)["remote_mcp"]) != nil {
+		t.Fatal("old remote-MCP key set was not accepted")
+	}
+	remote["jack_bindings"] = map[string]any{}
+	newRecord, err := pure.EmitCanonical(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newRaw, err := pure.LoadsStrict(newRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newRemote := newRaw.(map[string]any)["remote_mcp"]
+	if mcpdirectory.ValidateFields(newRemote) != nil {
+		t.Fatal("new optional jack_bindings key was rejected")
+	}
+	if oldRemoteFields(newRemote) {
+		t.Fatal("prior strict reader accepted added jack_bindings key")
+	}
 	remote["unknown"] = true
 	bad, err := pure.EmitCanonical(root)
 	if err != nil {

@@ -2,7 +2,9 @@ package mcpdirectory
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/hex"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -102,7 +104,7 @@ func (d *Directory) Validate() error {
 	if d == nil {
 		return nil
 	}
-	if d.Servers == nil || d.Accounts == nil || d.Last == nil || len(d.Servers) > MaxServers || len(d.Accounts) > MaxAccounts || len(d.Last) > 64 {
+	if d.Servers == nil || d.Accounts == nil || d.Last == nil || len(d.Servers) > MaxServers || len(d.Accounts) > MaxAccounts || len(d.Last) > 64 || (d.JackBindings != nil && len(d.JackBindings) > MaxAccounts) {
 		return ErrInvalid
 	}
 	names := make(map[string]bool)
@@ -139,6 +141,11 @@ func (d *Directory) Validate() error {
 			seen[b.AccountID] = true
 		}
 	}
+	for id, binding := range d.JackBindings {
+		if !validID(id) || !binding.validFor(id, d.Accounts) {
+			return ErrInvalid
+		}
+	}
 	return nil
 }
 
@@ -161,7 +168,15 @@ func (d *Directory) Record() map[string]any {
 		}
 		last[context] = bindings
 	}
-	return map[string]any{"servers": servers, "accounts": accounts, "last": last}
+	result := map[string]any{"servers": servers, "accounts": accounts, "last": last}
+	if len(d.JackBindings) != 0 {
+		bindings := make(map[string]any, len(d.JackBindings))
+		for id, b := range d.JackBindings {
+			bindings[id] = map[string]any{"server_id": b.ServerID, "account_name": b.AccountName, "seed": append([]byte(nil), b.Seed...), "user_kid": b.UserKID, "server_key": append([]byte(nil), b.ServerKey...), "server_kid": b.ServerKID, "audience": b.Audience, "port": b.Port, "ssh_server_id": b.SSHServerID, "ssh_account": b.SSHAccount, "era": b.Era, "revision": b.Revision, "generation": append([]byte(nil), b.Generation...)}
+		}
+		result["jack_bindings"] = bindings
+	}
+	return result
 }
 
 func object(raw any, keys ...string) (map[string]any, bool) {
@@ -177,9 +192,69 @@ func object(raw any, keys ...string) (map[string]any, bool) {
 	return value, true
 }
 
+func integerValue(value any) bool {
+	_, ok := integerUint(value)
+	return ok
+}
+
+func integerUint(value any) (uint64, bool) {
+	switch n := value.(type) {
+	case uint:
+		return uint64(n), true
+	case uint8:
+		return uint64(n), true
+	case uint16:
+		return uint64(n), true
+	case uint32:
+		return uint64(n), true
+	case uint64:
+		return n, true
+	case int:
+		if n >= 0 {
+			return uint64(n), true
+		}
+	case int8:
+		if n >= 0 {
+			return uint64(n), true
+		}
+	case int16:
+		if n >= 0 {
+			return uint64(n), true
+		}
+	case int32:
+		if n >= 0 {
+			return uint64(n), true
+		}
+	case int64:
+		if n >= 0 {
+			return uint64(n), true
+		}
+	case *big.Int:
+		if n != nil && n.Sign() >= 0 && n.IsUint64() {
+			return n.Uint64(), true
+		}
+	case big.Int:
+		if n.Sign() >= 0 && n.IsUint64() {
+			return n.Uint64(), true
+		}
+	}
+	return 0, false
+}
+
+func integerInt(value any) (int, bool) {
+	n, ok := integerUint(value)
+	if !ok || n > 65535 {
+		return 0, false
+	}
+	return int(n), true
+}
+
 // ValidateFields rejects unknown nested data before typed decoding can discard it.
 func ValidateFields(raw any) error {
 	d, ok := object(raw, "servers", "accounts", "last")
+	if !ok {
+		d, ok = object(raw, "servers", "accounts", "last", "jack_bindings")
+	}
 	if !ok {
 		return ErrInvalid
 	}
@@ -218,13 +293,82 @@ func ValidateFields(raw any) error {
 			}
 		}
 	}
-	for _, raw := range last {
-		selected, ok := raw.([]any)
-		if !ok || len(selected) > MaxSelections {
+	for _, selected := range last {
+		items, ok := selected.([]any)
+		if !ok || len(items) > MaxSelections {
 			return ErrInvalid
 		}
-		for _, b := range selected {
-			if _, ok := object(b, "server_id", "account_id", "server_revision", "account_revision"); !ok {
+		for _, item := range items {
+			if _, ok := object(item, "server_id", "account_id", "server_revision", "account_revision"); !ok {
+				return ErrInvalid
+			}
+		}
+	}
+	if rawBindings, exists := d["jack_bindings"]; exists {
+		bindings, ok := rawBindings.(map[string]any)
+		if !ok || len(bindings) > MaxAccounts {
+			return ErrInvalid
+		}
+		for id, raw := range bindings {
+			binding, ok := object(raw, "server_id", "account_name", "seed", "user_kid", "server_key", "server_kid", "audience", "port", "ssh_server_id", "ssh_account", "era", "revision", "generation")
+			if !ok || !validID(id) {
+				return ErrInvalid
+			}
+			for _, key := range []string{"server_id", "account_name", "user_kid", "server_kid", "audience", "ssh_server_id", "ssh_account", "era"} {
+				value, ok := binding[key].(string)
+				if !ok {
+					return ErrInvalid
+				}
+				if key == "account_name" || key == "ssh_account" {
+					if !namePattern.MatchString(value) {
+						return ErrInvalid
+					}
+				}
+				if key == "server_id" || key == "ssh_server_id" {
+					if !validID(value) {
+						return ErrInvalid
+					}
+				}
+				if key == "user_kid" || key == "server_kid" {
+					if len(value) != 43 || strings.Trim(value, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
+						return ErrInvalid
+					}
+				}
+				if key == "audience" && !validText(value, 1, 256) {
+					return ErrInvalid
+				}
+				if key == "era" && value != "legacy" {
+					return ErrInvalid
+				}
+			}
+			for _, key := range []string{"seed", "server_key"} {
+				rawBytes, ok := binding[key].(string)
+				if !ok || len(rawBytes) != 44 {
+					return ErrInvalid
+				}
+				decoded, err := base64.StdEncoding.DecodeString(rawBytes)
+				valid := err == nil && len(decoded) == 32 && base64.StdEncoding.EncodeToString(decoded) == rawBytes
+				clear(decoded)
+				if !valid {
+					return ErrInvalid
+				}
+			}
+			port, ok := integerInt(binding["port"])
+			if !ok || port < 1 || port > 65535 {
+				return ErrInvalid
+			}
+			revision, ok := integerUint(binding["revision"])
+			if !ok || revision == 0 {
+				return ErrInvalid
+			}
+			generationText, generationOK := binding["generation"].(string)
+			if !generationOK || len(generationText) != 24 {
+				return ErrInvalid
+			}
+			generation, generationErr := base64.StdEncoding.DecodeString(generationText)
+			validGeneration := generationErr == nil && len(generation) == 16 && base64.StdEncoding.EncodeToString(generation) == generationText
+			clear(generation)
+			if !validGeneration {
 				return ErrInvalid
 			}
 		}

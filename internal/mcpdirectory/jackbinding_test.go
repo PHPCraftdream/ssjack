@@ -1,0 +1,269 @@
+package mcpdirectory
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/ktav-lang/golang/pure"
+)
+
+func jackFixture(t *testing.T) (*Directory, string, JackBinding, map[string]map[string]string) {
+	t.Helper()
+	d := New()
+	serverID, err := d.AddServer("signed", "https://signed.invalid/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountID, err := d.AddAccount(Account{ServerID: serverID, Name: "signed", Enabled: true, Auth: Authentication{Kind: "none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := make([]byte, 32)
+	for i := range seed {
+		seed[i] = 7
+	}
+	public := ed25519.NewKeyFromSeed(seed)[32:]
+	binding := JackBinding{ServerID: serverID, AccountName: "signed", Seed: seed, UserKID: kid(public), ServerKey: make([]byte, 32), Audience: "gateway", Port: 4555, SSHServerID: "00112233445566778899aabbccddeeff", SSHAccount: "main", Era: "legacy"}
+	for i := range binding.ServerKey {
+		binding.ServerKey[i] = 9
+	}
+	binding.ServerKID = kid(binding.ServerKey)
+	return d, accountID, binding, map[string]map[string]string{binding.SSHServerID: {"main": "profile"}}
+}
+
+func TestJackBindingRecordRoundTripAndLegacyEncoding(t *testing.T) {
+	if got := New().Record(); len(got) != 3 || got["servers"] == nil || got["accounts"] == nil || got["last"] == nil {
+		t.Fatal("empty record key set changed")
+	}
+
+	legacy := New()
+	legacyEncoded, err := pure.EmitCanonical(legacy.Record())
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyDecoded, err := pure.LoadsStrict(string(legacyEncoded))
+	if err != nil || ValidateFields(legacyDecoded) != nil {
+		t.Fatal("legacy record did not remain readable")
+	}
+	legacyAgain, err := pure.EmitCanonical(legacy.Record())
+	if err != nil || legacyEncoded != legacyAgain {
+		t.Fatal("empty optional record changed canonical bytes")
+	}
+	d, id, binding, routes := jackFixture(t)
+	defer d.Clear()
+	if err := d.AddJackBinding(id, binding, routes); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := pure.EmitCanonical(d.Record())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := pure.LoadsStrict(string(encoded))
+	if err != nil || ValidateFields(raw) != nil {
+		t.Fatal("binding record failed strict round trip")
+	}
+	fields := raw.(map[string]any)["jack_bindings"].(map[string]any)[id].(map[string]any)
+	for _, key := range []string{"seed", "server_key"} {
+		text, ok := fields[key].(string)
+		decoded, decodeErr := base64.StdEncoding.DecodeString(text)
+		if !ok || decodeErr != nil || len(decoded) != 32 || base64.StdEncoding.EncodeToString(decoded) != text {
+			clear(decoded)
+			t.Fatalf("%s was not canonical standard padded base64", key)
+		}
+		clear(decoded)
+	}
+	stable, err := pure.EmitCanonical(d.Record())
+	if err != nil || stable != encoded {
+		t.Fatal("binding record did not re-encode stably")
+	}
+	decodedDirectory := New()
+	if err := pure.LoadsInto(string(encoded), decodedDirectory); err != nil || decodedDirectory.Validate() != nil {
+		t.Fatal("typed binding record failed to load")
+	}
+	decodedBinding := decodedDirectory.JackBindings[id]
+	if !bytes.Equal(decodedBinding.Seed, binding.Seed) || !bytes.Equal(decodedBinding.ServerKey, binding.ServerKey) {
+		t.Fatal("binding key bytes changed during wire round trip")
+	}
+	decodedDirectory.Clear()
+	for _, field := range []string{"seed", "server_key"} {
+		root := d.Record()
+		wire := root["jack_bindings"].(map[string]any)[id].(map[string]any)
+		value := wire[field].([]byte)
+		value[0] ^= 0xff
+		if bytes.Equal(value, d.JackBindings[id].Seed) || bytes.Equal(value, d.JackBindings[id].ServerKey) {
+			t.Fatal("Record exposed an owned key buffer")
+		}
+	}
+	for _, field := range []string{"seed", "server_key"} {
+		for _, malformed := range []string{"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "+" + base64.StdEncoding.EncodeToString(make([]byte, 32))[1:], strings.TrimSuffix(base64.StdEncoding.EncodeToString(make([]byte, 32)), "=") + "A"} {
+			root := d.Record()
+			wire := root["jack_bindings"].(map[string]any)[id].(map[string]any)
+			wire[field] = malformed
+			if ValidateFields(root) == nil {
+				t.Fatal("noncanonical binding key accepted")
+			}
+		}
+	}
+	tooMany := make(map[string]any, MaxAccounts+1)
+	for i := 0; i <= MaxAccounts; i++ {
+		tooMany[fmt.Sprintf("%032x", i+1)] = map[string]any{}
+	}
+	oversized := d.Record()
+	oversized["jack_bindings"] = tooMany
+	if ValidateFields(oversized) == nil {
+		t.Fatal("oversized binding collection accepted")
+	}
+	for _, duplicate := range []string{
+		`{"servers":{},"accounts":{},"last":{},"jack_bindings":{},"jack_bindings":{}}`,
+		`{"servers":{},"accounts":{},"last":{},"jack_bindings":{"00112233445566778899aabbccddeeff":{"server_id":"00112233445566778899aabbccddeeff","account_name":"x","seed":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","seed":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","user_kid":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","server_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","server_kid":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","audience":"a","port":1,"ssh_server_id":"00112233445566778899aabbccddeeff","ssh_account":"a","era":"legacy","revision":1,"generation":"AAAAAAAAAAAAAAAAAAAAAA=="}}}`,
+	} {
+		if _, err := pure.LoadsStrict(duplicate); err == nil {
+			t.Fatal("strict decoder accepted duplicate extension key")
+		}
+	}
+	root := d.Record()
+	root["jack_bindings"] = map[string]any{id: map[string]any{"unexpected": true}}
+	if ValidateFields(root) == nil {
+		t.Fatal("unknown binding-record key accepted")
+	}
+}
+
+func TestJackBindingMutationValidationAndRedaction(t *testing.T) {
+	d, id, input, routes := jackFixture(t)
+	defer d.Clear()
+	if err := d.AddJackBinding(id, input, routes); err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*JackBinding){
+		func(b *JackBinding) { b.Seed = b.Seed[:31] },
+		func(b *JackBinding) { b.ServerKey = b.ServerKey[:31] },
+		func(b *JackBinding) { b.UserKID = "mismatch" },
+		func(b *JackBinding) { b.ServerKID = "mismatch" },
+		func(b *JackBinding) { b.Port = 0 },
+		func(b *JackBinding) { b.Port = 65536 },
+	} {
+		candidate, err := d.JackBindingCopy(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mutate(&candidate)
+		token, err := d.JackBindingToken(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.ReplaceJackBinding(id, token, candidate, routes); err != ErrInvalid {
+			t.Fatal("invalid candidate refused incorrectly")
+		}
+		candidate.Clear()
+	}
+	duplicate, err := d.JackBindingCopy(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.AddJackBinding(id, duplicate, routes); err != ErrInvalid {
+		t.Fatal("duplicate binding accepted")
+	}
+	duplicate.Clear()
+	if d.RemoveAccount(id) != ErrChanged || d.RenameAccount(id, "renamed") != ErrChanged {
+		t.Fatal("bound account mutation was not refused")
+	}
+	stored := d.JackBindings[id]
+	for _, format := range []string{"%v", "%+v", "%#v", "%x"} {
+		text := fmt.Sprintf(format, stored)
+		if strings.Contains(text, string(stored.Seed)) || strings.Contains(text, string(stored.ServerKey)) || strings.Contains(text, fmt.Sprint(stored.Seed)) || strings.Contains(text, fmt.Sprint(stored.ServerKey)) || strings.Contains(text, base64.StdEncoding.EncodeToString(stored.Seed)) || strings.Contains(text, base64.StdEncoding.EncodeToString(stored.ServerKey)) {
+			t.Fatal("formatted binding exposed key bytes")
+		}
+	}
+	encoded, err := json.Marshal(stored)
+	if err != nil || strings.Contains(string(encoded), fmt.Sprint(stored.Seed)) || strings.Contains(string(encoded), fmt.Sprint(stored.ServerKey)) || strings.Contains(string(encoded), base64.StdEncoding.EncodeToString(stored.Seed)) || strings.Contains(string(encoded), base64.StdEncoding.EncodeToString(stored.ServerKey)) {
+		t.Fatal("JSON binding exposed key bytes")
+	}
+	seedBytes := stored.Seed
+	serverKeyBytes := stored.ServerKey
+	stored.Clear()
+	if !bytes.Equal(seedBytes, make([]byte, len(seedBytes))) || !bytes.Equal(serverKeyBytes, make([]byte, len(serverKeyBytes))) || stored.Seed != nil || stored.ServerKey != nil {
+		t.Fatal("Clear did not zero owned key buffers")
+	}
+	for _, candidate := range []JackBinding{
+		{Seed: bytes.Repeat([]byte{0xa1}, 32), ServerKey: bytes.Repeat([]byte{0xb2}, 32)},
+	} {
+		message := ValidateJackBinding(candidate).Error()
+		if strings.Contains(message, string(candidate.Seed)) || strings.Contains(message, string(candidate.ServerKey)) {
+			t.Fatal("validation error exposed key material")
+		}
+	}
+}
+
+func TestJackBindingTokensRejectStaleReadd(t *testing.T) {
+	d, id, binding, routes := jackFixture(t)
+	defer d.Clear()
+	if err := d.AddJackBinding(id, binding, routes); err != nil {
+		t.Fatal(err)
+	}
+	old, err := d.JackBindingToken(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RemoveJackBinding(id, old); err != nil {
+		t.Fatal(err)
+	}
+	readded := ownJackBinding(binding)
+	readded.Seed[0]++
+	private := ed25519.NewKeyFromSeed(readded.Seed)
+	readded.UserKID = kid(private[ed25519.SeedSize:])
+	clear(private)
+	if err := d.AddJackBinding(id, readded, routes); err != nil {
+		t.Fatal(err)
+	}
+	before, err := pure.EmitCanonical(d.Record())
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := d.JackBindingToken(id)
+	if err != nil || current.revision != 1 {
+		t.Fatal("re-added binding token unavailable")
+	}
+	if d.RemoveJackBinding(id, old) != ErrChanged || d.ReplaceJackBinding(id, old, binding, routes) != ErrChanged {
+		t.Fatal("stale token accepted after delete and re-add")
+	}
+	after, err := pure.EmitCanonical(d.Record())
+	if err != nil || string(before) != after {
+		t.Fatal("failed stale operation changed serialized state")
+	}
+	if err := d.RemoveJackBinding(id, current); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.AddJackBinding(id, readded, routes); err != nil {
+		t.Fatal(err)
+	}
+	identicalToken, err := d.JackBindingToken(id)
+	if err != nil || identicalToken == current || identicalToken.IsZero() {
+		t.Fatal("identical-content re-add reused a binding generation")
+	}
+	if err := d.RemoveJackBinding(id, current); err != ErrChanged {
+		t.Fatal("pre-recreation token removed identical-content re-add")
+	}
+	if err := d.RemoveJackBinding(id, identicalToken); err != nil {
+		t.Fatal("current identical-content re-add token was rejected")
+	}
+	replaceBase := ownJackBinding(readded)
+	if err := d.AddJackBinding(id, replaceBase, routes); err != nil {
+		t.Fatal(err)
+	}
+	preReplace, err := d.JackBindingToken(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ReplaceJackBinding(id, preReplace, replaceBase, routes); err != nil {
+		t.Fatal(err)
+	}
+	postReplace, err := d.JackBindingToken(id)
+	if err != nil || postReplace == preReplace || d.RemoveJackBinding(id, preReplace) != ErrChanged {
+		t.Fatal("replace did not advance binding generation")
+	}
+}
