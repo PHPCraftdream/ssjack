@@ -838,7 +838,7 @@ func TestCommandFailureTraceNamesKeysAndSecretEvents(t *testing.T) {
 	if !errors.Is(err, ownercommand.ErrCancelled) || !errors.As(err, &cancel) || cancel.Cause != "esc" {
 		t.Fatalf("CommandResult()=%#v want an explicit esc cancel", err)
 	}
-	want := []string{"tab", "key", "secret-cancel-esc", "tab!", "esc"}
+	want := []string{"tab", "rune", "secret-cancel-esc", "tab!", "esc"}
 	if got := names(cancel.Trace); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("trace names %v want %v", got, want)
 	}
