@@ -3,7 +3,9 @@ package ownerdb
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,10 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/PHPCraftdream/ssjack/internal/appstoreentry"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreref"
 	"github.com/PHPCraftdream/ssjack/internal/flakediag"
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerarchive"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
@@ -425,8 +430,80 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+func TestVaultManagerMCPJackBindingFullProfile(t *testing.T) {
+	requireFullKDF(t)
+	path := filepath.Join(t.TempDir(), "vault")
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(private)
+	host, err := ssh.NewPublicKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := vault.Target{Address: "fixture.invalid:22", User: "fixture", Password: []byte("synthetic target password"), HostKeys: []string{string(ssh.MarshalAuthorizedKey(host))}}
+	defer clear(target.Password)
+	db := vault.New()
+	if err := db.InitializeDirectory("fixture", target); err != nil {
+		t.Fatal(err)
+	}
+	sshServer, err := db.ServerID("fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := mcpdirectory.New()
+	db.RemoteMCP = directory
+	remoteServer, err := directory.AddServer("fixture-remote", "https://remote.invalid/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountID, err := directory.AddAccount(mcpdirectory.Account{ServerID: remoteServer, Name: "signed", Enabled: true, Auth: mcpdirectory.Authentication{Kind: "none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.CreateWithRecords(context.Background(), path, db, []byte("synthetic test password")); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := Open(context.Background(), path, []byte("synthetic test password"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Discard()
+	binding := managerJackBinding(remoteServer, sshServer, public)
+	if err := manager.AddMCPJackBinding(context.Background(), 0, accountID, binding); err != nil {
+		t.Fatal("manager add failed:", err)
+	}
+	status := manager.Status().Database
+	if status.Revision != 1 || status.SavedRevision != status.Revision || status.Pending || status.Err != nil {
+		t.Fatal("manager returned success before the session reported the saved revision")
+	}
+	token, err := manager.MCPJackBindingToken(accountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := managerJackBinding(remoteServer, sshServer, public)
+	if err := manager.ReplaceMCPJackBinding(context.Background(), 1, accountID, token, replacement); err != nil {
+		t.Fatal("manager replacement failed:", err)
+	}
+	status = manager.Status().Database
+	if status.Revision != 2 || status.SavedRevision != status.Revision || status.Pending || status.Err != nil {
+		t.Fatal("manager replacement returned before the session reported the saved revision")
+	}
+}
+
+func managerJackBinding(remoteServer, sshServer string, public ed25519.PublicKey) mcpdirectory.JackBinding {
+	seed := bytes.Repeat([]byte{0x31}, ed25519.SeedSize)
+	private := ed25519.NewKeyFromSeed(seed)
+	userDigest := sha256.Sum256(private[ed25519.SeedSize:])
+	serverDigest := sha256.Sum256(public)
+	clear(private)
+	return mcpdirectory.JackBinding{ServerID: remoteServer, AccountName: "signed", Seed: seed, UserKID: base64.RawURLEncoding.EncodeToString(userDigest[:]), ServerKey: append([]byte(nil), public...), ServerKID: base64.RawURLEncoding.EncodeToString(serverDigest[:]), Audience: "fixture-gateway", Port: 12000, SSHServerID: sshServer, SSHAccount: "main", Era: "legacy", Revision: 1, Generation: bytes.Repeat([]byte{0x42}, 16)}
+}
+
 // Real vaults: each create/open runs four 1 GiB Argon2id passes (10-30 s on CI), so these tests run only with
-// SSJACK_TEST_FULL_KDF=1 (dedicated CI step). Budget 6: create, shared open, SnapshotFailure, EditApplied, two reopens.
+// SSJACK_TEST_FULL_KDF=1 (dedicated CI step). Budget 8: create, shared open, SnapshotFailure, EditApplied, two reopens,
+// plus one create and one open for TestVaultManagerMCPJackBindingFullProfile.
 func requireFullKDF(t *testing.T) {
 	t.Helper()
 	if os.Getenv("SSJACK_TEST_FULL_KDF") != "1" {

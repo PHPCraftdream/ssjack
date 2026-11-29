@@ -11,6 +11,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/internal/appstorecrypto"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreentry"
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/PHPCraftdream/ssjack/internal/ownerclone"
 	"github.com/PHPCraftdream/ssjack/internal/ownerlocal"
@@ -119,6 +120,63 @@ func (m *Manager) signal() {
 func (m *Manager) Export(request ExportRequest) error { return m.export(nil, request) }
 func (m *Manager) ExportAt(expected uint64, request ExportRequest) error {
 	return m.export(&expected, request)
+}
+
+func (m *Manager) RemoveMCPJackBinding(ctx context.Context, expected uint64, accountID string, token mcpdirectory.BindingToken) error {
+	return m.mutateMCPJackBinding(ctx, expected, accountID, nil, token, "remove")
+}
+
+func (m *Manager) MCPJackBindingToken(accountID string) (mcpdirectory.BindingToken, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.closing || m.db == nil {
+		return mcpdirectory.BindingToken{}, vault.ErrMCPJackBindingReview
+	}
+	token, err := m.db.MCPJackBindingToken(accountID)
+	if err != nil {
+		return mcpdirectory.BindingToken{}, vault.ErrMCPJackBindingReview
+	}
+	return token, nil
+}
+
+func (m *Manager) AddMCPJackBinding(ctx context.Context, expected uint64, accountID string, binding mcpdirectory.JackBinding) error {
+	return m.mutateMCPJackBinding(ctx, expected, accountID, &binding, mcpdirectory.BindingToken{}, "add")
+}
+
+func (m *Manager) ReplaceMCPJackBinding(ctx context.Context, expected uint64, accountID string, token mcpdirectory.BindingToken, binding mcpdirectory.JackBinding) error {
+	return m.mutateMCPJackBinding(ctx, expected, accountID, &binding, token, "replace")
+}
+
+func (m *Manager) mutateMCPJackBinding(ctx context.Context, expected uint64, accountID string, binding *mcpdirectory.JackBinding, token mcpdirectory.BindingToken, operation string) error {
+	if binding != nil {
+		defer func() {
+			clear(binding.Seed)
+			clear(binding.ServerKey)
+			clear(binding.Generation)
+			binding.Seed, binding.ServerKey, binding.Generation = nil, nil, nil
+		}()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.closing || m.busy || m.db == nil || m.imp.owns() || m.rotationBlocksMutation() {
+		return vault.ErrMCPJackBindingReview
+	}
+	status := m.db.Status()
+	if status.Revision != expected || status.Pending || status.Err != nil {
+		return vault.ErrMCPJackBindingReview
+	}
+	if err := m.db.MutateMCPJackBinding(ctx, m.path, expected, accountID, binding, token, operation); err != nil {
+		return err
+	}
+	// Success means the new ciphertext is also durably published, not only
+	// flushed: the first binding extends the record schema.
+	if err := syncDatabase(ctx, m.path, m.db); err != nil {
+		return vault.ErrMCPJackBindingUncertain
+	}
+	return nil
 }
 
 func (m *Manager) Metadata() (vault.DirectoryMetadata, error) { return m.db.Metadata() }

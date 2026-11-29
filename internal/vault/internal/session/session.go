@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/PHPCraftdream/ssjack/internal/keyfile"
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerlocal"
 	"github.com/PHPCraftdream/ssjack/internal/sshstatus"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/core"
@@ -45,6 +46,7 @@ type sessionJob struct {
 // Session owns its decrypted state, one bounded save worker and its unlock key.
 type Session struct {
 	mu          sync.Mutex
+	jackFirst   bool
 	closeMu     sync.Mutex
 	state       *Vault
 	revision    uint64
@@ -187,6 +189,9 @@ func (s *Session) applyWithRotationLocked(expected *uint64, edit func(*Vault) er
 	defer candidate.Close()
 	if err := edit(candidate); err != nil {
 		return err
+	}
+	if !s.jackFirst && jackBindingCount(candidate) > 0 && jackBindingCount(s.state) == 0 {
+		return ErrMCPJackBindingReview
 	}
 	if candidate.Version != 2 {
 		return errors.New("directory editing cannot change the database schema version")
@@ -380,6 +385,10 @@ func (s *Session) AcceptOwner(ctx context.Context) (ownerlocal.Connection, error
 func (s *Session) SnapshotSaved(path string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.snapshotSavedLocked(path, "approval-snapshot")
+}
+
+func (s *Session) snapshotSavedLocked(path, label string) (string, error) {
 	if s.closed || s.closing || s.state == nil || s.saveErr != nil || s.saved != s.revision || s.savedCipher == ([sha256.Size]byte{}) {
 		return "", errors.New("database snapshot is not fully saved")
 	}
@@ -391,14 +400,110 @@ func (s *Session) SnapshotSaved(path string) (string, error) {
 	if sha256.Sum256(encoded) != s.savedCipher {
 		return "", errors.New("vault changed since the last save; reload before snapshotting")
 	}
-	backup, err := store.RecoveryPath(path, "approval-snapshot")
+	backup, err := store.RecoveryPath(path, label)
 	if err != nil {
 		return "", err
 	}
 	if err := store.Commit(backup, encoded, nil); err != nil {
 		return "", err
 	}
+	readback, err := store.ReadEncoded(backup)
+	if err != nil {
+		return "", err
+	}
+	defer clear(readback)
+	if sha256.Sum256(readback) != s.savedCipher {
+		return "", errors.New("snapshot digest mismatch")
+	}
 	return backup, nil
+}
+
+func (s *Session) MutateMCPJackBinding(ctx context.Context, path string, expected uint64, accountID string, binding *mcpdirectory.JackBinding, token mcpdirectory.BindingToken, operation string) error {
+	if operation != "add" && operation != "replace" && operation != "remove" || operation != "remove" && binding == nil || operation == "remove" && binding != nil {
+		if binding != nil {
+			binding.Clear()
+		}
+		return ErrMCPJackBindingReview
+	}
+	if binding != nil {
+		defer func() {
+			clear(binding.Seed)
+			clear(binding.ServerKey)
+			clear(binding.Generation)
+			binding.Seed, binding.ServerKey, binding.Generation = nil, nil, nil
+		}()
+	}
+	s.mu.Lock()
+	if s.closed || s.closing || s.state == nil || s.revision != expected || s.revision == math.MaxUint64 || s.saveErr != nil || s.saved != s.revision || core.RotationActive(s.state.Rotation) {
+		s.mu.Unlock()
+		return ErrMCPJackBindingReview
+	}
+	first := operation == "add" && (s.state.RemoteMCP == nil || len(s.state.RemoteMCP.JackBindings) == 0)
+	if first {
+		if err := store.PruneRecovery(path, jackBindingSnapshotLabel, 9); err != nil {
+			s.mu.Unlock()
+			return ErrMCPJackBindingReview
+		}
+		if _, err := s.snapshotSavedLocked(path, jackBindingSnapshotLabel); err != nil {
+			s.mu.Unlock()
+			return ErrMCPJackBindingReview
+		}
+	}
+	edit := func(v *Vault) error {
+		switch operation {
+		case "add":
+			return v.AddRemoteMCPJackBinding(accountID, *binding)
+		case "replace":
+			return v.ReplaceRemoteMCPJackBinding(accountID, token, *binding)
+		case "remove":
+			return v.RemoveRemoteMCPJackBinding(accountID, token)
+		default:
+			return ErrMCPJackBindingReview
+		}
+	}
+	s.jackFirst = first
+	err := s.applyWithRotationLocked(&expected, edit, false)
+	s.jackFirst = false
+	if err != nil {
+		s.mu.Unlock()
+		return ErrMCPJackBindingReview
+	}
+	s.mu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.Flush(ctx); err != nil {
+		return ErrMCPJackBindingUncertain
+	}
+	return nil
+}
+
+var (
+	ErrMCPJackBindingReview    = errors.New("private binding review or precondition failed")
+	ErrMCPJackBindingUncertain = errors.New("private binding outcome is uncertain; re-read the state")
+)
+
+func (s *Session) MCPJackBindingToken(accountID string) (mcpdirectory.BindingToken, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.closing || s.state == nil || s.state.RemoteMCP == nil {
+		return mcpdirectory.BindingToken{}, ErrMCPJackBindingReview
+	}
+	token, err := s.state.RemoteMCPJackBindingToken(accountID)
+	if err != nil {
+		return mcpdirectory.BindingToken{}, ErrMCPJackBindingReview
+	}
+	return token, nil
+}
+
+func (s *Session) AddMCPJackBinding(ctx context.Context, path string, expected uint64, accountID string, binding mcpdirectory.JackBinding) error {
+	return s.MutateMCPJackBinding(ctx, path, expected, accountID, &binding, mcpdirectory.BindingToken{}, "add")
+}
+func (s *Session) ReplaceMCPJackBinding(ctx context.Context, path string, expected uint64, accountID string, token mcpdirectory.BindingToken, binding mcpdirectory.JackBinding) error {
+	return s.MutateMCPJackBinding(ctx, path, expected, accountID, &binding, token, "replace")
+}
+func (s *Session) RemoveMCPJackBinding(ctx context.Context, path string, expected uint64, accountID string, token mcpdirectory.BindingToken) error {
+	return s.MutateMCPJackBinding(ctx, path, expected, accountID, nil, token, "remove")
 }
 
 // SavedCipherDigest identifies a completed encrypted snapshot, not authority.
@@ -410,4 +515,17 @@ func (s *Session) SavedCipherDigest() ([sha256.Size]byte, error) {
 		return [sha256.Size]byte{}, errors.New("database snapshot is not fully saved")
 	}
 	return s.savedCipher, nil
+}
+
+// jackBindingSnapshotLabel keeps the pre-first-binding baseline out of the
+// approval snapshot pool, whose retention would eventually prune it.
+const jackBindingSnapshotLabel = "jack-binding-snapshot"
+
+// jackBindingCount lets the generic edit path notice a first binding that did
+// not pass through the dedicated, backup-gated operation.
+func jackBindingCount(v *Vault) int {
+	if v == nil || v.RemoteMCP == nil {
+		return 0
+	}
+	return len(v.RemoteMCP.JackBindings)
 }

@@ -3,6 +3,9 @@ package session
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -20,6 +23,285 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/store"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/vaulttest"
 )
+
+// jackAddFixture builds a session whose account and binding are valid, so only
+// the backup gate can refuse the first add.
+func jackAddFixture(t *testing.T) (*Session, string, mcpdirectory.JackBinding) {
+	t.Helper()
+	state, sshServer := vaulttest.DirectoryFixture(t)
+	state.RemoteMCP = mcpdirectory.New()
+	remoteServer, err := state.RemoteMCP.AddServer("remote", "https://remote.invalid/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountID, err := state.RemoteMCP.AddAccount(mcpdirectory.Account{ServerID: remoteServer, Name: "signed", Enabled: true, Auth: mcpdirectory.Authentication{Kind: "none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newSession(state, func(context.Context, []byte) error { return nil }, func() {})
+	t.Cleanup(s.Discard)
+	return s, accountID, syntheticJackBinding(remoteServer, sshServer)
+}
+
+func TestMCPJackBindingBackupFailureLeavesRevisionUnchanged(t *testing.T) {
+	s, accountID, input := jackAddFixture(t)
+	path := filepath.Join(t.TempDir(), "missing", "vault")
+	seed := input.Seed
+	err := s.AddMCPJackBinding(context.Background(), path, 0, accountID, input)
+	if err != ErrMCPJackBindingReview || s.Status().Revision != 0 || jackBindingCount(s.state) != 0 || !bytes.Equal(seed, make([]byte, len(seed))) {
+		t.Fatal("backup failure changed state or retained binding material")
+	}
+}
+
+func TestMCPJackBindingSnapshotDigestMismatchLeavesRevisionUnchanged(t *testing.T) {
+	s, accountID, input := jackAddFixture(t)
+	path := filepath.Join(t.TempDir(), "vault")
+	if err := os.WriteFile(path, []byte("different ciphertext"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.savedCipher = [32]byte{1}
+	s.mu.Unlock()
+	err := s.AddMCPJackBinding(context.Background(), path, 0, accountID, input)
+	if err != ErrMCPJackBindingReview || s.Status().Revision != 0 || jackBindingCount(s.state) != 0 {
+		t.Fatal("digest mismatch changed binding state")
+	}
+	entries, readErr := os.ReadDir(filepath.Dir(path))
+	if readErr != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+		t.Fatal("digest mismatch created a recovery snapshot")
+	}
+}
+
+func TestMCPJackBindingFirstBindingRefusedOutsideBackupGate(t *testing.T) {
+	s, accountID, input := jackAddFixture(t)
+	defer input.Clear()
+	err := s.ApplyAt(0, func(v *Vault) error { return v.AddRemoteMCPJackBinding(accountID, input) })
+	if err != ErrMCPJackBindingReview || s.Status().Revision != 0 || jackBindingCount(s.state) != 0 {
+		t.Fatal("generic edit introduced the first binding without the backup gate")
+	}
+}
+
+func TestMCPJackBindingFirstAndSubsequentMutationDurability(t *testing.T) {
+	state, sshServer := vaulttest.DirectoryFixture(t)
+	state.RemoteMCP = mcpdirectory.New()
+	remoteServer, err := state.RemoteMCP.AddServer("remote", "https://remote.invalid/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountID, err := state.RemoteMCP.AddAccount(mcpdirectory.Account{ServerID: remoteServer, Name: "signed", Enabled: true, Auth: mcpdirectory.Authentication{Kind: "none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "vault")
+	ciphertext := []byte("synthetic authenticated ciphertext")
+	if err := store.Commit(path, ciphertext, nil); err != nil {
+		t.Fatal(err)
+	}
+	type savedBinding struct {
+		accountID   string
+		serverID    string
+		accountName string
+		revision    uint64
+		exists      bool
+	}
+	var saves []savedBinding
+	s := newSession(state, func(_ context.Context, payload []byte) error {
+		v, err := core.Unmarshal(payload)
+		if err != nil {
+			return err
+		}
+		defer v.Close()
+		binding, ok := v.RemoteMCP.JackBindings[accountID]
+		if (ok && len(v.RemoteMCP.JackBindings) != 1) || (!ok && (len(v.RemoteMCP.JackBindings) != 0 || len(saves) != 2)) || ok && (binding.ServerID != remoteServer || binding.AccountName != "signed" || len(binding.Seed) != ed25519.SeedSize || len(binding.ServerKey) != ed25519.PublicKeySize) {
+			return errors.New("saved snapshot did not contain the expected MCP-JACK binding state")
+		}
+		saved := savedBinding{accountID: accountID, exists: ok}
+		if ok {
+			saved.serverID, saved.accountName, saved.revision = binding.ServerID, binding.AccountName, binding.Revision
+		}
+		saves = append(saves, saved)
+		return nil
+	}, func() {})
+	defer s.Discard()
+	s.mu.Lock()
+	s.savedCipher = sha256.Sum256(ciphertext)
+	s.mu.Unlock()
+	binding := syntheticJackBinding(remoteServer, sshServer)
+	seed := binding.Seed
+	if err := s.AddMCPJackBinding(context.Background(), path, 0, accountID, binding); err != nil {
+		t.Fatal("first binding did not become durable:", err)
+	}
+	if !bytes.Equal(seed, make([]byte, len(seed))) || s.Status().Revision != 1 || s.Status().SavedRevision != 1 {
+		t.Fatal("first binding did not clear input or save")
+	}
+	if len(saves) != 1 || saves[0].accountID != accountID || saves[0].serverID != remoteServer || saves[0].accountName != "signed" || saves[0].revision != 1 {
+		t.Fatal("save callback did not complete with the expected first binding state")
+	}
+	backups, err := filepath.Glob(path + ".jack-binding-snapshot-*.ssjack.ktav")
+	if err != nil || len(backups) != 1 {
+		t.Fatal("first binding did not create one snapshot")
+	}
+	backup, err := os.ReadFile(backups[0])
+	if err != nil || !bytes.Equal(backup, ciphertext) {
+		t.Fatal("first-binding backup differs from the original ciphertext")
+	}
+	token, err := s.MCPJackBindingToken(accountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding = syntheticJackBinding(remoteServer, sshServer)
+	if err := s.ReplaceMCPJackBinding(context.Background(), path, 1, accountID, token, binding); err != nil {
+		t.Fatal("replacement failed:", err)
+	}
+	backups, _ = filepath.Glob(path + ".jack-binding-snapshot-*.ssjack.ktav")
+	if len(backups) != 1 || s.Status().Revision != 2 || s.Status().SavedRevision != 2 {
+		t.Fatal("later mutation created another snapshot or was not durable")
+	}
+	if len(saves) != 2 || saves[1].accountID != accountID || saves[1].serverID != remoteServer || saves[1].accountName != "signed" || saves[1].revision != 2 {
+		t.Fatal("save callback did not complete with the expected replacement binding state")
+	}
+	stale := token
+	replacement := syntheticJackBinding(remoteServer, sshServer)
+	if err := s.ReplaceMCPJackBinding(context.Background(), path, 2, accountID, stale, replacement); err != ErrMCPJackBindingReview || s.Status().Revision != 2 {
+		t.Fatal("stale token replaced binding")
+	}
+	if err := s.RemoveMCPJackBinding(context.Background(), path, 2, accountID, stale); err != ErrMCPJackBindingReview || s.Status().Revision != 2 {
+		t.Fatal("stale token removed binding")
+	}
+	current, err := s.MCPJackBindingToken(accountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveMCPJackBinding(context.Background(), path, 2, accountID, current); err != nil || s.Status().Revision != 3 || s.Status().SavedRevision != 3 {
+		t.Fatal("current token removal failed")
+	}
+	if len(saves) != 3 || saves[2].exists || saves[2].accountID != accountID {
+		t.Fatal("save callback did not complete with the expected removed-binding state")
+	}
+}
+
+func TestMCPJackBindingAddLaterAccountWithoutSecondBackup(t *testing.T) {
+	state, sshServer := vaulttest.DirectoryFixture(t)
+	state.RemoteMCP = mcpdirectory.New()
+	server1, err := state.RemoteMCP.AddServer("remote-1", "https://remote-1.invalid/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	account1, err := state.RemoteMCP.AddAccount(mcpdirectory.Account{ServerID: server1, Name: "signed-1", Enabled: true, Auth: mcpdirectory.Authentication{Kind: "none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server2, err := state.RemoteMCP.AddServer("remote-2", "https://remote-2.invalid/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	account2, err := state.RemoteMCP.AddAccount(mcpdirectory.Account{ServerID: server2, Name: "signed-2", Enabled: true, Auth: mcpdirectory.Authentication{Kind: "none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "vault")
+	ciphertext := []byte("synthetic authenticated ciphertext")
+	if err := store.Commit(path, ciphertext, nil); err != nil {
+		t.Fatal(err)
+	}
+	var saveRevisions []uint64
+	s := newSession(state, func(_ context.Context, payload []byte) error {
+		v, err := core.Unmarshal(payload)
+		if err != nil {
+			return err
+		}
+		defer v.Close()
+		expected := []struct{ id, server, name string }{{account1, server1, "signed-1"}, {account2, server2, "signed-2"}}
+		if len(v.RemoteMCP.JackBindings) != len(saveRevisions)+1 {
+			return errors.New("saved snapshot did not contain the expected binding count")
+		}
+		for _, want := range expected[:len(saveRevisions)+1] {
+			binding, ok := v.RemoteMCP.JackBindings[want.id]
+			if !ok || binding.ServerID != want.server || binding.AccountName != want.name || binding.Revision != 1 {
+				return errors.New("saved snapshot contained an unexpected MCP-JACK binding")
+			}
+		}
+		saveRevisions = append(saveRevisions, uint64(len(saveRevisions)+1))
+		return nil
+	}, func() {})
+	defer s.Discard()
+	s.mu.Lock()
+	s.savedCipher = sha256.Sum256(ciphertext)
+	s.mu.Unlock()
+	first := syntheticJackBinding(server1, sshServer)
+	first.AccountName = "signed-1"
+	if err := s.AddMCPJackBinding(context.Background(), path, 0, account1, first); err != nil {
+		t.Fatal("first binding did not become durable:", err)
+	}
+	if s.Status().Revision != 1 || s.Status().SavedRevision != 1 {
+		t.Fatal("first binding was not saved at revision 1")
+	}
+	second := syntheticJackBinding(server2, sshServer)
+	second.AccountName = "signed-2"
+	second.Generation = bytes.Repeat([]byte{3}, 16)
+	seed, serverKey, generation := second.Seed, second.ServerKey, second.Generation
+	if err := s.AddMCPJackBinding(context.Background(), path, 1, account2, second); err != nil {
+		t.Fatal("later account binding did not become durable:", err)
+	}
+	if s.Status().Revision != 2 || s.Status().SavedRevision != 2 || !reflect.DeepEqual(saveRevisions, []uint64{1, 2}) {
+		t.Fatal("later account binding was not saved at revision 2")
+	}
+	if !bytes.Equal(seed, make([]byte, len(seed))) || !bytes.Equal(serverKey, make([]byte, len(serverKey))) || !bytes.Equal(generation, make([]byte, len(generation))) {
+		t.Fatal("second input binding buffers were not zeroed")
+	}
+	backups, err := filepath.Glob(path + ".jack-binding-snapshot-*.ssjack.ktav")
+	if err != nil || len(backups) != 1 {
+		t.Fatal("later add created a second snapshot")
+	}
+	backup, err := os.ReadFile(backups[0])
+	if err != nil || !bytes.Equal(backup, ciphertext) {
+		t.Fatal("approval snapshot differs from the original ciphertext")
+	}
+}
+
+func syntheticJackBinding(remoteServer, sshServer string) mcpdirectory.JackBinding {
+	seed := bytes.Repeat([]byte{1}, ed25519.SeedSize)
+	serverKey := bytes.Repeat([]byte{2}, ed25519.PublicKeySize)
+	private := ed25519.NewKeyFromSeed(seed)
+	userDigest := sha256.Sum256(private[ed25519.SeedSize:])
+	serverDigest := sha256.Sum256(serverKey)
+	clear(private)
+	return mcpdirectory.JackBinding{ServerID: remoteServer, AccountName: "signed", Seed: seed, UserKID: base64.RawURLEncoding.EncodeToString(userDigest[:]), ServerKey: serverKey, ServerKID: base64.RawURLEncoding.EncodeToString(serverDigest[:]), Audience: "gateway", Port: 12000, SSHServerID: sshServer, SSHAccount: "main", Era: "legacy"}
+}
+
+func TestMCPJackBindingSaveFailureIsUncertain(t *testing.T) {
+	state, sshServer := vaulttest.DirectoryFixture(t)
+	state.RemoteMCP = mcpdirectory.New()
+	remoteServer, err := state.RemoteMCP.AddServer("remote", "https://remote.invalid/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountID, err := state.RemoteMCP.AddAccount(mcpdirectory.Account{ServerID: remoteServer, Name: "signed", Enabled: true, Auth: mcpdirectory.Authentication{Kind: "none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("synthetic save failure")
+	s := newSession(state, func(context.Context, []byte) error { return failure }, func() {})
+	defer s.Discard()
+	path := filepath.Join(t.TempDir(), "vault")
+	ciphertext := []byte("synthetic ciphertext")
+	if err := store.Commit(path, ciphertext, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.savedCipher = sha256.Sum256(ciphertext)
+	s.mu.Unlock()
+	input := syntheticJackBinding(remoteServer, sshServer)
+	seed, serverKey, generation := input.Seed, input.ServerKey, input.Generation
+	err = s.AddMCPJackBinding(context.Background(), path, 0, accountID, input)
+	status := s.Status()
+	if err != ErrMCPJackBindingUncertain || status.Revision != 1 || status.SavedRevision != 0 {
+		t.Fatal("queued save failure was not reported as uncertain")
+	}
+	if !bytes.Equal(seed, make([]byte, len(seed))) || !bytes.Equal(serverKey, make([]byte, len(serverKey))) || !bytes.Equal(generation, make([]byte, len(generation))) {
+		t.Fatal("input binding secret slices were not zeroed")
+	}
+}
 
 func TestSessionSerializesAndCoalescesOwnedSnapshots(t *testing.T) {
 	state, server := vaulttest.DirectoryFixture(t)

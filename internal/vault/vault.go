@@ -45,11 +45,13 @@ type (
 )
 
 var (
-	ErrWriterRole     = store.ErrWriterRole
-	ErrOwnerRevision  = session.ErrOwnerRevision
-	ErrImportInvalid  = session.ErrImportInvalid
-	ErrImportConflict = session.ErrImportConflict
-	ErrImportChanged  = session.ErrImportChanged
+	ErrWriterRole              = store.ErrWriterRole
+	ErrOwnerRevision           = session.ErrOwnerRevision
+	ErrMCPJackBindingReview    = session.ErrMCPJackBindingReview
+	ErrMCPJackBindingUncertain = session.ErrMCPJackBindingUncertain
+	ErrImportInvalid           = session.ErrImportInvalid
+	ErrImportConflict          = session.ErrImportConflict
+	ErrImportChanged           = session.ErrImportChanged
 )
 
 const (
