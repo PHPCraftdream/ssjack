@@ -309,6 +309,16 @@ func (m *Manager) HumanSSHAt(expected uint64, server, account string) (*ssh.Clie
 	return m.db.HumanSSHAt(expected, server, account)
 }
 
+// AgentAccountSSHAt returns credentials and pins from this adopted session.
+func (m *Manager) AgentAccountSSHAt(expected uint64, server, account string) (*ssh.ClientConfig, string, []ssh.PublicKey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.closing {
+		return nil, "", nil, ErrPending
+	}
+	return m.db.AgentAccountSSHAt(expected, server, account)
+}
+
 func (m *Manager) linkStore(ctx context.Context) error {
 	m.mu.Lock()
 	link := copyLink(m.linking)

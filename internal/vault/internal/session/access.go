@@ -628,6 +628,45 @@ func (s *Session) HumanSSH(serverID, account string) (*ssh.ClientConfig, string,
 func (s *Session) HumanSSHAt(expected uint64, serverID, account string) (*ssh.ClientConfig, string, error) {
 	return s.humanSSH(&expected, serverID, account)
 }
+
+// AgentAccountSSHAt returns the selected agent account's session-owned SSH
+// configuration and explicit host pins without reopening the vault.
+func (s *Session) AgentAccountSSHAt(expected uint64, serverID, account string) (*ssh.ClientConfig, string, []ssh.PublicKey, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if expected != s.revision {
+		return nil, "", nil, ErrOwnerRevision
+	}
+	if s.closed || s.closing || s.state == nil || s.state.Version != 2 || s.revision != expected || s.saved != expected || s.saveErr != nil || (s.state.OwnerStore != nil && s.state.OwnerStore.Pending != nil) {
+		return nil, "", nil, errors.New("database session is closed")
+	}
+	profile, err := s.state.AccountProfile(serverID, account)
+	if err != nil {
+		return nil, "", nil, errors.New("agent SSH account unavailable")
+	}
+	target := record.OwnTarget(s.state.Targets[profile])
+	defer clear(target.PrivateKey)
+	defer clear(target.Password)
+	defer target.Proxy.Clear()
+	if err := target.RequireUsage("agent"); err != nil {
+		return nil, "", nil, errors.New("agent SSH account unavailable")
+	}
+	config, err := target.ClientConfig()
+	if err != nil {
+		return nil, "", nil, errors.New("agent SSH account unavailable")
+	}
+	pins := make([]ssh.PublicKey, 0, len(target.HostKeys))
+	for _, encoded := range target.HostKeys {
+		key, err := record.ParseHostKey([]byte(encoded))
+		if err != nil {
+			config.Auth = nil
+			return nil, "", nil, errors.New("agent SSH account unavailable")
+		}
+		pins = append(pins, key)
+	}
+	return config, target.Address, pins, nil
+}
+
 func (s *Session) humanSSH(expected *uint64, serverID, account string) (*ssh.ClientConfig, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -686,6 +725,11 @@ func (s *Session) RemoteMCPCaptureAt(ctx context.Context, expected uint64, diges
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		for i := range records {
+			records[i].ClearJackBinding()
+		}
+	}()
 	return mcpgrant.NewCapture(ctx, profile, expected, digest, records)
 }
 

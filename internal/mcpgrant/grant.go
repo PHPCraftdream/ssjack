@@ -50,6 +50,7 @@ type Launch struct {
 	stop       func() bool
 	propagated <-chan struct{}
 	upstreams  []MintedUpstream
+	kinds      []string
 	guard      *outputguard.Snapshot
 	closed     bool
 }
@@ -153,6 +154,11 @@ func (c *Capture) Issue(ctx context.Context, profile string, revision uint64, bi
 			return nil, c.abandon(launch)
 		}
 		launch.upstreams = append(launch.upstreams, upstream)
+		kind := "generic"
+		if record.jackBinding != nil {
+			kind = "signed"
+		}
+		launch.kinds = append(launch.kinds, kind)
 		snapshot, err := upstream.OutputGuard()
 		if err != nil {
 			return nil, c.abandon(launch)
@@ -231,6 +237,9 @@ func (l *Launch) abort() {
 		}
 	}
 	l.upstreams = kept
+	if len(kept) == 0 {
+		l.kinds = nil
+	}
 	l.guard = nil
 }
 
@@ -246,6 +255,18 @@ func (l *Launch) Upstreams() []MintedUpstream {
 		return nil
 	}
 	return append([]MintedUpstream{}, l.upstreams...)
+}
+
+func (l *Launch) Kinds() []string {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return nil
+	}
+	return append([]string(nil), l.kinds...)
 }
 
 // Guard returns the union literal capability covering every transmitted
@@ -296,6 +317,7 @@ func (l *Launch) Close(ctx context.Context) error {
 	}
 	l.closed = true
 	l.upstreams = nil
+	l.kinds = nil
 	l.guard = nil
 	return nil
 }

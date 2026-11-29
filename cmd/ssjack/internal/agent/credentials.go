@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -23,6 +25,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/mcpchannel"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/mcpgrant"
+	"github.com/PHPCraftdream/ssjack/internal/mcpjack"
 	"github.com/PHPCraftdream/ssjack/internal/mcpjson"
 	"github.com/PHPCraftdream/ssjack/internal/mcpselect"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
@@ -31,6 +34,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/ownerssh"
 	"github.com/PHPCraftdream/ssjack/internal/remote"
 	"github.com/PHPCraftdream/ssjack/internal/sshlive"
+	"github.com/PHPCraftdream/ssjack/internal/sshtunnel"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 	"github.com/PHPCraftdream/ssjack/internal/wire"
 )
@@ -46,14 +50,11 @@ type OwnerService interface {
 	Done() <-chan struct{}
 }
 
-// SignedMintFactory is the future keeper boundary for signed Jack grants. The
-// production factory intentionally remains unset until SSH route wiring lands.
+// SignedMintFactory creates an owner-session-routed signed Jack grant.
 type SignedMintFactory func(context.Context, mcpgrant.Record, mcpdirectory.JackBinding) (mcpgrant.MintedUpstream, error)
 
-// refuseJackCapture is kept separate from vault loading so fail-closed startup
-// can be tested without opening a vault or starting owner services.
-func refuseJackCapture(hasJackBindings bool, _ SignedMintFactory) error {
-	if hasJackBindings {
+func refuseJackCapture(hasJackBindings bool, mint SignedMintFactory) error {
+	if hasJackBindings && mint == nil {
 		return errUnsupportedLaunchKind
 	}
 	return nil
@@ -210,16 +211,20 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 		}
 		hasRemoteMCP := v.RemoteMCP != nil
 		credentials.capture = capture
-		if err := refuseJackCapture(capture != nil && capture.HasJackBindings(), credentials.signedMint); err != nil {
-			// Refuse before owner adoption, signed mint, bridge startup or any
-			// other service side effect until keeper SSH routing is implemented.
-			return credentials, err
-		}
 		owner, err := ownerdb.Adopt(ctx, path, v)
 		if err != nil {
 			return credentials, err
 		}
 		credentials.owner, adopted = owner, true
+		if capture != nil && capture.HasJackBindings() {
+			credentials.signedMint, err = installSignedMint(capture, owner)
+			if err != nil {
+				return credentials, err
+			}
+		}
+		if err := refuseJackCapture(capture != nil && capture.HasJackBindings(), credentials.signedMint); err != nil {
+			return credentials, err
+		}
 		if hasRemoteMCP {
 			if err := owner.RememberRemoteMCPAt(ctx, 0, originDigest, selected, choice.Bindings); err != nil {
 				return credentials, err
@@ -249,9 +254,14 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 					// credentials so finish still closes it.
 					return credentials, errors.New("remote MCP launch preparation failed")
 				}
-				handles := make([]mcpbridge.UpstreamHandle, 0, len(launch.Upstreams()))
-				for _, upstream := range launch.Upstreams() {
-					mapped, mapErr := mapLaunchUpstream("generic", upstream)
+				upstreams := launch.Upstreams()
+				kinds := launch.Kinds()
+				if len(kinds) != len(upstreams) {
+					return credentials, errors.New("remote MCP launch preparation failed")
+				}
+				handles := make([]mcpbridge.UpstreamHandle, 0, len(upstreams))
+				for index, upstream := range upstreams {
+					mapped, mapErr := mapLaunchUpstream(kinds[index], upstream)
 					if mapErr != nil {
 						return credentials, errors.New("remote MCP launch preparation failed")
 					}
@@ -310,6 +320,101 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 		credentials.guard = FixedOutputGuard(snapshot)
 	}
 	return credentials, nil
+}
+
+func installSignedMint(capture *mcpgrant.Capture, owner OwnerSession) (SignedMintFactory, error) {
+	factory := ownerSignedMintFactory(owner)
+	if factory == nil || capture == nil || capture.SetSignedMint(factory) != nil {
+		return nil, errUnsupportedLaunchKind
+	}
+	return factory, nil
+}
+
+func ownerSignedMintFactory(owner OwnerSession) SignedMintFactory {
+	manager, ok := owner.(*ownerdb.Manager)
+	if !ok || manager == nil {
+		return nil
+	}
+	return func(ctx context.Context, _ mcpgrant.Record, binding mcpdirectory.JackBinding) (mcpgrant.MintedUpstream, error) {
+		defer binding.Clear()
+		fail := func() (mcpgrant.MintedUpstream, error) { return nil, errUnsupportedLaunchKind }
+		if ctx == nil || ctx.Err() != nil {
+			return fail()
+		}
+		_, status, _, err := manager.MetadataSnapshot()
+		if err != nil || status.Pending || status.Err != nil {
+			return fail()
+		}
+		config, address, hostKeys, err := manager.AgentAccountSSHAt(status.Revision, binding.SSHServerID, binding.SSHAccount)
+		if err != nil || config == nil || len(hostKeys) == 0 {
+			config, hostKeys = nil, nil
+			return fail()
+		}
+		target := net.JoinHostPort("127.0.0.1", strconv.Itoa(binding.Port))
+		tunnel, err := sshtunnel.Open(ctx, sshtunnel.Config{Address: address, ClientConfig: config, HostKeys: hostKeys, Target: target, MaxOpens: 4, OpenTimeout: 10 * time.Second, CloseGrace: 3 * time.Second})
+		config = nil
+		hostKeys = nil
+		if err != nil || ctx.Err() != nil {
+			if tunnel != nil {
+				_ = tunnel.Close()
+			}
+			return fail()
+		}
+		route, err := mcpjack.NewLoopbackRoute(target, tunnel.Dial)
+		if err != nil {
+			_ = tunnel.Close()
+			return fail()
+		}
+		seed := append([]byte(nil), binding.Seed...)
+		serverKey := append([]byte(nil), binding.ServerKey...)
+		defer clear(serverKey)
+		signer, err := mcpjack.NewSeedSigner(seed)
+		clear(seed)
+		if err != nil {
+			clear(serverKey)
+			_ = tunnel.Close()
+			return fail()
+		}
+		adapter, err := mcpjack.New(mcpjack.Config{Endpoint: "http://" + target + "/mcp", Audience: binding.Audience, ServerKey: serverKey, Signer: signer, Route: route, Timeout: 30 * time.Second})
+		clear(serverKey)
+		if err != nil {
+			signer.Close()
+			_ = tunnel.Close()
+			return fail()
+		}
+		closer := &signedTunnelCloser{tunnel: tunnel, signer: signer}
+		upstream, err := mcpbridge.NewJackSignedMintedUpstream(adapter, binding, closer)
+		if err != nil {
+			_ = closer.Close(context.Background())
+			return fail()
+		}
+		if ctx.Err() != nil {
+			_ = upstream.Close(context.Background())
+			return fail()
+		}
+		return upstream, nil
+	}
+}
+
+type signedTunnelCloser struct {
+	tunnel *sshtunnel.Tunnel
+	signer *mcpjack.SeedSigner
+}
+
+func (closer *signedTunnelCloser) Close(context.Context) error {
+	if closer == nil {
+		return nil
+	}
+	if closer.signer != nil {
+		closer.signer.Close()
+		closer.signer = nil
+	}
+	if closer.tunnel == nil {
+		return nil
+	}
+	err := closer.tunnel.Close()
+	closer.tunnel = nil
+	return err
 }
 
 var errOwnerShutdown = errors.New("owner session could not close safely; inspect database persistence and pending recovery before retrying")

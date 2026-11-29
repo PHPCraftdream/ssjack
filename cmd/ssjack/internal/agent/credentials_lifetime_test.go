@@ -84,24 +84,53 @@ func (stubMinted) TakeTransport() (mcp.Transport, error)       { return nil, err
 func (stubMinted) OutputGuard() (*outputguard.Snapshot, error) { return outputguard.New(nil) }
 func (stubMinted) Close(context.Context) error                 { return nil }
 
-func TestJackCaptureRefusesBeforeFactoryOrRuntime(t *testing.T) {
-	called := false
-	factory := SignedMintFactory(func(context.Context, mcpgrant.Record, mcpdirectory.JackBinding) (mcpgrant.MintedUpstream, error) {
-		called = true
+func TestJackCaptureFactoryRefusalAndInstall(t *testing.T) {
+	directory := mcpdirectory.New()
+	serverID, err := directory.AddServer("signed", "https://mcp.example.org/signed")
+	if err != nil {
+		t.Fatal("server setup")
+	}
+	accountID, err := directory.AddAccount(mcpdirectory.Account{ServerID: serverID, Name: "signed", Enabled: true, Auth: mcpdirectory.Authentication{Kind: "none"}})
+	if err != nil {
+		t.Fatal("account setup")
+	}
+	selection, err := directory.CurrentBinding(accountID)
+	if err != nil {
+		t.Fatal("selection setup")
+	}
+	record := mcpgrant.Record{ServerID: serverID, AccountID: accountID, Server: directory.Servers[serverID], Account: directory.Accounts[accountID]}
+	seed := bytes.Repeat([]byte{0x61}, ed25519.SeedSize)
+	defer clear(seed)
+	serverKey := bytes.Repeat([]byte{0x72}, ed25519.PublicKeySize)
+	defer clear(serverKey)
+	jackBinding := mcpdirectory.JackBinding{Seed: seed, ServerKey: serverKey, UserKID: "user-kid", ServerKID: "server-kid"}
+	newCapture := func() *mcpgrant.Capture {
+		capture, err := mcpgrant.NewCaptureWithJackBindings(context.Background(), "test-profile", 1, [32]byte{1}, []mcpgrant.Record{record}, map[string]mcpdirectory.JackBinding{accountID: jackBinding})
+		if err != nil {
+			t.Fatal("capture setup")
+		}
+		return capture
+	}
+	capture := newCapture()
+	if _, err := capture.Issue(context.Background(), "test-profile", 1, []mcpdirectory.Binding{selection}); !errors.Is(err, mcpgrant.ErrGrant) {
+		t.Fatal("capture with no signed mint was not refused")
+	}
+	_ = capture.Close(context.Background())
+	capture = newCapture()
+	defer capture.Close(context.Background())
+	if err := capture.SetSignedMint(func(context.Context, mcpgrant.Record, mcpdirectory.JackBinding) (mcpgrant.MintedUpstream, error) {
 		return stubMinted{}, nil
-	})
-	credentials := &Credentials{signedMint: factory}
-	if err := refuseJackCapture(true, credentials.signedMint); err != errUnsupportedLaunchKind {
-		t.Fatal("Jack capture was not refused before owner adoption or signed mint")
+	}); err != nil {
+		t.Fatal("valid factory refused")
 	}
-	if called {
-		t.Fatal("refusal invoked signed mint factory")
+	launch, err := capture.Issue(context.Background(), "test-profile", 1, []mcpdirectory.Binding{selection})
+	if err != nil || launch == nil {
+		t.Fatal("valid factory did not permit capture")
 	}
-	if err := refuseJackCapture(false, factory); err != nil || called {
-		t.Fatal("generic capture refusal helper changed accepted startup or invoked factory")
+	if err := launch.Close(context.Background()); err != nil {
+		t.Fatal("launch close failed")
 	}
 }
-
 func TestMapLaunchUpstreamKeepsSignedKindFailClosed(t *testing.T) {
 	generic, err := mapLaunchUpstream("generic", stubMinted{})
 	if err != nil {
@@ -892,12 +921,11 @@ func verifyKeeperMCPPreference(t *testing.T, ctx context.Context, manager *owner
 	}
 }
 
-// TestFullStartupRoutesModelOutputThroughRequiredGuard mirrors the full
-// startup wiring of cli.startFullMode in-process: a real Credentials value,
-// PrepareRemoteMCPChannels, PrepareMCPBootstrapOutput and Credentials.Manager.
-// If production ever selects an unguarded manager, the raw model bytes below
-// reach the captured output and fail these assertions.
-func TestFullStartupRoutesModelOutputThroughRequiredGuard(t *testing.T) {
+// TestPreparedBootstrapOutputRoutesModelOutputThroughRequiredGuard exercises
+// PrepareRemoteMCPChannels, PrepareMCPBootstrapOutput, and Credentials.Manager
+// directly. It does not invoke the interactive startup Load path. If manager
+// wiring selects unguarded output, raw model bytes reach the captured output.
+func TestPreparedBootstrapOutputRoutesModelOutputThroughRequiredGuard(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		t.Run(map[bool]string{false: "guarded", true: "missing"}[missing], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
