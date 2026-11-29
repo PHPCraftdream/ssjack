@@ -5,13 +5,16 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/PHPCraftdream/ssjack/internal/application/discovery"
 	"github.com/PHPCraftdream/ssjack/internal/flakediag"
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownercommand"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjackflow"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpacket"
 	"github.com/PHPCraftdream/ssjack/internal/ownertui/internal/approvals"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
@@ -897,5 +900,65 @@ func TestSecretReadTransfersOnlyToBoundFieldAndRendersMasked(t *testing.T) {
 	m.Update(secretReadMsg{form: otherForm, index: 0, value: stale})
 	if !zeroed(stale) || string(m.form.fields[1].value) != "synthetic-new" {
 		t.Fatal("unbound successful result was retained or changed the bound field")
+	}
+}
+
+func jackTestToken(tag byte) string {
+	raw := make([]byte, 40)
+	raw[7], raw[8] = 1, tag
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func pendingJackModel(t *testing.T) (*jackTestBackend, *Model, *int) {
+	t.Helper()
+	b := &jackTestBackend{fakeBackend: &fakeBackend{}, failFirstFlush: true}
+	m, calls := jackTestModel(b, true)
+	m.Update(confirmJackTestForm(t, m)())
+	if m.jackController == nil || m.jackController.Status() != ownerjackflow.StatePendingSave {
+		t.Fatal("failed save did not stay pending")
+	}
+	return b, m, calls
+}
+
+func TestJackPendingSaveIsolatesTheMenuAndEveryExitReportsTheKID(t *testing.T) {
+	for _, exit := range []string{"abandon-key", "clear-input"} {
+		t.Run(exit, func(t *testing.T) {
+			b, m, calls := pendingJackModel(t)
+			m.openForm("add-jack-binding")
+			if m.form != nil || !strings.Contains(m.message, "pending") || press(m, 'x') != nil {
+				t.Fatal("a second enrollment or another action started while a verified save was pending")
+			}
+			if exit == "abandon-key" {
+				press(m, 'a')
+			} else {
+				m.ClearInput()
+			}
+			if m.TakeOrphanKID() == "" || m.jackController != nil || *calls != 1 || b.adds != 1 {
+				t.Fatal("exit did not abandon the pending save and report its KID without repeating work")
+			}
+		})
+	}
+}
+
+func TestJackRemoveUsesTheTokenCapturedWhenConfirmationOpened(t *testing.T) {
+	b := &jackTestBackend{fakeBackend: &fakeBackend{}}
+	m, _ := jackTestModel(b, true)
+	binding := mcpdirectory.JackBindingMetadata{AccountID: "mcp-account", Token: jackTestToken(1)}
+	m.metadata.RemoteMCP.JackBindings = []mcpdirectory.JackBindingMetadata{binding}
+	open(m, "remove-jack-binding", "REMOVE")
+	if m.form == nil || m.jackController == nil {
+		t.Fatal("remove confirmation did not open")
+	}
+	binding.Token = jackTestToken(2) // a refresh replaced the binding before submission
+	b.metadata.RemoteMCP.JackBindings = []mcpdirectory.JackBindingMetadata{binding}
+	m.metadata.RemoteMCP.JackBindings = b.metadata.RemoteMCP.JackBindings
+	m.form.focus = len(m.form.fields)
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 13})
+	if cmd == nil {
+		t.Fatal("confirmation was not dispatched")
+	}
+	m.Update(cmd())
+	if b.removes != 0 || !strings.Contains(m.message, "changed") || strings.Contains(m.message, "enroll") {
+		t.Fatal("remove used a token read after the confirmation opened, or its failure text offered an enrollment retry")
 	}
 }

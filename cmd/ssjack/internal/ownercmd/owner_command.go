@@ -16,6 +16,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/terminal"
 	"github.com/PHPCraftdream/ssjack/internal/ownercommand"
 	"github.com/PHPCraftdream/ssjack/internal/ownercontrol"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
 	"github.com/PHPCraftdream/ssjack/internal/ownerrotatecli"
 	"github.com/PHPCraftdream/ssjack/internal/ownertui"
 )
@@ -67,19 +68,35 @@ func Run(ctx context.Context, flags *flag.FlagSet, path, server, account string,
 	}
 	defer control.Detach()
 	model := ownertui.New(ctx, control.Backend())
+	model.SetJackProvider(func(revision uint64) ownerjack.SSHProvider {
+		return control.JackProvider(revision)
+	})
 	err = model.ConfigureCommand(request)
 	if err == nil {
-		_, err = tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run()
+		_, runErr := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run()
 		model.ClearInput()
-		if err == nil {
-			err = model.CommandResult()
+		kid := model.TakeOrphanKID()
+		commandErr := model.CommandResult()
+		if kid != "" {
+			var existing ownercommand.SafeKIDError
+			if !errors.As(commandErr, &existing) || existing.KID == "" {
+				commandErr = ownercommand.SafeKIDError{KID: kid, Cancelled: true}
+			}
+		}
+		if runErr != nil {
+			var existing ownercommand.SafeKIDError
+			if errors.As(commandErr, &existing) && existing.KID != "" {
+				err = commandErr
+			} else {
+				err = ownercommand.ErrOperation
+			}
 		} else {
-			err = ownercommand.ErrOperation
+			err = commandErr
 		}
 	}
 	closeCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if closeErr := control.Close(closeCtx); closeErr != nil {
+	if closeErr := control.Close(closeCtx); closeErr != nil && err == nil {
 		return 1, ownercommand.ErrOperation
 	}
 	if err != nil {

@@ -36,6 +36,7 @@ func Specs() []Spec {
 		{"rename-mcp-account", "mcp-account", map[string]string{"name": "MCP account name"}},
 		{"remove-mcp-account", "mcp-account", nil},
 		{"edit-mcp-header", "mcp-account", map[string]string{"header": "Header name", "header-action": "Header action"}},
+		{"add-jack-binding", "mcp-account", map[string]string{"ssh-server": "SSH server", "ssh-account": "SSH account"}},
 	}
 }
 

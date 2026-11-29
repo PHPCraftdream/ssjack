@@ -13,6 +13,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
 	"github.com/PHPCraftdream/ssjack/internal/owneredit"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjackflow"
 	"github.com/PHPCraftdream/ssjack/internal/ownermcp"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
@@ -249,16 +250,57 @@ func mcpItems(at location, metadata vault.DirectoryMetadata) []item {
 }
 
 func (m *Model) applyForm() tea.Cmd {
-	m.epoch++
 	f := m.form
+	if m.jackController != nil && m.jackController.Status() == ownerjackflow.StatePendingSave {
+		m.message = "MCP-JACK save is pending; press R to retry saving only or A to abandon."
+		return nil
+	}
+	if f.action == "add-jack-binding" || f.action == "replace-jack-binding" {
+		if err := m.prepareJackConfirmation(f); err != nil {
+			for i := range f.fields {
+				clear(f.fields[i].value)
+			}
+			m.message = jackMessage(err, ownerjackflow.Kid(err))
+			return nil
+		}
+		m.message = "Review the binding details, then confirm enrollment."
+		return nil
+	}
+	if f.action == "confirm-jack-binding" {
+		if !f.jackHasToken && !f.jackToken.IsZero() {
+			m.message = jackMessage(ownerjackflow.ErrFlow, "")
+			return nil
+		}
+		confirmation := "ENROLL"
+		if f.jackHasToken && !f.jackToken.IsZero() {
+			confirmation = "REPLACE"
+		}
+		if len(f.fields) != 1 || string(f.fields[0].value) != confirmation || m.jackController == nil {
+			m.message = jackMessage(ownerjackflow.ErrFlow, "")
+			return nil
+		}
+	}
+	if f.action == "remove-jack-binding" && (len(f.fields) != 1 || string(f.fields[0].value) != "REMOVE" || m.jackController == nil || m.jackController.Status() != ownerjackflow.StateStaged) {
+		m.message = jackMessage(ownerjackflow.ErrFlow, "")
+		return nil
+	}
+	m.epoch++
+	operation := *m
 	m.form = nil
 	m.back()
 	m.working = true
-	operation := *m
 	operation.backend = scopeBackend(m.backend, f.revision, f.planID)
 	return func() tea.Msg {
 		defer f.clear()
-		return operationMsg{err: operation.perform(f), action: f.action}
+		err := operation.perform(f)
+		kid := ""
+		if operation.jackController != nil {
+			kid = operation.jackController.KID()
+		}
+		if kid == "" {
+			kid = ownerjackflow.Kid(err)
+		}
+		return operationMsg{err: err, action: f.action, kid: kid}
 	}
 }
 

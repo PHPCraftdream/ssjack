@@ -14,6 +14,8 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/internal/ownercommand"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjackflow"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpacket"
 	"github.com/PHPCraftdream/ssjack/internal/ownertui/internal/approvals"
 	"github.com/PHPCraftdream/ssjack/internal/stdindrain"
@@ -57,9 +59,12 @@ type refreshMsg struct {
 type operationMsg struct {
 	err    error
 	action string
+	kid    string
 }
 type closeMsg struct{ err error }
 type tickMsg time.Time
+
+const staleEnrolledJackMessage = "Binding changed after enrollment; ask the gateway administrator to remove the orphan key, then refresh the binding. Do not retry enrollment."
 
 type Model struct {
 	command  *ownercommand.State
@@ -86,8 +91,12 @@ type Model struct {
 	approvalCWD         string
 
 	// connection is an owner-selected SSH request awaiting TakeConnection.
-	connection *Connection
-	readSecret func(int) ([]byte, error)
+	connection     *Connection
+	readSecret     func(int) ([]byte, error)
+	jackProvider   func(uint64) ownerjack.SSHProvider
+	jackEnroll     func(context.Context, ownerjack.SSHProvider, ownerjack.EnrollmentConfig) (ownerjack.Result, error)
+	jackController *ownerjackflow.Controller
+	orphanKID      string
 }
 
 func New(ctx context.Context, manager backend) *Model {
@@ -97,6 +106,14 @@ func New(ctx context.Context, manager backend) *Model {
 func (m *Model) Init() tea.Cmd { return m.refresh() }
 
 func (m *Model) SetSecretReader(read func(int) ([]byte, error)) { m.readSecret = read }
+
+func (m *Model) SetJackProvider(provider func(uint64) ownerjack.SSHProvider) {
+	m.jackProvider = provider
+}
+
+func (m *Model) SetJackEnroller(enroll func(context.Context, ownerjack.SSHProvider, ownerjack.EnrollmentConfig) (ownerjack.Result, error)) {
+	m.jackEnroll = enroll
+}
 
 var (
 	errSecretCancelled   = errors.New("secret entry cancelled")
@@ -285,6 +302,25 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case operationMsg:
 		m.epoch++
 		m.working = false
+		if isJackCommandAction(msg.action) {
+			m.message = jackMessage(msg.err, msg.kid)
+			if m.command != nil && (m.jackController == nil || m.jackController.Status() != ownerjackflow.StatePendingSave) {
+				return m, m.commandDone(msg)
+			}
+			if msg.err != nil && safeCommandKID(msg.kid) != "" && !errors.Is(msg.err, ownerjackflow.ErrDefinite) && !errors.Is(msg.err, ownerjackflow.ErrSave) && !errors.Is(msg.err, ownerjackflow.ErrResolve) && !errors.Is(msg.err, ownerjackflow.ErrRemoveSave) {
+				m.orphanKID = msg.kid
+			}
+			if errors.Is(msg.err, ownerjackflow.ErrResolve) || errors.Is(msg.err, ownerjackflow.ErrSave) || errors.Is(msg.err, ownerjackflow.ErrRemoveSave) {
+				return m, nil
+			}
+			if msg.err == nil || errors.Is(msg.err, ownerjackflow.ErrBindingChanged) || errors.Is(msg.err, ownerjackflow.ErrDefinite) || errors.Is(msg.err, ownerjackflow.ErrUncertain) || errors.Is(msg.err, ownerjackflow.ErrAdminMismatch) || errors.Is(msg.err, ownerjackflow.ErrResultVerification) || errors.Is(msg.err, ownerjackflow.ErrStaleBinding) || errors.Is(msg.err, ownerjackflow.ErrResolve) {
+				m.jackController = nil
+			}
+			if m.command != nil {
+				return m, m.commandDone(msg)
+			}
+			return m, nil
+		}
 		if m.command != nil {
 			return m, m.commandDone(msg)
 		}
@@ -375,6 +411,9 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func isJackCommandAction(action string) bool {
+	return strings.HasPrefix(action, "jack-") || action == "confirm-jack-binding" || action == "retry-jack-binding" || action == "remove-jack-binding"
+}
 func (m *Model) openApprovals() {
 	if m.approvalCWD == "" {
 		cwd, err := os.Getwd()
@@ -535,12 +574,44 @@ func secretEvent(err error) string {
 
 func (m *Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	name := key.String()
+	if m.jackController != nil && m.jackController.Status() == ownerjackflow.StatePendingSave {
+		if m.working {
+			m.note(keyEvent(name) + "!")
+			return m, nil
+		}
+		switch name {
+		case "r":
+			m.working = true
+			op := *m
+			op.backend = scopeBackend(m.backend, m.backend.Status().Database.Revision, 0)
+			return m, func() tea.Msg {
+				err := op.perform(&form{action: "retry-jack-binding"})
+				kid := ""
+				if op.jackController != nil {
+					kid = op.jackController.KID()
+				}
+				return operationMsg{action: "retry-jack-binding", err: err, kid: kid}
+			}
+		case "a":
+			kid := m.abandonJack()
+			m.message = "Pending MCP-JACK save abandoned."
+			if m.command != nil {
+				m.command.Err = ownercommand.SafeKIDError{KID: kid, Cancelled: true}
+				return m, tea.Quit
+			}
+			return m, nil
+		default:
+			m.message = "MCP-JACK save is pending; press R to retry saving only or A to abandon."
+			return m, nil
+		}
+	}
 	if m.working {
 		m.note(keyEvent(name) + "!")
 		return m, nil
 	}
 	m.note(keyEvent(name))
 	if m.command != nil && (name == "ctrl+c" || name == "esc" || name == "escape" || (name == "left" && m.form == nil) || (name == "enter" && m.form != nil && m.form.focus == len(m.form.fields)+1)) {
+		kid := m.abandonJack()
 		trigger := "ctrl-c"
 		switch name {
 		case "esc", "escape":
@@ -552,6 +623,9 @@ func (m *Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.back()
 		m.command.Cancel(trigger)
+		if safeCommandKID(kid) != "" {
+			m.command.Err = ownercommand.SafeKIDError{KID: kid, Cancelled: true}
+		}
 		return m, tea.Quit
 	}
 	if name == "ctrl+c" {
@@ -564,6 +638,10 @@ func (m *Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.form != nil {
 		switch name {
 		case "esc", "escape":
+			if m.jackController != nil && m.jackController.Status() == ownerjackflow.StateStaged {
+				m.jackController.Abandon()
+				m.jackController = nil
+			}
 			m.back()
 		case "tab", "down":
 			m.form.move(1)
@@ -577,6 +655,10 @@ func (m *Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		case "enter":
 			if m.form.focus == len(m.form.fields)+1 {
+				if m.jackController != nil && m.jackController.Status() == ownerjackflow.StateStaged {
+					m.jackController.Abandon()
+					m.jackController = nil
+				}
 				m.back()
 			} else if m.form.focus == len(m.form.fields) {
 				return m, m.applyForm()
@@ -638,6 +720,9 @@ func (m *Model) View() tea.View {
 	out.WriteString(description + "\n")
 	if m.form != nil {
 		out.WriteString(escaped(m.form.action) + "\n\n")
+		if m.jackController != nil && m.jackController.Status() == ownerjackflow.StatePendingSave {
+			out.WriteString("[Retry save only: press R; A abandons; no enrollment will be repeated]\n")
+		}
 		if m.form.scopeLabel != "" {
 			out.WriteString(m.form.scopeLabel + "\n")
 		}
@@ -728,6 +813,9 @@ func (m *Model) View() tea.View {
 	}
 	if line := m.importLine(); line != "" {
 		out.WriteString(line + "\n")
+	}
+	if m.jackController != nil && m.jackController.Status() == ownerjackflow.StatePendingSave {
+		out.WriteString("[Retry save only: press R; A abandons; no enrollment will be repeated]\n")
 	}
 	if m.working {
 		out.WriteString("Working; please wait.\n")

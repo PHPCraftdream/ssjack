@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/startup"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/terminal"
 	"github.com/PHPCraftdream/ssjack/internal/ownercontrol"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
 	"github.com/PHPCraftdream/ssjack/internal/ownertui"
 	"github.com/PHPCraftdream/ssjack/internal/remote"
 )
@@ -38,6 +40,9 @@ func RunInteractive(ctx context.Context, path, server, account string) (int, err
 	}
 	defer control.Detach()
 	model := ownertui.New(ctx, control.Backend())
+	model.SetJackProvider(func(revision uint64) ownerjack.SSHProvider {
+		return control.JackProvider(revision)
+	})
 	if err := model.Select(server, account); err != nil {
 		closeCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
@@ -50,6 +55,9 @@ func RunInteractive(ctx context.Context, path, server, account string) (int, err
 	for {
 		_, runErr = tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run()
 		model.ClearInput()
+		if kid := model.TakeOrphanKID(); kid != "" {
+			fmt.Fprintln(os.Stderr, "MCP-JACK enrollment may remain at the gateway (KID "+kid+"); ask the gateway administrator to remove it.")
+		}
 		connection, requested := model.TakeConnection()
 		if runErr != nil || ctx.Err() != nil || !requested {
 			break

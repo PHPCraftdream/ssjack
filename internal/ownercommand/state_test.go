@@ -7,6 +7,24 @@ import (
 	"testing"
 )
 
+func TestSafeKIDErrorUsesFixedMessagesAndErrorIdentities(t *testing.T) {
+	for _, tc := range []struct {
+		err       SafeKIDError
+		want      string
+		cancelled bool
+	}{
+		{SafeKIDError{KID: "safe-kid"}, "owner command failed or remains incomplete (KID safe-kid); inspect persistence and pending recovery before retrying", false},
+		{SafeKIDError{KID: "safe-kid", Cancelled: true}, "owner command cancelled after enrollment (KID safe-kid); no automatic retry", true},
+	} {
+		if got := tc.err.Error(); got != tc.want || !errors.Is(tc.err, ErrOperation) || errors.Is(tc.err, ErrCancelled) != tc.cancelled {
+			t.Fatalf("Error()=%q, wrong identity for %#v", got, tc.err)
+		}
+	}
+	if got := (SafeKIDError{KID: "secret invite=synthetic"}).Error(); got != ErrOperation.Error() || strings.Contains(got, "synthetic") {
+		t.Fatalf("invalid KID leaked in %q", got)
+	}
+}
+
 func TestStateResultSeparatesCancelFromUnfinished(t *testing.T) {
 	failure := errors.New("synthetic failure")
 	for name, tc := range map[string]struct {

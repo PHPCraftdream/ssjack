@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/PHPCraftdream/ssjack/internal/ownercommand"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjackflow"
 	"github.com/PHPCraftdream/ssjack/internal/ownermcp"
 	"github.com/PHPCraftdream/ssjack/internal/sshproxy"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
@@ -147,12 +148,31 @@ func navigation(at location, metadata vault.DirectoryMetadata) []item {
 	case secretScreen:
 		return []item{{label: "[Change secret value]", action: "edit-secret"}, {label: "[Remove secret]", action: "remove-secret"}}
 	case mcpDirectoryScreen, mcpServerScreen, mcpAccountScreen:
-		return append(mcpItems(at, metadata), item{label: "Export selected MCP accounts", action: "export"})
+		result := mcpItems(at, metadata)
+		if at.screen == mcpAccountScreen {
+			hasBinding := false
+			for _, binding := range metadata.RemoteMCP.JackBindings {
+				if binding.AccountID == at.account {
+					hasBinding = true
+					break
+				}
+			}
+			if hasBinding {
+				result = append(result, item{label: "[Replace MCP-JACK binding]", action: "replace-jack-binding"}, item{label: "[Remove MCP-JACK binding]", action: "remove-jack-binding"})
+			} else {
+				result = append(result, item{label: "[Enroll MCP-JACK binding]", action: "add-jack-binding"})
+			}
+		}
+		return append(result, item{label: "Export selected MCP accounts", action: "export"})
 	}
 	return nil
 }
 
 func (m *Model) push(target location) {
+	if m.jackController != nil && m.jackController.Status() == ownerjackflow.StatePendingSave {
+		m.message = "MCP-JACK save is pending; press R to retry saving only or A to abandon."
+		return
+	}
 	m.stack = append(m.stack, m.at)
 	m.at, m.cursor, m.message, m.reselect = target, 0, "", false
 	if target.screen == approvalsScreen {
@@ -161,6 +181,14 @@ func (m *Model) push(target location) {
 }
 
 func (m *Model) back() {
+	if m.jackController != nil && m.jackController.Status() == ownerjackflow.StatePendingSave {
+		m.message = "MCP-JACK save is pending; press R to retry saving only or A to abandon."
+		return
+	}
+	if m.form != nil && m.jackController != nil && m.jackController.Status() == ownerjackflow.StateStaged {
+		m.jackController.Abandon()
+		m.jackController = nil
+	}
 	if m.at.screen == importScreen {
 		m.abortImport() // leaving the preview always drops the staged material
 	}

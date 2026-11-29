@@ -11,6 +11,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/internal/ownerbackend"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
 	"github.com/PHPCraftdream/ssjack/internal/ownerlocal"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpacket"
 	"github.com/PHPCraftdream/ssjack/internal/ownerrpc"
@@ -105,6 +106,12 @@ func Open(ctx context.Context, path string, password []byte) (*Control, error) {
 	return c, nil
 }
 
+func (c *Control) JackProvider(revision uint64) ownerjack.SSHProvider {
+	if c.manager != nil {
+		return ownerjack.LocalProvider{Manager: c.manager, Revision: revision}
+	}
+	return ownerjack.AttachedProvider{Accessor: c, Revision: revision}
+}
 func (c *Control) OwnerJackSSHAt(ctx context.Context, revision uint64, server, account string) (*ssh.ClientConfig, string, []ssh.PublicKey, error) {
 	if ctx == nil || ctx.Err() != nil {
 		return nil, "", nil, ErrControl

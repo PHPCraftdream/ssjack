@@ -2,6 +2,8 @@ package ownertui
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -10,11 +12,16 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	jack "github.com/PHPCraftdream/mcp-jack"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/PHPCraftdream/ssjack/internal/application/discovery"
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerarchive"
 	"github.com/PHPCraftdream/ssjack/internal/ownercommand"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjackflow"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpacket"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 	"github.com/PHPCraftdream/ssjack/tests/fixtures/terminalmodel"
@@ -866,5 +873,126 @@ func TestSecretEventNamesEveryOutcomeWithAFixedLabel(t *testing.T) {
 		if got := keyEvent(name); got != want {
 			t.Fatalf("keyEvent(%q)=%q want %q", name, got, want)
 		}
+	}
+}
+
+type jackTestProvider struct{}
+
+func (jackTestProvider) AgentSSH(context.Context, string, string) (*ssh.ClientConfig, string, []ssh.PublicKey, error) {
+	return nil, "", nil, errors.New("unused fake provider")
+}
+
+type jackTestBackend struct {
+	*fakeBackend
+	adds, flushes  int
+	removes        int
+	failFirstFlush bool
+}
+
+func (b *jackTestBackend) RemoveMCPJackBinding(string, mcpdirectory.BindingToken) error {
+	b.removes++
+	b.status.Database.Revision++
+	return nil
+}
+
+func (b *jackTestBackend) AddMCPJackBinding(string, mcpdirectory.JackBinding) error {
+	b.adds++
+	b.status.Database.Revision++
+	return nil
+}
+
+func (b *jackTestBackend) CurrentRevision() uint64 { return b.status.Database.Revision }
+func (b *jackTestBackend) Flush(context.Context) error {
+	b.flushes++
+	if b.failFirstFlush && b.flushes == 1 {
+		return errors.New("synthetic-save-failure")
+	}
+	b.status.Database.SavedRevision = b.status.Database.Revision
+	return nil
+}
+
+func jackTestModel(backend *jackTestBackend, admin bool) (*Model, *int) {
+	backend.status.Database.Revision, backend.status.Database.SavedRevision = 7, 7
+	backend.metadata = points()
+	backend.metadata.Servers = []vault.ServerMetadata{{ID: "ssh-server", Name: "ssh-node", Accounts: []vault.AccountMetadata{{Name: "agent"}}}}
+	backend.metadata.RemoteMCP = mcpdirectory.Metadata{Servers: []mcpdirectory.ServerMetadata{{ID: "mcp-server", Enabled: true}}, Accounts: []mcpdirectory.AccountMetadata{{ID: "mcp-account", ServerID: "mcp-server", Name: "service", Enabled: true}}}
+	m := testModel(backend.fakeBackend)
+	m.backend, m.metadata, m.status = backend, backend.metadata, backend.status
+	m.at = location{screen: accountScreen, account: "mcp-account"}
+	m.SetJackProvider(func(uint64) ownerjack.SSHProvider { return jackTestProvider{} })
+	calls := 0
+	m.SetJackEnroller(func(_ context.Context, _ ownerjack.SSHProvider, cfg ownerjack.EnrollmentConfig) (ownerjack.Result, error) {
+		calls++
+		private := ed25519.NewKeyFromSeed(cfg.Seed)
+		defer clear(private)
+		return ownerjack.Result{KID: jack.KeyID(private.Public().(ed25519.PublicKey)), Name: cfg.Name, Admin: admin}, nil
+	})
+	return m, &calls
+}
+
+func openJackTestForm(m *Model) {
+	open(m, "add-jack-binding", "ssh-node", "agent", "audience.test", "8080", base64.RawURLEncoding.EncodeToString(make([]byte, ed25519.PublicKeySize)), "synthetic-invite", "true")
+}
+
+func confirmJackTestForm(t *testing.T, m *Model) tea.Cmd {
+	t.Helper()
+	openJackTestForm(m)
+	initial := m.View().Content
+	if strings.Contains(initial, "synthetic-invite") || strings.Contains(initial, base64.RawURLEncoding.EncodeToString(make([]byte, ed25519.PublicKeySize))) || m.applyForm() != nil || m.form == nil {
+		t.Fatal("initial form was not accepted or rendered key/invite")
+	}
+	view := m.View().Content
+	if !strings.Contains(view, "Fingerprint:") || !strings.Contains(view, "WARNING: Confirming fingerprint does not authenticate the key's source.") || strings.Contains(view, "synthetic-invite") || strings.Contains(view, base64.RawURLEncoding.EncodeToString(make([]byte, ed25519.PublicKeySize))) {
+		t.Fatal("confirmation summary exposed secrets or omitted its warning")
+	}
+	fill(m, "ENROLL")
+	return m.applyForm()
+}
+
+func TestJackEnrollmentCancellationClearsPendingBeforeEnrollment(t *testing.T) {
+	b := &jackTestBackend{fakeBackend: &fakeBackend{}}
+	m, calls := jackTestModel(b, true)
+	openJackTestForm(m)
+	invite, key := m.form.fields[5].value, m.form.fields[4].value
+	if cmd := press(m, 27); cmd != nil {
+		t.Fatal("cancel dispatched work")
+	}
+	view := m.View().Content
+	if m.jackController != nil || !zeroed(invite) || !zeroed(key) || m.form != nil || *calls != 0 || b.adds != 0 || strings.Contains(view, "synthetic-invite") || strings.Contains(m.message, "synthetic-invite") {
+		t.Fatal("cancel retained enrollment input or caused side effects")
+	}
+}
+
+func TestJackEnrollmentAdminMismatchDoesNotSave(t *testing.T) {
+	b := &jackTestBackend{fakeBackend: &fakeBackend{}}
+	m, calls := jackTestModel(b, false)
+	cmd := confirmJackTestForm(t, m)
+	if cmd == nil {
+		t.Fatal("confirmation was not dispatched")
+	}
+	m.Update(cmd())
+	if *calls != 1 || b.adds != 0 || b.flushes != 0 || !strings.Contains(m.message, "no binding was saved") {
+		t.Fatal("admin mismatch reached save or was not reported")
+	}
+}
+
+func TestJackEnrollmentSaveFailureRetryDoesNotRepeatEnrollmentOrBinding(t *testing.T) {
+	b := &jackTestBackend{fakeBackend: &fakeBackend{}, failFirstFlush: true}
+	m, calls := jackTestModel(b, true)
+	cmd := confirmJackTestForm(t, m)
+	if cmd == nil {
+		t.Fatal("confirmation was not dispatched")
+	}
+	m.Update(cmd())
+	if *calls != 1 || b.adds != 1 || b.flushes != 1 || m.jackController == nil || m.jackController.Status() != ownerjackflow.StatePendingSave {
+		t.Fatal("failed save did not retain save-only retry")
+	}
+	cmd = press(m, 'r')
+	if cmd == nil {
+		t.Fatal("retry was not dispatched")
+	}
+	m.Update(cmd())
+	if *calls != 1 || b.adds != 1 || b.flushes != 2 || m.jackController != nil && m.jackController.Status() == ownerjackflow.StatePendingSave || m.message != "MCP-JACK binding saved durably." {
+		t.Fatal("retry repeated enrollment or binding mutation")
 	}
 }

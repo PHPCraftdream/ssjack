@@ -74,6 +74,33 @@ func TestParseRejectsAmbiguitySecretInputsAndConfirmationBypass(t *testing.T) {
 	}
 }
 
+func TestParseAddJackBindingAcceptsMetadataRouteSelectorsOnly(t *testing.T) {
+	request, err := Parse([]string{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.Action != "add-jack-binding" || request.Server != "mcp-docs" || request.Account != "work" || request.Secret != "" || request.Scope != "" || len(request.Fields) != 2 || request.Fields["SSH server"] != "production" || request.Fields["SSH account"] != "deploy" {
+		t.Fatalf("binding command did not contain only permitted metadata selectors: %#v", request)
+	}
+}
+
+func TestParseRejectsJackBindingSecretsAndConfirmations(t *testing.T) {
+	for _, args := range [][]string{
+		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--invite", "synthetic-invite"},
+		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--server-key", "synthetic-key"},
+		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--expected-admin", "true"},
+		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--expected-admin-confirmation", "CONFIRM ADMIN"},
+		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--confirmation", "CONFIRM"},
+		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--enrollment-confirmation", "CONFIRM"},
+		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--exact-enrollment-confirmation", "CONFIRM"},
+		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--audience", "synthetic-audience"},
+	} {
+		if _, err := Parse(args, "", ""); !errors.Is(err, ErrArguments) {
+			t.Fatalf("binding secret/confirmation/prefill option accepted: %q", args)
+		}
+	}
+}
+
 func TestPublicOptionsCannotSupplySecretsOrApproval(t *testing.T) {
 	seen := make(map[string]bool)
 	for _, spec := range Specs() {

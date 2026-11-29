@@ -2,14 +2,19 @@ package ownertui
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"strconv"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownercommand"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
 	"github.com/PHPCraftdream/ssjack/internal/owneredit"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjackflow"
 	"github.com/PHPCraftdream/ssjack/internal/ownermcp"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
@@ -55,8 +60,52 @@ func input(label, help string, limit int, secret bool, value string) field {
 }
 
 func (m *Model) openForm(action string) {
+	if m.jackController != nil && (m.jackController.Status() == ownerjackflow.StatePendingSave || m.jackController.Status() == ownerjackflow.StateStaged) {
+		m.message = "MCP-JACK save is pending; press R to retry saving only or A to abandon."
+		return
+	}
 	f := &form{action: action, origin: m.at, revision: m.status.Database.Revision, planID: m.imp.PlanID}
 	switch action {
+	case "add-jack-binding":
+		f.fields = []field{input("SSH server", "Configured SSH server name.", 256, false, ""), input("SSH account", "Agent-eligible SSH account name.", 256, false, ""), input("Audience", "MCP-JACK audience.", 256, false, ""), input("Loopback gateway port", "TCP port 1-65535.", 5, false, ""), input("Server public key", "Strict canonical unpadded base64url Ed25519 key.", 128, true, ""), input("Invite", "Enrollment invite; hidden.", 4096, true, ""), input("Expected admin", "true or false.", 5, false, "")}
+	case "replace-jack-binding":
+		binding, ok := m.jackBindingMetadata(f.origin.account)
+		if !ok {
+			m.message = jackMessage(ownerjackflow.ErrStaleBinding, "")
+			return
+		}
+		token, err := mcpdirectory.ParseBindingToken(binding.Token)
+		if err != nil || token.IsZero() {
+			m.message = jackMessage(ownerjackflow.ErrStaleBinding, "")
+			return
+		}
+		f.jackToken, f.jackHasToken = token, true
+		f.scopeLabel = "Captured binding token: " + escaped(token.Encode())
+		f.fields = []field{input("SSH server", "Configured SSH server name.", 256, false, ""), input("SSH account", "Agent-eligible SSH account name.", 256, false, ""), input("Audience", "MCP-JACK audience.", 256, false, ""), input("Loopback gateway port", "TCP port 1-65535.", 5, false, ""), input("Server public key", "Strict canonical unpadded base64url Ed25519 key.", 128, true, ""), input("Invite", "Enrollment invite; hidden.", 4096, true, ""), input("Expected admin", "true or false.", 5, false, "")}
+	case "remove-jack-binding":
+		id := f.origin.account
+		if m.jackController != nil && m.jackController.Status() == ownerjackflow.StateStaged {
+			m.message = jackMessage(ownerjackflow.ErrControllerState, "")
+			return
+		}
+		b, ok := m.jackBindingMetadata(id)
+		if !ok {
+			m.message = jackMessage(ownerjackflow.ErrStaleBinding, "")
+			return
+		}
+		token, err := mcpdirectory.ParseBindingToken(b.Token)
+		if err != nil || token.IsZero() {
+			m.message = jackMessage(ownerjackflow.ErrStaleBinding, "")
+			return
+		}
+		m.jackController = ownerjackflow.NewController()
+		if err = m.jackController.StageRemove(id, token); err != nil {
+			m.message = jackMessage(err, "")
+			m.jackController = nil
+			return
+		}
+		f.scopeLabel = "Remove MCP-JACK binding for account " + escaped(id) + " with captured binding token " + escaped(token.Encode()) + "."
+		f.fields = []field{input("Confirmation", "Type REMOVE to remove this binding.", 16, false, "")}
 	case "add-server":
 		f.fields = []field{
 			input("Server name", "Unique ASCII name, 1–64 characters.", 64, false, ""),
@@ -145,8 +194,40 @@ func accountFields() []field {
 }
 
 func (m *Model) perform(f *form) error {
+	if m.jackController != nil && m.jackController.Status() == ownerjackflow.StatePendingSave && f.action != "retry-jack-binding" {
+		return ownerjackflow.ErrControllerState
+	}
 	value := func(index int) string { return string(f.fields[index].value) }
 	switch f.action {
+	case "add-jack-binding", "replace-jack-binding":
+		return ownerjackflow.ErrFlow // locally validated into a confirmation form before dispatch
+	case "confirm-jack-binding":
+		confirmation := "ENROLL"
+		if f.jackHasToken && !f.jackToken.IsZero() {
+			confirmation = "REPLACE"
+		}
+		if len(f.fields) != 1 || m.jackController == nil || m.jackController.Status() != ownerjackflow.StateStaged || string(f.fields[0].value) != confirmation || m.jackProvider == nil {
+			return ownerjackflow.ErrFlow
+		}
+		p := m.jackProvider(f.revision)
+		if p == nil {
+			return ownerjackflow.ErrFlow
+		}
+		enroller := ownerjackflow.Enroller(ownerjackflow.EnrollerFunc(ownerjack.Enroll))
+		if m.jackEnroll != nil {
+			enroller = ownerjackflow.EnrollerFunc(m.jackEnroll)
+		}
+		return m.jackController.Confirm(m.ctx, p, enroller, jackSaver{backend: scopeBackend(m.backend, f.revision, 0)})
+	case "remove-jack-binding":
+		if len(f.fields) != 1 || string(f.fields[0].value) != "REMOVE" || m.jackController == nil {
+			return ownerjackflow.ErrFlow
+		}
+		return m.jackController.ConfirmRemove(m.ctx, jackSaver{backend: scopeBackend(m.backend, f.revision, 0)})
+	case "retry-jack-binding":
+		if m.jackController == nil || m.jackController.Status() != ownerjackflow.StatePendingSave {
+			return ownerjackflow.ErrControllerState
+		}
+		return m.jackController.RetrySave(m.ctx, jackSaver{backend: scopeBackend(m.backend, m.backend.Status().Database.Revision, 0)})
 	case "export":
 		return m.performExport(f)
 	case "import", "import-confirm":
@@ -162,6 +243,233 @@ func (m *Model) perform(f *form) error {
 		return m.submitSecret(f)
 	}
 	return errForm
+}
+
+// jackSaver adapts the backend's optional JACK mutations to ownerjackflow.
+type jackSaver struct{ backend Backend }
+
+func (s jackSaver) Add(id string, b mcpdirectory.JackBinding) (ownerjackflow.MutationOutcome, error) {
+	v, ok := s.backend.(interface {
+		AddMCPJackBinding(string, mcpdirectory.JackBinding) error
+	})
+	if !ok {
+		return ownerjackflow.MutationNotApplied, ownerjackflow.ErrSave
+	}
+	err := v.AddMCPJackBinding(id, b)
+	if err != nil {
+		return ownerjackflow.MutationUnknown, ownerjackflow.ErrSave
+	}
+	return ownerjackflow.MutationApplied, nil
+}
+func (s jackSaver) Replace(id string, t mcpdirectory.BindingToken, b mcpdirectory.JackBinding) (ownerjackflow.MutationOutcome, error) {
+	v, ok := s.backend.(interface {
+		ReplaceMCPJackBinding(string, mcpdirectory.BindingToken, mcpdirectory.JackBinding) error
+	})
+	if !ok {
+		return ownerjackflow.MutationNotApplied, ownerjackflow.ErrSave
+	}
+	err := v.ReplaceMCPJackBinding(id, t, b)
+	if err != nil {
+		return ownerjackflow.MutationUnknown, ownerjackflow.ErrSave
+	}
+	return ownerjackflow.MutationApplied, nil
+}
+func (s jackSaver) Remove(id string, t mcpdirectory.BindingToken) (ownerjackflow.MutationOutcome, error) {
+	v, ok := s.backend.(interface {
+		RemoveMCPJackBinding(string, mcpdirectory.BindingToken) error
+	})
+	if !ok {
+		return ownerjackflow.MutationNotApplied, ownerjackflow.ErrRemoveSave
+	}
+	err := v.RemoveMCPJackBinding(id, t)
+	if err != nil {
+		return ownerjackflow.MutationUnknown, ownerjackflow.ErrRemoveSave
+	}
+	return ownerjackflow.MutationApplied, nil
+}
+func (s jackSaver) CurrentBinding(id string) (mcpdirectory.JackBindingMetadata, bool, error) {
+	md, err := s.backend.Metadata()
+	if err != nil {
+		return mcpdirectory.JackBindingMetadata{}, false, ownerjackflow.ErrResolve
+	}
+	for _, b := range md.RemoteMCP.JackBindings {
+		if b.AccountID == id {
+			return b, true, nil
+		}
+	}
+	return mcpdirectory.JackBindingMetadata{}, false, nil
+}
+func (s jackSaver) CurrentRevision() uint64 { return s.backend.Status().Database.Revision }
+func (s jackSaver) Flush(c context.Context) error {
+	if err := s.backend.Flush(c); err != nil {
+		return ownerjackflow.ErrSave
+	}
+	return nil
+}
+func (s jackSaver) Durable(r uint64) bool {
+	x := s.backend.Status()
+	return x.Database.Revision == r && x.Database.SavedRevision == r && !x.Database.Pending && x.Database.Err == nil && !x.Pending && !x.Busy && x.Err == nil
+}
+
+func decodeJackServerKey(encoded string) ([]byte, error) {
+	key, e := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if e != nil || len(key) != 32 || base64.RawURLEncoding.EncodeToString(key) != encoded {
+		clear(key)
+		return nil, errForm
+	}
+	return key, nil
+}
+func (m *Model) jackBindingAccount(id string) (mcpdirectory.AccountMetadata, bool) {
+	for _, a := range m.metadata.RemoteMCP.Accounts {
+		if a.ID == id {
+			return a, true
+		}
+	}
+	return mcpdirectory.AccountMetadata{}, false
+}
+
+func (m *Model) jackBindingMetadata(id string) (mcpdirectory.JackBindingMetadata, bool) {
+	for _, b := range m.metadata.RemoteMCP.JackBindings {
+		if b.AccountID == id {
+			return b, true
+		}
+	}
+	return mcpdirectory.JackBindingMetadata{}, false
+}
+
+func (m *Model) abandonJack() string {
+	if m.jackController == nil {
+		return ""
+	}
+	kid := m.jackController.KID()
+	m.jackController.Abandon()
+	m.jackController = nil
+	if kid != "" {
+		m.orphanKID = kid
+	}
+	return kid
+}
+
+func (m *Model) prepareJackConfirmation(f *form) error {
+	if len(f.fields) != 7 || m.jackProvider == nil {
+		return ownerjackflow.ErrFlow
+	}
+	if m.jackController != nil && (m.jackController.Status() == ownerjackflow.StatePendingSave || m.jackController.Status() == ownerjackflow.StateStaged) {
+		return ownerjackflow.ErrControllerState
+	}
+	a, ok := m.jackBindingAccount(f.origin.account)
+	if !ok || !a.Enabled {
+		return ownerjackflow.ErrFlow
+	}
+	b, hasBinding := m.jackBindingMetadata(a.ID)
+	var bindingToken mcpdirectory.BindingToken
+	switch f.action {
+	case "add-jack-binding":
+		if hasBinding {
+			return ownerjackflow.ErrStaleBinding
+		}
+	case "replace-jack-binding":
+		if !hasBinding || !f.jackHasToken || f.jackToken.IsZero() {
+			return ownerjackflow.ErrStaleBinding
+		}
+		current, err := mcpdirectory.ParseBindingToken(b.Token)
+		if err != nil || current != f.jackToken {
+			return ownerjackflow.ErrStaleBinding
+		}
+		bindingToken = f.jackToken
+	}
+	var ms mcpdirectory.ServerMetadata
+	for _, x := range m.metadata.RemoteMCP.Servers {
+		if x.ID == a.ServerID {
+			ms = x
+			break
+		}
+	}
+	if ms.ID == "" || !ms.Enabled {
+		return ownerjackflow.ErrFlow
+	}
+	var sshID, sshServerName, sshName string
+	matches := 0
+	for _, s := range m.metadata.Servers {
+		if s.Name != string(f.fields[0].value) {
+			continue
+		}
+		for _, ac := range s.Accounts {
+			if ac.Name == string(f.fields[1].value) && (ac.Usage == "" || ac.Usage == "agent" || ac.Usage == "both") {
+				sshID, sshServerName, sshName = s.ID, s.Name, ac.Name
+				matches++
+			}
+		}
+	}
+	port, e := strconv.Atoi(string(f.fields[3].value))
+	if e != nil || port < 1 || port > 65535 {
+		return ownerjackflow.ErrFlow
+	}
+	key, e := decodeJackServerKey(string(f.fields[4].value))
+	if e != nil {
+		return ownerjackflow.ErrFlow
+	}
+	adm := string(f.fields[6].value)
+	audience := string(f.fields[2].value)
+	if (adm != "true" && adm != "false") || matches != 1 || sshID == "" || sshName == "" || audience == "" || len(audience) > 256 || len(f.fields[5].value) == 0 {
+		clear(key)
+		return ownerjackflow.ErrFlow
+	}
+	fingerprint := ownerjack.BindingFingerprint(key)
+	cfg := ownerjackflow.Config{AccountID: a.ID, AccountName: a.Name, ServerID: a.ServerID, SSHServerID: sshID, SSHAccount: sshName, Audience: audience, Port: port, ExpectedAdmin: adm == "true", Invite: append([]byte(nil), f.fields[5].value...), ServerKey: key}
+	if f.action == "replace-jack-binding" {
+		cfg.Token = bindingToken
+		cfg.Replace = true
+	}
+	m.jackController = ownerjackflow.NewController()
+	if err := m.jackController.StageEnrollment(cfg); err != nil {
+		clear(cfg.Invite)
+		clear(cfg.ServerKey)
+		return err
+	}
+	sshRoute := sshServerName + " / " + sshName
+	for i := range f.fields {
+		clear(f.fields[i].value)
+	}
+	f.action = "confirm-jack-binding"
+	f.scopeLabel = "MCP server: " + escaped(ms.Name) + "\nMCP account: " + escaped(a.Name) + "\nAudience: " + escaped(audience) + "\nPort: " + strconv.Itoa(port) + "\nSSH route: " + escaped(sshRoute) + "\nExpected admin: " + adm + "\nFingerprint: " + escaped(fingerprint)
+	if cfg.Replace {
+		f.scopeLabel += "\nREPLACE captured binding token: " + escaped(cfg.Token.Encode())
+	}
+	f.scopeLabel += "\nWARNING: Confirming fingerprint does not authenticate the key's source."
+	confirm := "ENROLL"
+	if cfg.Replace {
+		confirm = "REPLACE"
+	}
+	f.fields = []field{input("Confirmation", "Type "+confirm+" to send invite.", 16, false, "")}
+	f.focus = 0
+	return nil
+}
+func jackMessage(err error, kid string) string {
+	switch {
+	case err == nil:
+		return "MCP-JACK binding saved durably."
+	case errors.Is(err, ownerjackflow.ErrDefinite):
+		return "MCP-JACK enrollment failed before it could be attempted; no binding was saved. Check route configuration and retry only after correction."
+	case errors.Is(err, ownerjackflow.ErrUncertain):
+		return "Enrollment outcome uncertain (KID " + kid + "); inspect the gateway. Do not retry enrollment; ask the gateway administrator to remove it if present."
+	case errors.Is(err, ownerjackflow.ErrBindingChanged):
+		return "Binding changed after enrollment (KID " + kid + "); ask the gateway administrator to remove the orphan key. Do not retry enrollment."
+	case errors.Is(err, ownerjackflow.ErrAdminMismatch):
+		return "Administrator status did not match (KID " + kid + "); no binding was saved. Ask the gateway administrator to remove this enrollment."
+	case errors.Is(err, ownerjackflow.ErrResultVerification):
+		return "Enrollment result verification failed (KID " + kid + "); no binding was saved locally. Ask the gateway administrator to remove the orphan key if present."
+	case errors.Is(err, ownerjackflow.ErrResolve):
+		return "MCP-JACK binding state could not be read back; nothing was repeated. If a save is pending press R to resolve it, otherwise refresh and start again."
+	case errors.Is(err, ownerjackflow.ErrSave):
+		return "MCP-JACK binding save failed; press R to retry save only. Do not enroll again."
+	case errors.Is(err, ownerjackflow.ErrRemoveSave):
+		return "MCP-JACK removal could not be saved durably; press R to retry persistence without repeating removal."
+	case errors.Is(err, ownerjackflow.ErrStaleBinding):
+		return "MCP-JACK binding changed or its captured token is stale; refresh metadata and confirm again. Nothing was sent or changed by this attempt."
+	default:
+		return "MCP-JACK binding operation failed; inspect gateway and persistence state."
+	}
 }
 
 // TakeConnection returns and clears the request recorded by selecting a
@@ -211,8 +519,17 @@ func (m *Model) applyMetadata(next vault.DirectoryMetadata, imports ownerdb.Impo
 
 // activate runs the selected item; only an explicit Enter may start a connection.
 func (m *Model) activate(selected item, enter bool) tea.Cmd {
+	if m.jackController != nil && m.jackController.Status() == ownerjackflow.StatePendingSave {
+		m.message = "MCP-JACK save is pending; press R to retry saving only or A to abandon."
+		return nil
+	}
 	switch selected.action {
 	case "exit":
+		if m.jackController != nil && m.jackController.Status() == ownerjackflow.StatePendingSave {
+			m.abandonJack()
+			m.message = "Pending MCP-JACK save abandoned."
+			return nil
+		}
 		return m.requestClose()
 	case "connect":
 		if !enter {
@@ -244,13 +561,39 @@ func (m *Model) activate(selected item, enter bool) tea.Cmd {
 }
 
 func (m *Model) ClearInput() {
+	if m.jackController != nil {
+		kid := m.abandonJack()
+		if kid != "" {
+			m.orphanKID = kid
+		}
+		if m.command != nil && m.command.Err == nil {
+			m.command.Cancel("clear-input")
+			if kid != "" {
+				m.command.Err = ownercommand.SafeKIDError{KID: kid, Cancelled: true}
+			}
+		}
+	}
 	if m.form != nil {
 		m.form.clear()
 		m.form = nil
 	}
 }
+func (m *Model) TakeOrphanKID() string { kid := m.orphanKID; m.orphanKID = ""; return kid }
 
 func (m *Model) requestClose() tea.Cmd {
+	if m.jackController != nil && m.jackController.Status() == ownerjackflow.StatePendingSave {
+		m.abandonJack()
+		m.message = "Pending MCP-JACK save abandoned."
+		m.working, m.quitting = false, false
+		return nil
+	}
+	if m.jackController != nil {
+		m.abandonJack()
+	}
+	if m.form != nil {
+		m.form.clear()
+		m.form = nil
+	}
 	m.working, m.quitting = true, true
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, time.Minute)
@@ -259,11 +602,35 @@ func (m *Model) requestClose() tea.Cmd {
 	}
 }
 
-func (m *Model) CommandResult() error { return m.command.Result() }
+func safeCommandKID(kid string) string {
+	if kid == "" || len(kid) > 128 {
+		return ""
+	}
+	for _, r := range kid {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return ""
+		}
+	}
+	return kid
+}
+
+func (m *Model) CommandResult() error {
+	return m.command.Result()
+}
 
 func (m *Model) commandDone(message operationMsg) tea.Cmd {
 	if message.err != nil {
-		m.command.Err = ownercommand.ErrOperation
+		if isJackCommandAction(message.action) {
+			m.command.Err = ownercommand.SafeKIDError{KID: message.kid}
+			if safeCommandKID(message.kid) == "" {
+				m.command.Err = ownercommand.ErrOperation
+			}
+			if errors.Is(message.err, ownerjackflow.ErrUncertain) || errors.Is(message.err, ownerjackflow.ErrAdminMismatch) || errors.Is(message.err, ownerjackflow.ErrResultVerification) || errors.Is(message.err, ownerjackflow.ErrBindingChanged) {
+				m.command.Err = ownercommand.SafeKIDError{KID: message.kid}
+			}
+		} else {
+			m.command.Err = ownercommand.ErrOperation
+		}
 		return tea.Quit
 	}
 	if message.action == "import" {

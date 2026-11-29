@@ -13,6 +13,46 @@ var (
 	ErrIncomplete = errors.New("owner command ended without completing or being cancelled; inspect the terminal transcript")
 )
 
+// SafeKIDError carries only a verified/generated KID and a fixed command identity.
+// Cancelled distinguishes deliberate cancellation after enrollment from failure.
+type SafeKIDError struct {
+	KID       string
+	Cancelled bool
+}
+
+func (e SafeKIDError) Error() string {
+	kid := safeKID(e.KID)
+	if kid == "" {
+		if e.Cancelled {
+			return ErrCancelled.Error()
+		}
+		return ErrOperation.Error()
+	}
+	if e.Cancelled {
+		return "owner command cancelled after enrollment (KID " + kid + "); no automatic retry"
+	}
+	return "owner command failed or remains incomplete (KID " + kid + "); inspect persistence and pending recovery before retrying"
+}
+
+func (e SafeKIDError) Is(target error) bool {
+	if target == ErrOperation {
+		return true
+	}
+	return e.Cancelled && target == ErrCancelled
+}
+
+func safeKID(kid string) string {
+	if kid == "" || len(kid) > 128 {
+		return ""
+	}
+	for _, r := range kid {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return ""
+		}
+	}
+	return kid
+}
+
 // traceLimit bounds the event trace so a failure line stays short enough to
 // survive terminal wrapping.
 const traceLimit = 16

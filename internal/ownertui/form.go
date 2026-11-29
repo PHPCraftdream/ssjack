@@ -34,6 +34,8 @@ type form struct {
 	exportScope        *vault.ExportSelection
 	exportScopeInvalid bool
 	exportMCPMetadata  mcpdirectory.Metadata
+	jackToken          mcpdirectory.BindingToken
+	jackHasToken       bool
 	scopeLabel         string
 }
 

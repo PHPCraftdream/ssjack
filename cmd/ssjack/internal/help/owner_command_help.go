@@ -36,7 +36,9 @@ func ownerHelpEntries() []commandHelp {
 			scope = "--scope all (default), global, server, account or mcp; server/account scopes require --server NAME, account also requires --account NAME. --scope mcp requires explicit --mcp-accounts ID[,ID...]. MCP account IDs are listed in the shared form with names, authentication types and endpoints. Other scopes can combine their SSH/app selection with --mcp-accounts; blank excludes MCP. Server/account exports include server-local values, never global fallback. Plaintext requires EXPORT PLAINTEXT in the form."
 		}
 		details := boundary + " " + scope + " Metadata options: " + strings.Join(options, ", ") + "."
-		if strings.HasPrefix(spec.Scope, "mcp-") {
+		if spec.Action == "add-jack-binding" {
+			details += " Selects an existing remote MCP server/account; optional --ssh-server NAME and --ssh-account NAME prefill the SSH server and SSH account route fields as read-only metadata. The trusted terminal form collects any remaining route choice, audience, gateway port, invite, server-key pin and confirmations. Invite, server-key pin, audience, expected-admin choice and all confirmation values remain terminal-only and cannot be supplied as options."
+		} else if strings.HasPrefix(spec.Scope, "mcp-") {
 			details += " MCP tokens/passwords/header values are hidden terminal-only input. Primary credential decisions are keep (unchanged authentication/username), replace (new secret), or clear (none with empty username/secret). Remove requires REMOVE. No network requests, session launch or active-session adoption. Explicit MCP account selections are included in archive preview/export; no implicit all-MCP selection."
 		}
 		if spec.Action == "import" {
