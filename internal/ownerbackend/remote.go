@@ -170,12 +170,39 @@ func (b *Remote) RevokeApplication(change ownerpacket.ApprovalChange) error {
 	}
 	return b.mutate(ownerpacket.Command{Operation: "revoke_application", Approval: &change})
 }
+
 func (b *Remote) Submit(change vault.OwnerChange) error {
 	return b.mutate(ownerpacket.Command{Operation: "secret", Secret: &ownerpacket.SecretChange{
 		Action: change.Action, AliasID: change.AliasID, Name: change.Name, ServerID: change.ServerID,
 		ObjectID: change.ObjectID, PreviousReference: change.PreviousReference, MediaType: change.MediaType, Value: change.Value,
 	}})
 }
+
+func (b *Remote) mutateJackBinding(operation, action, accountID string, binding mcpdirectory.JackBinding, token string) error {
+	change := &ownerpacket.JackBindingChange{
+		Action: action, AccountID: accountID, ServerID: binding.ServerID, AccountName: binding.AccountName,
+		Seed: append([]byte(nil), binding.Seed...), UserKID: binding.UserKID,
+		ServerKey: append([]byte(nil), binding.ServerKey...), ServerKID: binding.ServerKID,
+		Audience: binding.Audience, Port: binding.Port, SSHServerID: binding.SSHServerID,
+		SSHAccount: binding.SSHAccount, Era: binding.Era, Token: token,
+	}
+	command := ownerpacket.Command{Operation: operation, JackBinding: change}
+	defer command.Clear()
+	return b.mutate(command)
+}
+
+func (b *Remote) AddMCPJackBinding(accountID string, binding mcpdirectory.JackBinding) error {
+	return b.mutateJackBinding("jack-binding-add", "add", accountID, binding, "")
+}
+
+func (b *Remote) ReplaceMCPJackBinding(accountID string, token mcpdirectory.BindingToken, binding mcpdirectory.JackBinding) error {
+	return b.mutateJackBinding("jack-binding-replace", "replace", accountID, binding, token.Encode())
+}
+
+func (b *Remote) RemoveMCPJackBinding(accountID string, token mcpdirectory.BindingToken) error {
+	return b.mutateJackBinding("jack-binding-remove", "remove", accountID, mcpdirectory.JackBinding{}, token.Encode())
+}
+
 func (b *Remote) Link(directory string, master []byte) error {
 	return b.mutate(ownerpacket.Command{Operation: "link", Link: &ownerpacket.Link{Directory: directory, Master: master}})
 }

@@ -35,6 +35,23 @@ type DirectoryChange struct {
 	Account  string   `json:"account"`
 	Fields   [][]byte `json:"fields"`
 }
+type JackBindingChange struct {
+	Action      string `json:"action"`
+	AccountID   string `json:"account_id"`
+	ServerID    string `json:"server_id"`
+	AccountName string `json:"account_name"`
+	Seed        []byte `json:"seed"`
+	UserKID     string `json:"user_kid"`
+	ServerKey   []byte `json:"server_key"`
+	ServerKID   string `json:"server_kid"`
+	Audience    string `json:"audience"`
+	Port        int    `json:"port"`
+	SSHServerID string `json:"ssh_server_id"`
+	SSHAccount  string `json:"ssh_account"`
+	Era         string `json:"era"`
+	Token       string `json:"token,omitempty"`
+}
+
 type SecretChange struct {
 	Action            string `json:"action"`
 	AliasID           string `json:"alias_id"`
@@ -70,17 +87,18 @@ type ApprovalChange struct {
 
 // Command is a closed operation union; it cannot ask for a credential getter.
 type Command struct {
-	Operation string           `json:"operation"`
-	Revision  *uint64          `json:"revision,omitempty"`
-	Plan      uint64           `json:"plan,omitempty"`
-	Directory *DirectoryChange `json:"directory,omitempty"`
-	Secret    *SecretChange    `json:"secret,omitempty"`
-	Export    *Export          `json:"export,omitempty"`
-	Link      *Link            `json:"link,omitempty"`
-	Inspect   *Inspect         `json:"inspect,omitempty"`
-	Approval  *ApprovalChange  `json:"approval,omitempty"`
-	Recovery  string           `json:"recovery,omitempty"`
-	Rotation  *Rotation        `json:"rotation,omitempty"`
+	Operation   string             `json:"operation"`
+	Revision    *uint64            `json:"revision,omitempty"`
+	Plan        uint64             `json:"plan,omitempty"`
+	Directory   *DirectoryChange   `json:"directory,omitempty"`
+	Secret      *SecretChange      `json:"secret,omitempty"`
+	Export      *Export            `json:"export,omitempty"`
+	Link        *Link              `json:"link,omitempty"`
+	Inspect     *Inspect           `json:"inspect,omitempty"`
+	Approval    *ApprovalChange    `json:"approval,omitempty"`
+	Recovery    string             `json:"recovery,omitempty"`
+	Rotation    *Rotation          `json:"rotation,omitempty"`
+	JackBinding *JackBindingChange `json:"jack_binding,omitempty"`
 }
 
 func (c *Command) Clear() {
@@ -94,6 +112,10 @@ func (c *Command) Clear() {
 	}
 	if c.Secret != nil {
 		clear(c.Secret.Value)
+	}
+	if c.JackBinding != nil {
+		clear(c.JackBinding.Seed)
+		clear(c.JackBinding.ServerKey)
 	}
 	if c.Link != nil {
 		clear(c.Link.Master)
@@ -166,13 +188,13 @@ type Reply struct {
 func (c Command) valid() bool {
 	importDecision := c.Operation == "confirm-import" || (c.Operation == "recovery" && (c.Recovery == "resume-import" || c.Recovery == "abort-import"))
 	if c.Operation == "rotation" {
-		return c.Revision != nil && c.Plan == 0 && !importDecision && c.Directory == nil && c.Secret == nil && c.Export == nil && c.Link == nil && c.Inspect == nil && c.Approval == nil && c.Recovery == "" && validRotationCommand(c.Rotation)
+		return c.Revision != nil && c.Plan == 0 && !importDecision && c.Directory == nil && c.Secret == nil && c.Export == nil && c.Link == nil && c.Inspect == nil && c.Approval == nil && c.JackBinding == nil && c.Recovery == "" && validRotationCommand(c.Rotation)
 	}
 	if c.Rotation != nil || importDecision != (c.Plan != 0) {
 		return false
 	}
 	bodies := 0
-	for _, present := range []bool{c.Directory != nil, c.Secret != nil, c.Export != nil, c.Link != nil, c.Inspect != nil, c.Approval != nil, c.Recovery != ""} {
+	for _, present := range []bool{c.Directory != nil, c.Secret != nil, c.Export != nil, c.Link != nil, c.Inspect != nil, c.Approval != nil, c.JackBinding != nil, c.Recovery != ""} {
 		if present {
 			bodies++
 		}
@@ -190,6 +212,8 @@ func (c Command) valid() bool {
 		return bodies == 1 && c.Approval != nil && validApproval(c.Approval, false)
 	case "confirm-import":
 		return bodies == 0
+	case "jack-binding-add", "jack-binding-replace", "jack-binding-remove":
+		return bodies == 1 && c.JackBinding != nil && validJackBindingChange(c.Operation, c.JackBinding)
 	case "directory":
 		if bodies != 1 || c.Directory == nil {
 			return false
@@ -314,6 +338,53 @@ func (r Reply) valid() bool {
 }
 
 func (c Command) Valid() bool { return c.valid() }
+
+func validJackBindingChange(operation string, change *JackBindingChange) bool {
+	if change == nil || len(change.AccountID) != 32 || (operation != "jack-binding-remove" && (len(change.ServerID) != 32 || len(change.SSHServerID) != 32)) {
+		return false
+	}
+	ids := []string{change.AccountID}
+	if operation != "jack-binding-remove" {
+		ids = append(ids, change.ServerID, change.SSHServerID)
+	}
+	for _, id := range ids {
+		decoded, err := hex.DecodeString(id)
+		if err != nil || len(decoded) != 16 || hex.EncodeToString(decoded) != id || bytes.Equal(decoded, make([]byte, 16)) {
+			return false
+		}
+	}
+	if operation == "jack-binding-remove" {
+		if change.Action != "remove" || change.Seed != nil || change.ServerKey != nil || change.ServerID != "" || change.AccountName != "" || change.UserKID != "" || change.ServerKID != "" || change.Audience != "" || change.Port != 0 || change.SSHServerID != "" || change.SSHAccount != "" || change.Era != "" {
+			return false
+		}
+		_, err := mcpdirectory.ParseBindingToken(change.Token)
+		return err == nil
+	}
+	if change.Action != operation[len("jack-binding-"):] || len(change.Seed) != 32 || len(change.ServerKey) != 32 || len(change.AccountName) == 0 || len(change.AccountName) > 64 || len(change.UserKID) != 43 || len(change.ServerKID) != 43 || len(change.Audience) == 0 || len(change.Audience) > 256 || len(change.SSHAccount) == 0 || len(change.SSHAccount) > 64 || change.Era != "legacy" || change.Port < 1 || change.Port > 65535 {
+		return false
+	}
+	binding := mcpdirectory.JackBinding{ServerID: change.ServerID, AccountName: change.AccountName, Seed: change.Seed, UserKID: change.UserKID, ServerKey: change.ServerKey, ServerKID: change.ServerKID, Audience: change.Audience, Port: change.Port, SSHServerID: change.SSHServerID, SSHAccount: change.SSHAccount, Era: change.Era}
+	if mcpdirectory.ValidateJackBinding(binding) != nil || !namePatternOwner(change.AccountName) || !namePatternOwner(change.SSHAccount) {
+		return false
+	}
+	if operation == "jack-binding-add" {
+		return change.Token == ""
+	}
+	_, err := mcpdirectory.ParseBindingToken(change.Token)
+	return err == nil
+}
+
+func namePatternOwner(value string) bool {
+	if len(value) == 0 || len(value) > 64 {
+		return false
+	}
+	for i, c := range value {
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || (i > 0 && (c == '.' || c == '_' || c == '-'))) {
+			return false
+		}
+	}
+	return true
+}
 
 func (c ApprovalChange) Valid() bool {
 	revision := uint64(0)

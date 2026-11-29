@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownercommand"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpacket"
@@ -24,6 +25,10 @@ type recorder struct {
 	plan      uint64
 	snapshots uint64
 	mutation  ownerdb.ApprovalMutation
+	binding   mcpdirectory.JackBinding
+	token     mcpdirectory.BindingToken
+	accountID string
+	ctxBound  bool
 }
 
 func (r *recorder) Snapshot() (ownerdb.Snapshot, error) {
@@ -37,6 +42,32 @@ func (r *recorder) record(action string, revision uint64) error {
 	r.action, r.revision = action, revision
 	return refusal
 }
+func (r *recorder) RemoveMCPJackBinding(ctx context.Context, revision uint64, accountID string, token mcpdirectory.BindingToken) error {
+	r.ctxBound = activeBound(ctx)
+	r.accountID, r.token = accountID, token
+	return r.record("jack-remove", revision)
+}
+func (r *recorder) AddMCPJackBinding(ctx context.Context, revision uint64, accountID string, binding mcpdirectory.JackBinding) error {
+	r.ctxBound = activeBound(ctx)
+	r.accountID, r.binding = accountID, binding
+	r.binding.Seed = append([]byte(nil), binding.Seed...)
+	r.binding.ServerKey = append([]byte(nil), binding.ServerKey...)
+	r.binding.Generation = append([]byte(nil), binding.Generation...)
+	return r.record("jack-add", revision)
+}
+func (r *recorder) ReplaceMCPJackBinding(ctx context.Context, revision uint64, accountID string, token mcpdirectory.BindingToken, binding mcpdirectory.JackBinding) error {
+	r.ctxBound = activeBound(ctx)
+	r.accountID, r.token, r.binding = accountID, token, binding
+	r.binding.Seed = append([]byte(nil), binding.Seed...)
+	r.binding.ServerKey = append([]byte(nil), binding.ServerKey...)
+	r.binding.Generation = append([]byte(nil), binding.Generation...)
+	return r.record("jack-replace", revision)
+}
+func activeBound(ctx context.Context) bool {
+	_, bounded := ctx.Deadline()
+	return bounded && ctx.Err() == nil
+}
+
 func (r *recorder) ApproveWithSnapshot(ctx context.Context, revision uint64, mut ownerdb.ApprovalMutation) error {
 	if _, bounded := ctx.Deadline(); !bounded || ctx.Err() != nil {
 		return errors.New("synthetic missing active bound")
@@ -88,6 +119,42 @@ type snapshotManager struct {
 func (m *snapshotManager) SnapshotVault() (string, error) {
 	m.calls++
 	return "synthetic-snapshot", nil
+}
+
+func TestLocalJackBindingMutationsRequireRevisionAndUseManager(t *testing.T) {
+	binding := mcpdirectory.JackBinding{ServerID: "server", AccountName: "account", Seed: []byte("seed-secret"), ServerKey: []byte("server-key-secret"), UserKID: "user", ServerKID: "server-kid", Audience: "gateway", Port: 4555, SSHServerID: "ssh", SSHAccount: "main", Era: "legacy", Revision: 73, Generation: []byte("caller-generation")}
+	originalSeed, originalKey, originalGeneration := string(binding.Seed), string(binding.ServerKey), string(binding.Generation)
+	cases := []struct {
+		name string
+		call func(*Local) error
+		want string
+	}{
+		{"add", func(b *Local) error { return b.AddMCPJackBinding("account-id", binding) }, "jack-add"},
+		{"replace", func(b *Local) error {
+			return b.ReplaceMCPJackBinding("account-id", mcpdirectory.BindingToken{}, binding)
+		}, "jack-replace"},
+		{"remove", func(b *Local) error { return b.RemoveMCPJackBinding("account-id", mcpdirectory.BindingToken{}) }, "jack-remove"},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			r := &recorder{}
+			b := (&Local{manager: r}).AtRevision(42).(*Local)
+			if err := test.call(b); !errors.Is(err, refusal) || r.action != test.want || r.revision != 42 || r.accountID != "account-id" || !r.ctxBound {
+				t.Fatal("local Jack binding did not reach its bounded, revision-pinned manager method")
+			}
+			if test.name != "remove" {
+				if string(r.binding.Seed) != originalSeed || string(r.binding.ServerKey) != originalKey || r.binding.Revision != 0 || len(r.binding.Generation) != 0 || string(binding.Seed) != originalSeed || string(binding.ServerKey) != originalKey || binding.Revision != 73 || string(binding.Generation) != originalGeneration {
+					t.Fatal("local Jack binding changed source fields or passed manager-owned fields/buffers")
+				}
+			}
+		})
+	}
+	for _, test := range cases {
+		r := &recorder{}
+		if err := test.call(&Local{manager: r}); !errors.Is(err, vault.ErrOwnerRevision) || r.action != "" {
+			t.Fatal("unscoped local Jack binding reached the manager")
+		}
+	}
 }
 
 func TestLocalApprovalWriteMapsToManagerMutation(t *testing.T) {

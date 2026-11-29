@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpacket"
 	"github.com/PHPCraftdream/ssjack/internal/ownertui"
@@ -15,6 +16,9 @@ type backendProbe struct {
 	ownertui.Backend
 	revision, plan uint64
 	action         string
+	accountID      string
+	token          mcpdirectory.BindingToken
+	binding        mcpdirectory.JackBinding
 }
 
 func (p *backendProbe) AtRevision(revision uint64) ownertui.Backend {
@@ -29,6 +33,49 @@ func (p *backendProbe) OwnerSnapshot() (vault.DirectoryMetadata, ownerdb.Status,
 func (p *backendProbe) ApplyDirectory(change ownerpacket.DirectoryChange) error {
 	p.action = change.Action
 	return vault.ErrOwnerRevision
+}
+func (p *backendProbe) AddMCPJackBinding(accountID string, binding mcpdirectory.JackBinding) error {
+	p.action, p.accountID, p.binding = "add", accountID, binding
+	return vault.ErrOwnerRevision
+}
+func (p *backendProbe) ReplaceMCPJackBinding(accountID string, token mcpdirectory.BindingToken, binding mcpdirectory.JackBinding) error {
+	p.action, p.accountID, p.token, p.binding = "replace", accountID, token, binding
+	return vault.ErrOwnerRevision
+}
+func (p *backendProbe) RemoveMCPJackBinding(accountID string, token mcpdirectory.BindingToken) error {
+	p.action, p.accountID, p.token = "remove", accountID, token
+	return vault.ErrOwnerRevision
+}
+
+func TestControlWrapperForwardsMCPJackBindingsThroughRevisionScope(t *testing.T) {
+	probe := &backendProbe{}
+	control := &Control{backend: probe}
+	binding := mcpdirectory.JackBinding{ServerID: "server", AccountName: "account", Seed: []byte("seed")}
+	var token mcpdirectory.BindingToken
+
+	scoped := control.Backend().(interface{ AtRevision(uint64) ownertui.Backend }).AtRevision(42)
+	wrapped := scoped.(*backend)
+	if err := wrapped.AddMCPJackBinding("account-id", binding); !errors.Is(err, vault.ErrOwnerRevision) {
+		t.Fatal("add did not forward the backend error")
+	}
+	got := wrapped.Backend.(*backendProbe)
+	if got.action != "add" || got.accountID != "account-id" || got.binding.ServerID != binding.ServerID || got.revision != 42 {
+		t.Fatal("add did not forward arguments through the revision-scoped backend")
+	}
+	if err := wrapped.ReplaceMCPJackBinding("account-id", token, binding); !errors.Is(err, vault.ErrOwnerRevision) {
+		t.Fatal("replace did not forward the backend error")
+	}
+	got = wrapped.Backend.(*backendProbe)
+	if got.action != "replace" || got.accountID != "account-id" || got.token != token || got.binding.ServerID != binding.ServerID || got.revision != 42 {
+		t.Fatal("replace did not forward arguments through the revision-scoped backend")
+	}
+	if err := wrapped.RemoveMCPJackBinding("account-id", token); !errors.Is(err, vault.ErrOwnerRevision) {
+		t.Fatal("remove did not forward the backend error")
+	}
+	got = wrapped.Backend.(*backendProbe)
+	if got.action != "remove" || got.accountID != "account-id" || got.token != token || got.revision != 42 {
+		t.Fatal("remove did not forward arguments through the revision-scoped backend")
+	}
 }
 
 func TestControlWrapperPreservesAtomicSnapshotAndTypedScopes(t *testing.T) {

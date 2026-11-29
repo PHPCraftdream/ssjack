@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -111,7 +113,7 @@ func TestOwnerProtocolRefusesReplayReflectionCrossBindingAndMalformedPayload(t *
 			server, client, key := unitPeers(t)
 			handshake(t, server, client)
 			packet := client.peer.packet("command", "client", 1)
-			packet.Domain, packet.Version, packet.Command = domain, 2, &Command{Operation: "snapshot"}
+			packet.Domain, packet.Version, packet.Command = domain, protocolVersion, &Command{Operation: "snapshot"}
 			switch mode {
 			case "domain":
 				packet.Domain = "storage"
@@ -140,7 +142,7 @@ func TestOwnerProtocolRefusesReplayReflectionCrossBindingAndMalformedPayload(t *
 			}
 			switch mode {
 			case "duplicate":
-				data = bytes.Replace(data, []byte(`"version":2`), []byte(`"version":2,"version":2`), 1)
+				data = bytes.Replace(data, []byte(`"version":3`), []byte(`"version":3,"version":3`), 1)
 			case "unknown":
 				data = append(data[:len(data)-1], []byte(`,"unknown":true}`)...)
 			case "trailing":
@@ -351,6 +353,17 @@ func TestInvalidApprovalReplyReturnsProtocolErrorAndClosesClient(t *testing.T) {
 		t.Fatal("closed peer accepted another command")
 	}
 }
+func TestBindingErrorCodesAreValidReplies(t *testing.T) {
+	for _, code := range []string{"binding-review", "binding-uncertain"} {
+		if !(Reply{ErrorCode: code}).valid() {
+			t.Errorf("Reply.valid rejected error code %q", code)
+		}
+	}
+	if (Reply{ErrorCode: "unknown-binding-code"}).valid() {
+		t.Fatal("Reply.valid accepted an unknown error code")
+	}
+}
+
 func TestOwnerMCPReplyBounds(t *testing.T) {
 	for _, metadata := range []mcpdirectory.Metadata{
 		{Servers: make([]mcpdirectory.ServerMetadata, 33)},
@@ -494,6 +507,193 @@ func openV1(key box, encoded []byte) (packet envelope, err error) {
 	return packet, nil
 }
 
+func TestJackBindingOwnerCommandRoundTripAndClear(t *testing.T) {
+	seed, serverKey := bytes.Repeat([]byte{7}, 32), bytes.Repeat([]byte{9}, 32)
+	private := ed25519.NewKeyFromSeed(seed)
+	userSum, serverSum := sha256.Sum256(private[ed25519.SeedSize:]), sha256.Sum256(serverKey)
+	change := &JackBindingChange{Action: "add", AccountID: "00000000000000000000000000000001", ServerID: "00000000000000000000000000000002", AccountName: "signed", Seed: seed, UserKID: base64.RawURLEncoding.EncodeToString(userSum[:]), ServerKey: serverKey, ServerKID: base64.RawURLEncoding.EncodeToString(serverSum[:]), Audience: "gateway", Port: 4555, SSHServerID: "00000000000000000000000000000003", SSHAccount: "main", Era: "legacy"}
+	clear(private)
+	revision := uint64(4)
+	request := Command{Operation: "jack-binding-add", Revision: &revision, JackBinding: change}
+	if !request.Valid() {
+		t.Fatal("valid binding-add command rejected")
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Command
+	if err := json.Unmarshal(encoded, &decoded); err != nil || !decoded.Valid() || !reflect.DeepEqual(decoded, request) {
+		t.Fatal("binding owner command failed wire round trip")
+	}
+	seedOwned, keyOwned := decoded.JackBinding.Seed, decoded.JackBinding.ServerKey
+	decoded.Clear()
+	if !bytes.Equal(seedOwned, make([]byte, 32)) || !bytes.Equal(keyOwned, make([]byte, 32)) {
+		t.Fatal("binding command Clear did not zero secret buffers")
+	}
+}
+
+func bindingTokenForTest(t *testing.T) string {
+	t.Helper()
+	id, serverID := "00000000000000000000000000000001", "00000000000000000000000000000002"
+	directory := mcpdirectory.New()
+	directory.Accounts[id] = mcpdirectory.Account{ServerID: serverID, Name: "signed"}
+	directory.JackBindings = map[string]mcpdirectory.JackBinding{id: {ServerID: serverID, AccountName: "signed", Seed: bytes.Repeat([]byte{7}, 32), ServerKey: bytes.Repeat([]byte{9}, 32), Revision: 1, Generation: bytes.Repeat([]byte{3}, 16)}}
+	token, err := directory.JackBindingToken(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token.Encode()
+}
+
+func bindingChangeForTest(t *testing.T, action string) *JackBindingChange {
+	t.Helper()
+	seed, serverKey := bytes.Repeat([]byte{7}, 32), bytes.Repeat([]byte{9}, 32)
+	private := ed25519.NewKeyFromSeed(seed)
+	userSum, serverSum := sha256.Sum256(private[ed25519.SeedSize:]), sha256.Sum256(serverKey)
+	change := &JackBindingChange{Action: action, AccountID: "00000000000000000000000000000001", ServerID: "00000000000000000000000000000002", AccountName: "signed", Seed: seed, UserKID: base64.RawURLEncoding.EncodeToString(userSum[:]), ServerKey: serverKey, ServerKID: base64.RawURLEncoding.EncodeToString(serverSum[:]), Audience: "gateway", Port: 4555, SSHServerID: "00000000000000000000000000000003", SSHAccount: "main", Era: "legacy"}
+	clear(private)
+	if action == "replace" {
+		change.Token = bindingTokenForTest(t)
+	}
+	if action == "remove" {
+		return &JackBindingChange{Action: action, AccountID: change.AccountID, Token: bindingTokenForTest(t)}
+	}
+	return change
+}
+
+func TestJackBindingSealedCommandRoundTrips(t *testing.T) {
+	for _, operation := range []string{"jack-binding-add", "jack-binding-replace", "jack-binding-remove"} {
+		t.Run(operation, func(t *testing.T) {
+			server, client, _ := unitPeers(t)
+			handshake(t, server, client)
+			revision := uint64(4)
+			request := Command{Operation: operation, Revision: &revision, JackBinding: bindingChangeForTest(t, strings.TrimPrefix(operation, "jack-binding-"))}
+			encoded, err := client.Command(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opened, err := server.OpenCommand(encoded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(*opened, request) {
+				opened.Clear()
+				t.Fatal("sealed binding command changed")
+			}
+			seed, key := opened.JackBinding.Seed, opened.JackBinding.ServerKey
+			opened.Clear()
+			if operation != "jack-binding-remove" && (!bytes.Equal(seed, make([]byte, 32)) || !bytes.Equal(key, make([]byte, 32))) {
+				t.Fatal("opened binding secrets not cleared")
+			}
+		})
+	}
+}
+
+func TestJackBindingRejectsWrongSizesAndOversizedFields(t *testing.T) {
+	revision := uint64(1)
+	for _, mutate := range []func(*JackBindingChange){func(c *JackBindingChange) { c.Seed = make([]byte, 31) }, func(c *JackBindingChange) { c.ServerKey = make([]byte, 33) }, func(c *JackBindingChange) { c.AccountName = strings.Repeat("x", 65) }, func(c *JackBindingChange) { c.Audience = strings.Repeat("x", 257) }} {
+		change := bindingChangeForTest(t, "add")
+		mutate(change)
+		if (Command{Operation: "jack-binding-add", Revision: &revision, JackBinding: change}).Valid() {
+			t.Fatal("invalid binding bounds accepted")
+		}
+		server, client, key := unitPeers(t)
+		handshake(t, server, client)
+		packet := client.peer.packet("command", "client", 1)
+		packet.Domain, packet.Version = domain, protocolVersion
+		packet.Command = &Command{Operation: "jack-binding-add", Revision: &revision, JackBinding: change}
+		plain, err := json.Marshal(packet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := key.Seal(plain)
+		clear(plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := server.OpenCommand(encoded); !errors.Is(err, ErrAuthentication) {
+			t.Fatalf("invalid binding packet open error = %v", err)
+		}
+	}
+}
+
+func TestOwnerProtocolRejectsUnknownNestedBindingFieldAndWrongVersion(t *testing.T) {
+	for _, version := range []uint8{2, protocolVersion} {
+		server, client, key := unitPeers(t)
+		handshake(t, server, client)
+		packet := client.peer.packet("command", "client", 1)
+		packet.Domain, packet.Version = domain, version
+		command := Command{Operation: "jack-binding-add", Revision: func() *uint64 { v := uint64(1); return &v }(), JackBinding: bindingChangeForTest(t, "add")}
+		packet.Command = &command
+		plain, err := json.Marshal(packet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if version == protocolVersion {
+			plain = bytes.Replace(plain, []byte(`"era":"legacy"`), []byte(`"era":"legacy","unexpected":true`), 1)
+		}
+		encoded, err := key.Seal(plain)
+		clear(plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := server.OpenCommand(encoded); !errors.Is(err, ErrAuthentication) {
+			t.Fatalf("version %d invalid binding packet error: %v", version, err)
+		}
+	}
+}
+
+type observingBox struct {
+	box
+	opened []byte
+}
+
+func (b *observingBox) Open(encoded []byte) ([]byte, error) {
+	plain, err := b.box.Open(encoded)
+	b.opened = plain
+	return plain, err
+}
+
+func TestJackBindingDecodeClearsObservedPlaintextOnMalformedAndRefusal(t *testing.T) {
+	for _, refusal := range []string{"malformed", "valid-refusal"} {
+		t.Run(refusal, func(t *testing.T) {
+			server, client, key := unitPeers(t)
+			handshake(t, server, client)
+			observer := &observingBox{box: key}
+			server.peer.key = observer
+			packet := client.peer.packet("command", "client", 1)
+			packet.Domain, packet.Version = domain, protocolVersion
+			command := Command{Operation: "jack-binding-add", Revision: func() *uint64 { v := uint64(1); return &v }(), JackBinding: bindingChangeForTest(t, "add")}
+			packet.Command = &command
+			plain, err := json.Marshal(packet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if refusal == "malformed" {
+				plain = bytes.Replace(plain, []byte(`"era":"legacy"`), []byte(`"era":"legacy","unknown":true`), 1)
+			} else {
+				packet.Command.Operation = "unknown"
+				plain, err = json.Marshal(packet)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			encoded, err := key.Seal(plain)
+			clear(plain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := server.OpenCommand(encoded); !errors.Is(err, ErrAuthentication) && !errors.Is(err, ErrProtocol) {
+				t.Fatalf("refusal error = %v", err)
+			}
+			if len(observer.opened) == 0 || !bytes.Equal(observer.opened, make([]byte, len(observer.opened))) {
+				t.Fatal("owner plaintext backing buffer was not cleared")
+			}
+		})
+	}
+}
+
 func TestApprovalChangeWireRoundTrip(t *testing.T) {
 	for _, operation := range []string{"approve_application", "revoke_application"} {
 		server, client, _ := unitPeers(t)
@@ -587,7 +787,6 @@ func TestApprovalChangePathCanonicalisation(t *testing.T) {
 		}
 	}
 }
-
 func TestOwnerOperationsRejectMixedApprovalBodies(t *testing.T) {
 	revision := uint64(1)
 	valid := ApprovalChange{ApplicationName: "editor", ApplicationPath: "/opt/editor", ReviewedHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
@@ -609,7 +808,6 @@ func TestOwnerOperationsRejectMixedApprovalBodies(t *testing.T) {
 		}
 	}
 }
-
 func TestApprovalOperationsRejectNonzeroPlan(t *testing.T) {
 	revision := uint64(1)
 	valid := ApprovalChange{ApplicationName: "editor", ApplicationPath: "/opt/editor", ReviewedHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
@@ -623,20 +821,24 @@ func TestApprovalOperationsRejectNonzeroPlan(t *testing.T) {
 		}
 	}
 }
-
-func TestOwnerProtocolRejectsVersion1PacketInVersion2Codec(t *testing.T) {
+func TestOwnerProtocolRejectsVersion2PacketInVersion3Codec(t *testing.T) {
 	server, client, key := unitPeers(t)
 	handshake(t, server, client)
 	revision := uint64(1)
-	request := Command{Operation: "approve_application", Revision: &revision, Approval: &ApprovalChange{ApplicationName: "editor", ApplicationPath: "/opt/editor", ReviewedHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}
 	packet := client.peer.packet("command", "client", 1)
-	packet.Command = &request
-	encoded, err := sealV1(key, packet)
+	packet.Domain, packet.Version = domain, 2
+	packet.Command = &Command{Operation: "approve_application", Revision: &revision, Approval: &ApprovalChange{ApplicationName: "editor", ApplicationPath: "/opt/editor", ReviewedHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}
+	plaintext, err := json.Marshal(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := key.Seal(plaintext)
+	clear(plaintext)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := open(key, encoded); !errors.Is(err, ErrProtocol) {
-		t.Fatalf("v2 open error = %v, want ErrProtocol", err)
+		t.Fatalf("v2 packet open error = %v, want ErrProtocol", err)
 	}
 
 	server, client, key = unitPeers(t)
@@ -657,7 +859,7 @@ func TestOwnerProtocolRejectsVersion1PacketInVersion2Codec(t *testing.T) {
 	// Connection closure and the keeper leaving its wait for Auth are observed in internal/ownerrpc and ownercontrol (later slices).
 }
 
-func TestOwnerProtocolRejectsVersion2PacketInVersion1Decoder(t *testing.T) {
+func TestOwnerProtocolRejectsVersion3PacketInVersion1Decoder(t *testing.T) {
 	server, client, key := unitPeers(t)
 	handshake(t, server, client)
 	revision := uint64(1)

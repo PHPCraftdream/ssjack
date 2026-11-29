@@ -22,6 +22,9 @@ type manager interface {
 	EditAt(uint64, func(*vault.Vault) error) error
 	SubmitAt(uint64, vault.OwnerChange) error
 	LinkAt(uint64, string, []byte) error
+	AddMCPJackBinding(context.Context, uint64, string, mcpdirectory.JackBinding) error
+	ReplaceMCPJackBinding(context.Context, uint64, string, mcpdirectory.BindingToken, mcpdirectory.JackBinding) error
+	RemoveMCPJackBinding(context.Context, uint64, string, mcpdirectory.BindingToken) error
 	ExportAt(uint64, ownerdb.ExportRequest) error
 	InspectImportAt(uint64, string, []byte) error
 	ConfirmImportPlanAt(uint64, uint64) error
@@ -73,6 +76,29 @@ func (d *Dispatcher) route(ctx context.Context, c *ownerpacket.Command) error {
 		return d.manager.ApproveWithSnapshot(ctx, revision, ownerdb.ApprovalMutation{Kind: "approve", Name: c.Approval.ApplicationName, Path: c.Approval.ApplicationPath, Hash: c.Approval.ReviewedHash, Replaces: c.Approval.ReplacesHash})
 	case "revoke_application":
 		return d.manager.ApproveWithSnapshot(ctx, revision, ownerdb.ApprovalMutation{Kind: "revoke", Name: c.Approval.ApplicationName, Hash: c.Approval.ReviewedHash, Replaces: c.Approval.ReplacesHash})
+	case "jack-binding-add", "jack-binding-replace", "jack-binding-remove":
+		change := c.JackBinding
+		if c.Operation == "jack-binding-remove" {
+			token, err := mcpdirectory.ParseBindingToken(change.Token)
+			if err != nil {
+				return ownerpacket.ErrProtocol
+			}
+			return d.manager.RemoveMCPJackBinding(ctx, revision, change.AccountID, token)
+		}
+		binding := mcpdirectory.JackBinding{
+			ServerID: change.ServerID, AccountName: change.AccountName, Seed: change.Seed,
+			UserKID: change.UserKID, ServerKey: change.ServerKey, ServerKID: change.ServerKID,
+			Audience: change.Audience, Port: change.Port, SSHServerID: change.SSHServerID,
+			SSHAccount: change.SSHAccount, Era: change.Era,
+		}
+		if c.Operation == "jack-binding-add" {
+			return d.manager.AddMCPJackBinding(ctx, revision, change.AccountID, binding)
+		}
+		token, err := mcpdirectory.ParseBindingToken(change.Token)
+		if err != nil {
+			return ownerpacket.ErrProtocol
+		}
+		return d.manager.ReplaceMCPJackBinding(ctx, revision, change.AccountID, token, binding)
 	case "directory":
 		return d.manager.EditAt(revision, func(v *vault.Vault) error { return owneredit.Apply(v, *c.Directory) })
 	case "secret":

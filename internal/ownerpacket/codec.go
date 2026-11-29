@@ -15,7 +15,7 @@ import (
 
 const (
 	domain          = "ssjack/owner-ipc/v1"
-	protocolVersion = 2
+	protocolVersion = 3
 )
 
 type box interface {
@@ -75,6 +75,9 @@ func open(key box, encoded []byte) (packet envelope, err error) {
 		return packet, ErrAuthentication
 	}
 	if len(plaintext) == 0 || len(plaintext) > keyfile.MaxPlaintext {
+		return packet, ErrProtocol
+	}
+	if hasDuplicateKey(plaintext) {
 		return packet, ErrProtocol
 	}
 	decoder := json.NewDecoder(bytes.NewReader(plaintext))
@@ -191,4 +194,49 @@ func WriteFrame(ctx context.Context, connection ownerlocal.Connection, encoded [
 		}
 	}
 	return nil
+}
+
+// hasDuplicateKey reports a repeated object key at any depth. A later duplicate
+// can replace an already decoded pointer and strand its secret buffers, so such
+// frames are refused before any field is decoded.
+func hasDuplicateKey(data []byte) bool {
+	type scope struct {
+		keys map[string]struct{}
+		key  bool
+	}
+	var stack []scope
+	valueDone := func() {
+		if n := len(stack); n > 0 && stack[n-1].keys != nil {
+			stack[n-1].key = true
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		if delim, ok := token.(json.Delim); ok {
+			switch delim {
+			case '{':
+				stack = append(stack, scope{keys: map[string]struct{}{}, key: true})
+			case '[':
+				stack = append(stack, scope{})
+			default:
+				stack = stack[:len(stack)-1]
+				valueDone()
+			}
+			continue
+		}
+		if n := len(stack); n > 0 && stack[n-1].keys != nil && stack[n-1].key {
+			name, _ := token.(string)
+			if _, duplicate := stack[n-1].keys[name]; duplicate {
+				return true
+			}
+			stack[n-1].keys[name] = struct{}{}
+			stack[n-1].key = false
+			continue
+		}
+		valueDone()
+	}
 }

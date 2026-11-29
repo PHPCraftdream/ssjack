@@ -141,6 +141,38 @@ type BindingToken struct {
 
 func (t BindingToken) IsZero() bool { return t.revision == 0 }
 
+// Encode returns the canonical opaque representation of a binding token.
+func (t BindingToken) Encode() string {
+	if t.IsZero() {
+		return ""
+	}
+	var raw [8 + sha256.Size]byte
+	binary.BigEndian.PutUint64(raw[:8], t.revision)
+	copy(raw[8:], t.fingerprint[:])
+	return base64.RawURLEncoding.EncodeToString(raw[:])
+}
+
+// ParseBindingToken strictly parses the canonical opaque representation returned by Encode.
+func ParseBindingToken(encoded string) (BindingToken, error) {
+	var token BindingToken
+	if len(encoded) != base64.RawURLEncoding.EncodedLen(8+sha256.Size) {
+		return token, ErrInvalid
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil || len(raw) != 8+sha256.Size || base64.RawURLEncoding.EncodeToString(raw) != encoded {
+		return token, ErrInvalid
+	}
+	token.revision = binary.BigEndian.Uint64(raw[:8])
+	if token.revision == 0 {
+		return BindingToken{}, ErrInvalid
+	}
+	copy(token.fingerprint[:], raw[8:])
+	if token.fingerprint == [sha256.Size]byte{} {
+		return BindingToken{}, ErrInvalid
+	}
+	return token, nil
+}
+
 func bindingToken(accountID string, binding JackBinding) BindingToken {
 	h := sha256.New()
 	h.Write(binding.Generation)

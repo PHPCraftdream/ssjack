@@ -90,7 +90,7 @@ func TestMixedProtocolVersionHandshakeRefusesBeforeAuth(t *testing.T) {
 	defer cancel()
 
 	clientConn := &exchangeConnection{input: frames(string(legacyHello))}
-	oldClient := &mixedVersionClient{key: key, acceptedVersion: 2}
+	oldClient := &mixedVersionClient{key: key, acceptedVersion: 3}
 	client := newClient(clientConn, oldClient)
 	if err := client.authenticate(ctx); !errors.Is(err, ownerpacket.ErrAuthentication) {
 		t.Fatalf("legacy hello was not refused: %v", err)
@@ -101,7 +101,7 @@ func TestMixedProtocolVersionHandshakeRefusesBeforeAuth(t *testing.T) {
 	}
 
 	serverConn := &exchangeConnection{input: frames()}
-	newHello, err := key.seal(2)
+	newHello, err := key.seal(3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +385,12 @@ func TestServerAuthenticatesBeforeDispatchAndClearsAfterEveryOutcome(t *testing.
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			private := []byte("synthetic-private-input")
-			p := &serverProbe{failure: mode, command: &ownerpacket.Command{Secret: &ownerpacket.SecretChange{Value: private}}}
+			seed := []byte("synthetic-binding-seed")
+			serverKey := []byte("synthetic-binding-server-key")
+			p := &serverProbe{failure: mode, command: &ownerpacket.Command{
+				Secret:      &ownerpacket.SecretChange{Value: private},
+				JackBinding: &ownerpacket.JackBindingChange{Seed: seed, ServerKey: serverKey},
+			}}
 			connection := &exchangeConnection{input: frames("auth", "command")}
 			if mode == "write" {
 				connection.failWrite = 5
@@ -393,7 +398,7 @@ func TestServerAuthenticatesBeforeDispatchAndClearsAfterEveryOutcome(t *testing.
 			calls := 0
 			handler := handlerFunc(func(ctx context.Context, command *ownerpacket.Command) ownerpacket.Reply {
 				calls++
-				if _, bounded := ctx.Deadline(); !bounded || string(command.Secret.Value) != "synthetic-private-input" {
+				if _, bounded := ctx.Deadline(); !bounded || string(command.Secret.Value) != "synthetic-private-input" || string(command.JackBinding.Seed) != "synthetic-binding-seed" || string(command.JackBinding.ServerKey) != "synthetic-binding-server-key" {
 					t.Fatal("dispatch lost its bound or owned private input")
 				}
 				return ownerpacket.Reply{}
@@ -408,7 +413,7 @@ func TestServerAuthenticatesBeforeDispatchAndClearsAfterEveryOutcome(t *testing.
 			if calls != want || p.closes != 1 || connection.closes != 1 {
 				t.Fatal("server dispatched before authentication, replayed, or leaked ownership")
 			}
-			if want == 1 && !bytes.Equal(private, make([]byte, len(private))) {
+			if want == 1 && (!bytes.Equal(private, make([]byte, len(private))) || !bytes.Equal(seed, make([]byte, len(seed))) || !bytes.Equal(serverKey, make([]byte, len(serverKey)))) {
 				t.Fatal("server retained private command buffers after dispatch")
 			}
 		})

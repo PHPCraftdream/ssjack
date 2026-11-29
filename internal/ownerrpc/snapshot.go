@@ -35,6 +35,10 @@ func errorCode(err error) string {
 		return "pending"
 	case errors.Is(err, ownerdb.ErrApprovalReview):
 		return "review"
+	case errors.Is(err, vault.ErrMCPJackBindingReview):
+		return "binding-review"
+	case errors.Is(err, vault.ErrMCPJackBindingUncertain):
+		return "binding-uncertain"
 	case errors.Is(err, ownerpacket.ErrUncertain):
 		return "uncertain"
 	case errors.Is(err, ownerrotation.ErrUncertain):
@@ -58,6 +62,10 @@ func codeError(code string) error {
 		return ownerdb.ErrPending
 	case "review":
 		return ownerpacket.ErrReviewStale
+	case "binding-review":
+		return vault.ErrMCPJackBindingReview
+	case "binding-uncertain":
+		return vault.ErrMCPJackBindingUncertain
 	case "uncertain":
 		return ownerpacket.ErrUncertain
 	case "rotation-uncertain":

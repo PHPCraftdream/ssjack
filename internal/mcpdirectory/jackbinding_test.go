@@ -36,6 +36,31 @@ func jackFixture(t *testing.T) (*Directory, string, JackBinding, map[string]map[
 	return d, accountID, binding, map[string]map[string]string{binding.SSHServerID: {"main": "profile"}}
 }
 
+func TestBindingTokenOpaqueEncodingStrictParse(t *testing.T) {
+	d, id, binding, routes := jackFixture(t)
+	defer d.Clear()
+	if err := d.AddJackBinding(id, binding, routes); err != nil {
+		t.Fatal(err)
+	}
+	token, err := d.JackBindingToken(id)
+	if err != nil || token.IsZero() {
+		t.Fatal("binding token unavailable")
+	}
+	encoded := token.Encode()
+	parsed, err := ParseBindingToken(encoded)
+	if err != nil || parsed != token {
+		t.Fatal("binding token did not round trip")
+	}
+	for _, malformed := range []string{"", encoded + "=", encoded + "!", encoded + "oversized", encoded[:len(encoded)-1], base64.RawURLEncoding.EncodeToString(append([]byte{0, 0, 0, 0, 0, 0, 0, 1}, make([]byte, 32)...))} {
+		if _, err := ParseBindingToken(malformed); err == nil {
+			t.Errorf("accepted malformed token %q", malformed)
+		}
+	}
+	if (BindingToken{}).Encode() != "" {
+		t.Fatal("zero token encoded")
+	}
+}
+
 func TestJackBindingRecordRoundTripAndLegacyEncoding(t *testing.T) {
 	if got := New().Record(); len(got) != 3 || got["servers"] == nil || got["accounts"] == nil || got["last"] == nil {
 		t.Fatal("empty record key set changed")

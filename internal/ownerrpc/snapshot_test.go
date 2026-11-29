@@ -244,6 +244,25 @@ func TestApprovalReviewCodeCrossesWire(t *testing.T) {
 	}
 }
 
+func TestJackBindingErrorCodesCrossWireWithoutDiagnostics(t *testing.T) {
+	private := errors.New("synthetic-private-binding-error")
+	for _, tc := range []struct {
+		source error
+		code   string
+		target error
+	}{{vault.ErrMCPJackBindingReview, "binding-review", vault.ErrMCPJackBindingReview}, {vault.ErrMCPJackBindingUncertain, "binding-uncertain", vault.ErrMCPJackBindingUncertain}} {
+		wrapped := fmt.Errorf("%s: %w", private.Error(), tc.source)
+		reply := encodeSnapshot(ownerdb.Snapshot{}, wrapped)
+		encoded, err := json.Marshal(reply)
+		if err != nil || reply.ErrorCode != tc.code || bytes.Contains(encoded, []byte(private.Error())) {
+			t.Fatalf("binding error was not a fixed private-free code: %q", reply.ErrorCode)
+		}
+		if _, err := decodeSnapshot(reply); !errors.Is(err, tc.target) {
+			t.Fatalf("code %q decoded as %v", tc.code, err)
+		}
+	}
+}
+
 func TestSnapshotSSHStatusRoundTripAndCloning(t *testing.T) {
 	cases := []struct {
 		name   string

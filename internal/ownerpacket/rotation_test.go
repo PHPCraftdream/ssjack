@@ -148,3 +148,22 @@ func TestRotationMetadataRejectsMalformedClosedFields(t *testing.T) {
 		}
 	}
 }
+
+func TestHasDuplicateKeyRefusesRepeatedObjectKeys(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body      string
+		duplicate bool
+	}{
+		"top level":               {`{"a":1,"a":2}`, true},
+		"nested":                  {`{"x":{"b":{"c":1,"c":null}}}`, true},
+		"in array object":         {`{"x":[{"k":1},{"k":2,"k":3}]}`, true},
+		"secret body then null":   {`{"jack_binding":{"seed":"AA"},"jack_binding":null}`, true},
+		"same key in two objects": {`{"a":{"k":1},"b":{"k":2}}`, false},
+		"arrays and values":       {`{"a":[1,2,{"k":1}],"b":null,"c":"a"}`, false},
+		"empty object":            {`{}`, false},
+	} {
+		if hasDuplicateKey([]byte(tc.body)) != tc.duplicate {
+			t.Fatalf("%s: unexpected duplicate result", name)
+		}
+	}
+}

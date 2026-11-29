@@ -41,6 +41,12 @@ func (r *remoteRecorder) Execute(ctx context.Context, command ownerpacket.Comman
 		}
 		r.command.Directory = &owned
 	}
+	if command.JackBinding != nil {
+		owned := *command.JackBinding
+		owned.Seed = append([]byte(nil), command.JackBinding.Seed...)
+		owned.ServerKey = append([]byte(nil), command.JackBinding.ServerKey...)
+		r.command.JackBinding = &owned
+	}
 	if command.Operation == "snapshot" {
 		r.snapshots++
 		revision := r.revision
@@ -57,6 +63,61 @@ func (r *remoteRecorder) Execute(ctx context.Context, command ownerpacket.Comman
 			Status:    ownerdb.Status{Database: vault.SessionStatus{Revision: revision}}}, r.failure
 	}
 	return ownerdb.Snapshot{}, r.failure
+}
+
+func TestRemoteJackBindingCommandsCarryRevisionAndOpaqueToken(t *testing.T) {
+	binding := mcpdirectory.JackBinding{ServerID: "00000000000000000000000000000002", AccountName: "account", Seed: []byte("01234567890123456789012345678901"), ServerKey: []byte("01234567890123456789012345678901"), UserKID: strings.Repeat("u", 43), ServerKID: strings.Repeat("s", 43), Audience: "gateway", Port: 4555, SSHServerID: "00000000000000000000000000000003", SSHAccount: "main", Era: "legacy"}
+	originalSeed, originalKey := string(binding.Seed), string(binding.ServerKey)
+	tokenDirectory := mcpdirectory.New()
+	tokenDirectory.JackBindings = map[string]mcpdirectory.JackBinding{"00000000000000000000000000000001": {Revision: 1, Generation: []byte("0123456789abcdef")}}
+	parsedToken, err := tokenDirectory.JackBindingToken("00000000000000000000000000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := parsedToken
+	encoded := token.Encode()
+	cases := []struct {
+		name, operation, action string
+		call                    func(*Remote) error
+		token                   string
+		includeBinding          bool
+	}{
+		{"add", "jack-binding-add", "add", func(b *Remote) error { return b.AddMCPJackBinding("00000000000000000000000000000001", binding) }, "", true},
+		{"replace", "jack-binding-replace", "replace", func(b *Remote) error {
+			return b.ReplaceMCPJackBinding("00000000000000000000000000000001", token, binding)
+		}, encoded, true},
+		{"remove", "jack-binding-remove", "remove", func(b *Remote) error { return b.RemoveMCPJackBinding("00000000000000000000000000000001", token) }, encoded, false},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			r := &remoteRecorder{failure: refusal}
+			b := (&Remote{ctx: context.Background(), client: r}).AtRevision(42).(*Remote)
+			if err := test.call(b); !errors.Is(err, refusal) {
+				t.Fatalf("remote Jack binding error = %v", err)
+			}
+			want := &ownerpacket.JackBindingChange{Action: test.action, AccountID: "00000000000000000000000000000001", Token: test.token}
+			if test.includeBinding {
+				want.ServerID, want.AccountName = binding.ServerID, binding.AccountName
+				want.Seed, want.UserKID = []byte(originalSeed), binding.UserKID
+				want.ServerKey, want.ServerKID = []byte(originalKey), binding.ServerKID
+				want.Audience, want.Port = binding.Audience, binding.Port
+				want.SSHServerID, want.SSHAccount, want.Era = binding.SSHServerID, binding.SSHAccount, binding.Era
+			}
+			command := r.command
+			if command.Operation != test.operation || command.Revision == nil || *command.Revision != 42 || command.JackBinding == nil || !reflect.DeepEqual(command.JackBinding, want) || command.Directory != nil || command.Secret != nil || command.Export != nil || command.Link != nil || command.Inspect != nil || command.Approval != nil || command.Recovery != "" || command.Rotation != nil {
+				t.Fatal("remote Jack binding command changed operation, revision or carried fields")
+			}
+			if string(binding.Seed) != originalSeed || string(binding.ServerKey) != originalKey {
+				t.Fatal("remote Jack binding changed caller secret buffers")
+			}
+		})
+	}
+	for _, test := range cases {
+		r := &remoteRecorder{}
+		if err := test.call(&Remote{ctx: context.Background(), client: r}); !errors.Is(err, vault.ErrOwnerRevision) || r.command.Operation != "" {
+			t.Fatal("unscoped remote Jack binding reached the protocol")
+		}
+	}
 }
 
 func TestRemoteMetadataSurfacesApprovalRecords(t *testing.T) {

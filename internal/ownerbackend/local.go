@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpacket"
 	"github.com/PHPCraftdream/ssjack/internal/ownertui"
@@ -44,6 +45,9 @@ type manager interface {
 	CancelDraft() error
 	CancelDraftAt(uint64) error
 	ApproveWithSnapshot(context.Context, uint64, ownerdb.ApprovalMutation) error
+	AddMCPJackBinding(context.Context, uint64, string, mcpdirectory.JackBinding) error
+	ReplaceMCPJackBinding(context.Context, uint64, string, mcpdirectory.BindingToken, mcpdirectory.JackBinding) error
+	RemoveMCPJackBinding(context.Context, uint64, string, mcpdirectory.BindingToken) error
 	Flush(context.Context) error
 	Close(context.Context) error
 }
@@ -157,9 +161,57 @@ func (b *Local) Export(request ownerdb.ExportRequest) error {
 	}
 	return b.manager.Export(request)
 }
+
 func (b *Local) InspectImport(path string, password []byte) error {
 	if b.expected != nil {
 		return b.manager.InspectImportAt(*b.expected, path, password)
 	}
 	return b.manager.InspectImport(path, password)
+}
+
+func cloneJackBinding(binding mcpdirectory.JackBinding) mcpdirectory.JackBinding {
+	return mcpdirectory.JackBinding{
+		ServerID:    binding.ServerID,
+		AccountName: binding.AccountName,
+		Seed:        append([]byte(nil), binding.Seed...),
+		UserKID:     binding.UserKID,
+		ServerKey:   append([]byte(nil), binding.ServerKey...),
+		ServerKID:   binding.ServerKID,
+		Audience:    binding.Audience,
+		Port:        binding.Port,
+		SSHServerID: binding.SSHServerID,
+		SSHAccount:  binding.SSHAccount,
+		Era:         binding.Era,
+	}
+}
+
+func (b *Local) AddMCPJackBinding(accountID string, binding mcpdirectory.JackBinding) error {
+	if b.expected == nil {
+		return vault.ErrOwnerRevision
+	}
+	owned := cloneJackBinding(binding)
+	defer owned.Clear()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return b.manager.AddMCPJackBinding(ctx, *b.expected, accountID, owned)
+}
+
+func (b *Local) ReplaceMCPJackBinding(accountID string, token mcpdirectory.BindingToken, binding mcpdirectory.JackBinding) error {
+	if b.expected == nil {
+		return vault.ErrOwnerRevision
+	}
+	owned := cloneJackBinding(binding)
+	defer owned.Clear()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return b.manager.ReplaceMCPJackBinding(ctx, *b.expected, accountID, token, owned)
+}
+
+func (b *Local) RemoveMCPJackBinding(accountID string, token mcpdirectory.BindingToken) error {
+	if b.expected == nil {
+		return vault.ErrOwnerRevision
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return b.manager.RemoveMCPJackBinding(ctx, *b.expected, accountID, token)
 }
