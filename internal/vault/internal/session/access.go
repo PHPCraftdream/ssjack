@@ -855,6 +855,57 @@ func (u *OwnerUnlock) Close() {
 	}
 }
 
+// AgentMCPJackSSHAt privately captures agent-eligible credentials and explicit
+// pins from an exact saved ciphertext, without reopening the vault or running a KDF.
+func (u *OwnerUnlock) AgentMCPJackSSHAt(path string, revision uint64, expected [32]byte, server, account string) (*ssh.ClientConfig, string, []ssh.PublicKey, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.key == nil || expected == ([32]byte{}) {
+		return nil, "", nil, errors.New("owner SSH context is unavailable")
+	}
+	encoded, err := store.ReadEncoded(path)
+	if err != nil || sha256.Sum256(encoded) != expected {
+		clear(encoded)
+		return nil, "", nil, ErrOwnerRevision
+	}
+	defer clear(encoded)
+	plaintext, err := u.key.Open(encoded)
+	if err != nil {
+		return nil, "", nil, errors.New("owner SSH snapshot did not authenticate")
+	}
+	defer clear(plaintext)
+	loaded, err := core.Unmarshal(plaintext)
+	if err != nil {
+		return nil, "", nil, errors.New("owner SSH snapshot is invalid")
+	}
+	defer loaded.Close()
+	profile, err := loaded.AccountProfile(server, account)
+	if err != nil {
+		return nil, "", nil, errors.New("agent SSH account unavailable")
+	}
+	target := record.OwnTarget(loaded.Targets[profile])
+	defer clear(target.PrivateKey)
+	defer clear(target.Password)
+	defer target.Proxy.Clear()
+	if target.RequireUsage("agent") != nil {
+		return nil, "", nil, errors.New("agent SSH account unavailable")
+	}
+	config, err := target.ClientConfig()
+	if err != nil {
+		return nil, "", nil, errors.New("agent SSH account unavailable")
+	}
+	pins := make([]ssh.PublicKey, 0, len(target.HostKeys))
+	for _, encodedPin := range target.HostKeys {
+		pin, parseErr := record.ParseHostKey([]byte(encodedPin))
+		if parseErr != nil {
+			config.Auth = nil
+			return nil, "", nil, errors.New("agent SSH account unavailable")
+		}
+		pins = append(pins, pin)
+	}
+	return config, target.Address, pins, nil
+}
+
 // HumanSSH privately captures one human-permitted login from an exact saved file.
 // It never returns stored credential bytes or adopts a different ciphertext.
 func (u *OwnerUnlock) HumanSSH(path string, expected [32]byte, server, account string) (*ssh.ClientConfig, string, error) {

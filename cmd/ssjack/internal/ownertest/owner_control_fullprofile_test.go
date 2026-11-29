@@ -2,6 +2,7 @@ package ownertest
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/pem"
@@ -116,6 +117,13 @@ func TestVaultOwnerControlFullProfile(t *testing.T) {
 	config, address, err := helper.HumanSSH(ctx, selected)
 	if err != nil {
 		t.Fatal("helper could not capture a human-permitted saved login")
+	}
+	agentConfig, agentAddress, agentPins, err := helper.OwnerJackSSHAt(ctx, selected.Revision, serverID, "key-only")
+	if err != nil || agentConfig == nil || agentAddress != server.Address() || len(agentPins) != 1 || !bytes.Equal(agentPins[0].Marshal(), server.HostKey.Marshal()) {
+		t.Fatal("attached helper could not capture the agent-eligible account with its pin")
+	}
+	if _, _, _, err := helper.OwnerJackSSHAt(ctx, selected.Revision+1, serverID, "key-only"); err == nil {
+		t.Fatal("attached helper accepted a revision it did not flush")
 	}
 	change := ownerpacket.DirectoryChange{Action: "edit-server", ServerID: serverID, Fields: [][]byte{[]byte("127.0.0.1:1"), nil}}
 	scoped := helper.Backend().(interface {

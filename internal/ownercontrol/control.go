@@ -105,6 +105,27 @@ func Open(ctx context.Context, path string, password []byte) (*Control, error) {
 	return c, nil
 }
 
+func (c *Control) OwnerJackSSHAt(ctx context.Context, revision uint64, server, account string) (*ssh.ClientConfig, string, []ssh.PublicKey, error) {
+	if ctx == nil || ctx.Err() != nil {
+		return nil, "", nil, ErrControl
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, "", nil, ErrControl
+	}
+	if c.manager != nil {
+		return c.manager.AgentAccountSSHAt(revision, server, account)
+	}
+	bounded, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	snapshot, err := c.client.Execute(bounded, ownerpacket.Command{Operation: "flush"})
+	if err != nil || snapshot.Status.Database.Revision != revision || snapshot.Status.Database.SavedRevision != revision || snapshot.Status.Database.Pending || snapshot.Status.Database.Err != nil || snapshot.Status.Busy || snapshot.Status.Pending || snapshot.Status.Err != nil || snapshot.CipherDigest == ([32]byte{}) || c.unlock == nil {
+		return nil, "", nil, ErrControl
+	}
+	return c.unlock.AgentMCPJackSSHAt(c.path, revision, snapshot.CipherDigest, server, account)
+}
+
 func (c *Control) HumanSSH(ctx context.Context, selected ownertui.Connection) (*ssh.ClientConfig, string, error) {
 	if ctx == nil || ctx.Err() != nil {
 		return nil, "", ErrControl

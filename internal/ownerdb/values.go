@@ -300,6 +300,7 @@ func (m *Manager) inspectImport(ctx context.Context) error {
 	return nil
 }
 
+// HumanSSHAt returns the selected human account's host-pinned SSH configuration.
 func (m *Manager) HumanSSHAt(expected uint64, server, account string) (*ssh.ClientConfig, string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -309,11 +310,16 @@ func (m *Manager) HumanSSHAt(expected uint64, server, account string) (*ssh.Clie
 	return m.db.HumanSSHAt(expected, server, account)
 }
 
-// AgentAccountSSHAt returns credentials and pins from this adopted session.
+// AgentAccountSSHAt returns credentials and pins from this adopted session for the
+// exact, healthy, saved revision.
 func (m *Manager) AgentAccountSSHAt(expected uint64, server, account string) (*ssh.ClientConfig, string, []ssh.PublicKey, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.closing {
+	if m.closed || m.closing || m.busy || m.db == nil || m.pending != nil || m.err != nil {
+		return nil, "", nil, ErrPending
+	}
+	status := m.db.Status()
+	if status.Revision != expected || status.SavedRevision != expected || status.Pending || status.Err != nil {
 		return nil, "", nil, ErrPending
 	}
 	return m.db.AgentAccountSSHAt(expected, server, account)
