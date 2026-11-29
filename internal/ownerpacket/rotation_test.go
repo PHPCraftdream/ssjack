@@ -2,10 +2,112 @@ package ownerpacket
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 )
+
+func syntheticBindingSummary(id string) mcpdirectory.JackBindingMetadata {
+	raw := make([]byte, 40)
+	binary.BigEndian.PutUint64(raw[:8], 3)
+	for i := 8; i < len(raw); i++ {
+		raw[i] = byte(i)
+	}
+	return mcpdirectory.JackBindingMetadata{AccountID: id, ServerID: strings.Repeat("01", 16), SSHServerID: strings.Repeat("02", 16), SSHAccount: "main", Audience: "gateway", Port: 12000, Era: "legacy", UserKID: base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)), ServerKID: base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32)), Revision: 3, Token: base64.RawURLEncoding.EncodeToString(raw)}
+}
+
+func TestJackBindingSummaryReplyStrictValidationAndBounds(t *testing.T) {
+	first := syntheticBindingSummary(strings.Repeat("03", 16))
+	second := syntheticBindingSummary(strings.Repeat("04", 16))
+	valid := Reply{Metadata: Metadata{RemoteMCP: mcpdirectory.Metadata{JackBindings: []mcpdirectory.JackBindingMetadata{first, second}}}}
+	if !valid.valid() {
+		t.Fatal("valid binding summary reply rejected")
+	}
+	encoded, err := json.Marshal(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Reply
+	if err := json.Unmarshal(encoded, &decoded); err != nil || !decoded.valid() {
+		t.Fatal("binding summary strict round trip failed")
+	}
+	bad := []mcpdirectory.JackBindingMetadata{first, first}
+	bad = append(bad, first)
+	bad[2].Token += "="
+	bad[1].AccountID = strings.Repeat("00", 16)
+	bad[0].Revision++
+	bad[0].Audience = "bad\nvalue"
+	for _, summary := range bad {
+		if (Reply{Metadata: Metadata{RemoteMCP: mcpdirectory.Metadata{JackBindings: []mcpdirectory.JackBindingMetadata{summary}}}}).valid() {
+			t.Fatal("malformed binding summary accepted")
+		}
+	}
+	duplicate := first
+	if (Reply{Metadata: Metadata{RemoteMCP: mcpdirectory.Metadata{JackBindings: []mcpdirectory.JackBindingMetadata{first, duplicate}}}}).valid() {
+		t.Fatal("duplicate binding account ID accepted")
+	}
+	if raw, err := json.Marshal(Reply{}); err != nil || bytes.Contains(raw, []byte("JackBindings")) {
+		t.Fatal("an unbound snapshot changed its wire shape")
+	}
+	many := make([]mcpdirectory.JackBindingMetadata, mcpdirectory.MaxAccounts+1)
+	for i := range many {
+		many[i] = syntheticBindingSummary(fmt.Sprintf("%032x", i+1))
+	}
+	if !(Reply{Metadata: Metadata{RemoteMCP: mcpdirectory.Metadata{JackBindings: many[:mcpdirectory.MaxAccounts]}}}).valid() {
+		t.Fatal("binding summary list at the limit rejected")
+	}
+	if (Reply{Metadata: Metadata{RemoteMCP: mcpdirectory.Metadata{JackBindings: many}}}).valid() {
+		t.Fatal("oversized binding summary list accepted")
+	}
+}
+
+func TestJackBindingSummaryUnknownFieldRejectedAfterAuthenticatedOpen(t *testing.T) {
+	server, client, _ := unitPeers(t)
+	handshake(t, server, client)
+	request, err := client.Command(Command{Operation: "snapshot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.OpenCommand(request); err != nil {
+		t.Fatal(err)
+	}
+	summary := syntheticBindingSummary(strings.Repeat("03", 16))
+	encoded, err := server.Reply(Reply{Metadata: Metadata{RemoteMCP: mcpdirectory.Metadata{JackBindings: []mcpdirectory.JackBindingMetadata{summary}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plaintext, err := server.peer.key.Open(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(plaintext)
+	needle := []byte(`"Token":"` + summary.Token + `"}`)
+	position := bytes.Index(plaintext, needle)
+	if position < 0 {
+		t.Fatal("canonical binding summary token terminator missing")
+	}
+	replacement := []byte(`"Token":"` + summary.Token + `","unknown":true}`)
+	mutated := make([]byte, 0, len(plaintext)+len(replacement)-len(needle))
+	mutated = append(mutated, plaintext[:position]...)
+	mutated = append(mutated, replacement...)
+	mutated = append(mutated, plaintext[position+len(needle):]...)
+	rewritten, err := server.peer.key.Seal(mutated)
+	clear(mutated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet, err := open(client.peer.key, rewritten)
+	packet.clear()
+	if !errors.Is(err, ErrProtocol) {
+		t.Fatalf("authenticated unknown summary field returned %v, want fixed protocol refusal", err)
+	}
+}
 
 func TestRotationCommandUnionIsClosedAndIdentityBound(t *testing.T) {
 	revision := uint64(0)

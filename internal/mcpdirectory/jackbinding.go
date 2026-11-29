@@ -139,7 +139,40 @@ type BindingToken struct {
 	fingerprint [sha256.Size]byte
 }
 
+func (t BindingToken) Revision() uint64 { return t.revision }
+
 func (t BindingToken) IsZero() bool { return t.revision == 0 }
+
+// ValidateBindingMetadata checks the redacted wire summary without requiring private key material.
+func ValidateBindingMetadata(summary JackBindingMetadata) error {
+	if !validID(summary.AccountID) || !validID(summary.ServerID) || !validID(summary.SSHServerID) ||
+		!namePattern.MatchString(summary.SSHAccount) || !validText(summary.Audience, 1, 256) ||
+		summary.Port < 1 || summary.Port > 65535 || summary.Era != "legacy" ||
+		!validKID(summary.UserKID) || !validKID(summary.ServerKID) || summary.Revision == 0 {
+		return ErrInvalid
+	}
+	token, err := ParseBindingToken(summary.Token)
+	if err != nil || token.Revision() != summary.Revision {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func validKID(value string) bool {
+	if len(value) != 43 {
+		return false
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || len(decoded) != sha256.Size || base64.RawURLEncoding.EncodeToString(decoded) != value {
+		return false
+	}
+	for _, b := range decoded {
+		if b != 0 {
+			return true
+		}
+	}
+	return false
+}
 
 // Encode returns the canonical opaque representation of a binding token.
 func (t BindingToken) Encode() string {

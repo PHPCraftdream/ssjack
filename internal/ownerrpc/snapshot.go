@@ -94,6 +94,9 @@ func cloneMCP(m mcpdirectory.Metadata) mcpdirectory.Metadata {
 			}
 		}
 	}
+	if m.JackBindings != nil {
+		out.JackBindings = append([]mcpdirectory.JackBindingMetadata{}, m.JackBindings...)
+	}
 	if m.Last != nil {
 		out.Last = make(map[string][]mcpdirectory.Binding, len(m.Last))
 		for id, selected := range m.Last {

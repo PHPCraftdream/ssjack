@@ -98,10 +98,24 @@ type AccountMetadata struct {
 	Revision                                     uint64
 	HeaderNames                                  []string
 }
+type JackBindingMetadata struct {
+	AccountID   string
+	ServerID    string
+	SSHServerID string
+	SSHAccount  string
+	Audience    string
+	Port        int
+	Era         string
+	UserKID     string
+	ServerKID   string
+	Revision    uint64
+	Token       string
+}
 type Metadata struct {
-	Servers  []ServerMetadata
-	Accounts []AccountMetadata
-	Last     map[string][]Binding
+	Servers      []ServerMetadata
+	Accounts     []AccountMetadata
+	Last         map[string][]Binding
+	JackBindings []JackBindingMetadata `json:",omitempty"`
 }
 
 func (d *Directory) Metadata() Metadata {
@@ -123,6 +137,19 @@ func (d *Directory) Metadata() Metadata {
 	for context, selected := range d.Last {
 		result.Last[context] = append([]Binding{}, selected...)
 	}
+	for accountID, binding := range d.JackBindings {
+		token, err := d.JackBindingToken(accountID)
+		if err != nil {
+			continue
+		}
+		result.JackBindings = append(result.JackBindings, JackBindingMetadata{
+			AccountID: accountID, ServerID: binding.ServerID, SSHServerID: binding.SSHServerID,
+			SSHAccount: binding.SSHAccount, Audience: binding.Audience, Port: binding.Port,
+			Era: binding.Era, UserKID: binding.UserKID, ServerKID: binding.ServerKID,
+			Revision: binding.Revision, Token: token.Encode(),
+		})
+	}
+	sort.Slice(result.JackBindings, func(i, j int) bool { return result.JackBindings[i].AccountID < result.JackBindings[j].AccountID })
 	sort.Slice(result.Servers, func(i, j int) bool { return result.Servers[i].Name < result.Servers[j].Name })
 	sort.Slice(result.Accounts, func(i, j int) bool {
 		a, b := result.Accounts[i], result.Accounts[j]

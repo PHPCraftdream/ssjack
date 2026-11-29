@@ -312,8 +312,20 @@ func (r Reply) valid() bool {
 		}
 	}
 	for _, preview := range []mcpdirectory.Metadata{r.Metadata.RemoteMCP, r.Import.Preview.RemoteMCP} {
-		if len(preview.Servers) > mcpdirectory.MaxServers || len(preview.Accounts) > mcpdirectory.MaxAccounts || len(preview.Last) > 64 {
+		if len(preview.Servers) > mcpdirectory.MaxServers || len(preview.Accounts) > mcpdirectory.MaxAccounts || len(preview.JackBindings) > mcpdirectory.MaxAccounts || len(preview.Last) > 64 {
 			return false
+		}
+		for _, summary := range preview.JackBindings {
+			if mcpdirectory.ValidateBindingMetadata(summary) != nil {
+				return false
+			}
+		}
+		seenBindings := make(map[string]bool, len(preview.JackBindings))
+		for _, summary := range preview.JackBindings {
+			if seenBindings[summary.AccountID] {
+				return false
+			}
+			seenBindings[summary.AccountID] = true
 		}
 		for _, account := range preview.Accounts {
 			if len(account.HeaderNames) > 4 {

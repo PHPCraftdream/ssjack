@@ -2,6 +2,8 @@ package ownerrpc
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +44,38 @@ func snapshotFixture() ownerdb.Snapshot {
 			Conflicts: []vault.ImportConflict{{Kind: "destination", Subject: "current"}},
 		},
 		CipherDigest: [32]byte{42},
+	}
+}
+
+func snapshotBindingSummary(accountID string) mcpdirectory.JackBindingMetadata {
+	raw := make([]byte, 40)
+	binary.BigEndian.PutUint64(raw[:8], 2)
+	for i := 8; i < len(raw); i++ {
+		raw[i] = byte(i)
+	}
+	return mcpdirectory.JackBindingMetadata{AccountID: accountID, ServerID: "00112233445566778899aabbccddeeff", SSHServerID: "ffeeddccbbaa99887766554433221100", SSHAccount: "main", Audience: "gateway", Port: 12000, Era: "legacy", UserKID: base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)), ServerKID: base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32)), Revision: 2, Token: base64.RawURLEncoding.EncodeToString(raw)}
+}
+
+func TestSnapshotBindingSummaryProjectionClonesAndRedacts(t *testing.T) {
+	original := snapshotFixture()
+	original.Directory.RemoteMCP.JackBindings = []mcpdirectory.JackBindingMetadata{snapshotBindingSummary("00112233445566778899aabbccddeeff")}
+	reply := encodeSnapshot(original, nil)
+	decoded, err := decodeSnapshot(reply)
+	if err != nil || !reflect.DeepEqual(decoded.Directory.RemoteMCP.JackBindings, original.Directory.RemoteMCP.JackBindings) {
+		t.Fatal("binding summary snapshot projection changed values")
+	}
+	encoded, err := json.Marshal(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range [][]byte{[]byte(`"seed"`), []byte(`"server_key"`), []byte(`"generation"`)} {
+		if bytes.Contains(encoded, forbidden) {
+			t.Fatalf("snapshot serialized private binding field %s", forbidden)
+		}
+	}
+	reply.Metadata.RemoteMCP.JackBindings[0].Token = "changed"
+	if decoded.Directory.RemoteMCP.JackBindings[0].Token == "changed" || original.Directory.RemoteMCP.JackBindings[0].Token == "changed" {
+		t.Fatal("binding summary projection aliases caller data")
 	}
 }
 

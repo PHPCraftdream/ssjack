@@ -1,8 +1,16 @@
 package ownerbackend
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -13,9 +21,165 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/ownercommand"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpacket"
+	"github.com/PHPCraftdream/ssjack/internal/ownerrpc"
 	"github.com/PHPCraftdream/ssjack/internal/ownertui"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
+	"golang.org/x/crypto/ssh"
 )
+
+type managerBindingRemote struct {
+	manager *ownerdb.Manager
+}
+
+func (r *managerBindingRemote) Close() {}
+func (r *managerBindingRemote) Execute(ctx context.Context, command ownerpacket.Command) (ownerdb.Snapshot, error) {
+	if command.Operation == "snapshot" {
+		return r.manager.Snapshot()
+	}
+	if command.JackBinding == nil || command.Revision == nil {
+		return ownerdb.Snapshot{}, ownerpacket.ErrProtocol
+	}
+	change := command.JackBinding
+	token, err := mcpdirectory.ParseBindingToken(change.Token)
+	if err != nil {
+		return ownerdb.Snapshot{}, ownerpacket.ErrProtocol
+	}
+	binding := mcpdirectory.JackBinding{ServerID: change.ServerID, AccountName: change.AccountName, Seed: append([]byte(nil), change.Seed...), UserKID: change.UserKID, ServerKey: append([]byte(nil), change.ServerKey...), ServerKID: change.ServerKID, Audience: change.Audience, Port: change.Port, SSHServerID: change.SSHServerID, SSHAccount: change.SSHAccount, Era: change.Era}
+	defer binding.Clear()
+	if command.Operation != "jack-binding-replace" {
+		return ownerdb.Snapshot{}, ownerpacket.ErrProtocol
+	}
+	if err := r.manager.ReplaceMCPJackBinding(ctx, *command.Revision, change.AccountID, token, binding); err != nil {
+		return ownerdb.Snapshot{}, err
+	}
+	return ownerdb.Snapshot{}, nil
+}
+
+func TestVaultOwnerBackendRemoteBindingFullProfile(t *testing.T) {
+	if testing.Short() {
+		t.Skip("production KDF test")
+	}
+	if os.Getenv("SSJACK_TEST_FULL_KDF") != "1" {
+		t.Skip("production KDF runs only in GitHub CI")
+	}
+	path := filepath.Join(t.TempDir(), "vault")
+	serverPublic, serverPrivate, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(serverPrivate)
+	hostKey, err := ssh.NewPublicKey(serverPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := vault.New()
+	if err := state.InitializeDirectory("main", vault.Target{Address: "fixture.invalid:22", User: "user", Password: []byte("synthetic target password"), HostKeys: []string{string(ssh.MarshalAuthorizedKey(hostKey))}}); err != nil {
+		t.Fatal(err)
+	}
+	sshServerID, err := state.ServerID("main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteDirectory := mcpdirectory.New()
+	state.RemoteMCP = remoteDirectory
+	remoteServerID, err := remoteDirectory.AddServer("signed", "https://signed.invalid/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountID, err := remoteDirectory.AddAccount(mcpdirectory.Account{ServerID: remoteServerID, Name: "signed", Enabled: true, Auth: mcpdirectory.Authentication{Kind: "none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.CreateWithRecords(context.Background(), path, state, []byte("synthetic test password")); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := ownerdb.Open(context.Background(), path, []byte("synthetic test password"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Discard()
+	makeBinding := func(fill byte) mcpdirectory.JackBinding {
+		seed := bytes.Repeat([]byte{fill}, ed25519.SeedSize)
+		private := ed25519.NewKeyFromSeed(seed)
+		userDigest := sha256.Sum256(private[ed25519.SeedSize:])
+		clear(private)
+		key := append([]byte(nil), serverPublic...)
+		serverDigest := sha256.Sum256(key)
+		return mcpdirectory.JackBinding{ServerID: remoteServerID, AccountName: "signed", Seed: seed, UserKID: base64.RawURLEncoding.EncodeToString(userDigest[:]), ServerKey: key, ServerKID: base64.RawURLEncoding.EncodeToString(serverDigest[:]), Audience: "gateway", Port: 12000, SSHServerID: sshServerID, SSHAccount: "main", Era: "legacy"}
+	}
+	initial := makeBinding(0x31)
+	if err := manager.AddMCPJackBinding(context.Background(), 0, accountID, initial); err != nil {
+		initial.Clear()
+		t.Fatal(err)
+	}
+	initial.Clear()
+	client := &managerBindingRemote{manager: manager}
+	remote := (&Remote{ctx: context.Background(), client: client}).AtRevision(1).(*Remote)
+	metadata, err := remote.Metadata()
+	if err != nil || len(metadata.RemoteMCP.JackBindings) != 1 {
+		t.Fatal("Remote.Metadata omitted live manager binding")
+	}
+	realSnapshot, err := manager.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replyBytes, err := json.Marshal(ownerrpc.SnapshotReply(realSnapshot, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wireReply ownerpacket.Reply
+	if err := json.Unmarshal(replyBytes, &wireReply); err != nil {
+		t.Fatal(err)
+	}
+	if len(wireReply.Metadata.RemoteMCP.JackBindings) != 1 || !reflect.DeepEqual(wireReply.Metadata.RemoteMCP.JackBindings[0], metadata.RemoteMCP.JackBindings[0]) {
+		t.Fatal("serialized real snapshot omitted or changed redacted binding summary")
+	}
+	wireSummary := wireReply.Metadata.RemoteMCP.JackBindings[0]
+	for _, present := range []string{wireSummary.AccountID, wireSummary.ServerID, wireSummary.SSHServerID, wireSummary.SSHAccount, wireSummary.Audience, wireSummary.Era, wireSummary.UserKID, wireSummary.ServerKID, wireSummary.Token} {
+		if present == "" || !bytes.Contains(replyBytes, []byte(present)) {
+			t.Fatalf("serialized real snapshot omitted summary field value %q", present)
+		}
+	}
+	seed := makeBinding(0x31).Seed
+	defer clear(seed)
+	forbiddenValues := [][]byte{seed, serverPublic, []byte(`"seed"`), []byte(`"server_key"`), []byte(`"generation"`)}
+	for _, secret := range [][]byte{seed, serverPublic} {
+		for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+			forbiddenValues = append(forbiddenValues, []byte(encoding.EncodeToString(secret)))
+		}
+		forbiddenValues = append(forbiddenValues, []byte(hex.EncodeToString(secret)))
+	}
+	for _, forbidden := range forbiddenValues {
+		if bytes.Contains(replyBytes, forbidden) {
+			t.Fatal("serialized real snapshot exposed forbidden binding material")
+		}
+	}
+	fixture := makeBinding(0x31)
+	want := mcpdirectory.JackBindingMetadata{AccountID: accountID, ServerID: remoteServerID, SSHServerID: sshServerID, SSHAccount: "main", Audience: "gateway", Port: 12000, Era: "legacy", UserKID: fixture.UserKID, ServerKID: fixture.ServerKID, Revision: 1, Token: wireSummary.Token}
+	fixture.Clear()
+	if wireSummary != want {
+		t.Fatal("received summary differs from the fixture binding")
+	}
+	summary := wireSummary
+	token, err := mcpdirectory.ParseBindingToken(summary.Token)
+	if err != nil || token.Revision() != summary.Revision {
+		t.Fatal("Remote snapshot binding token invalid")
+	}
+	stale := token
+	replacement := makeBinding(0x32)
+	if err := remote.ReplaceMCPJackBinding(accountID, token, replacement); err != nil {
+		replacement.Clear()
+		t.Fatal("snapshot token replacement refused")
+	}
+	replacement.Clear()
+	next := (&Remote{ctx: context.Background(), client: client}).AtRevision(2).(*Remote)
+	staleCandidate := makeBinding(0x33)
+	if err := next.ReplaceMCPJackBinding(accountID, stale, staleCandidate); !errors.Is(err, vault.ErrMCPJackBindingReview) {
+		staleCandidate.Clear()
+		t.Fatal("real manager accepted pre-replacement token")
+	}
+	staleCandidate.Clear()
+}
 
 type remoteRecorder struct {
 	command   ownerpacket.Command

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -34,6 +35,64 @@ func jackFixture(t *testing.T) (*Directory, string, JackBinding, map[string]map[
 	}
 	binding.ServerKID = kid(binding.ServerKey)
 	return d, accountID, binding, map[string]map[string]string{binding.SSHServerID: {"main": "profile"}}
+}
+
+func TestJackBindingMetadataIsSortedOwnedAndRedacted(t *testing.T) {
+	d, id, binding, routes := jackFixture(t)
+	defer d.Clear()
+	if err := d.AddJackBinding(id, binding, routes); err != nil {
+		t.Fatal(err)
+	}
+	metadata := d.Metadata()
+	if len(metadata.JackBindings) != 1 {
+		t.Fatal("binding summary missing")
+	}
+	summary := metadata.JackBindings[0]
+	token, err := ParseBindingToken(summary.Token)
+	if err != nil || token.Revision() != summary.Revision || summary.AccountID != id || summary.ServerID != binding.ServerID || summary.SSHServerID != binding.SSHServerID || summary.UserKID != binding.UserKID || summary.ServerKID != binding.ServerKID {
+		t.Fatal("binding summary did not project live binding metadata and token")
+	}
+	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forbiddenValues := [][]byte{binding.Seed, binding.ServerKey, d.JackBindings[id].Generation, []byte("generation"), []byte("seed"), []byte("server_key")}
+	for _, secret := range [][]byte{binding.Seed, binding.ServerKey, d.JackBindings[id].Generation} {
+		for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+			forbiddenValues = append(forbiddenValues, []byte(encoding.EncodeToString(secret)))
+		}
+		forbiddenValues = append(forbiddenValues, []byte(hex.EncodeToString(secret)))
+	}
+	for _, forbidden := range forbiddenValues {
+		if bytes.Contains(encoded, forbidden) {
+			t.Fatal("binding summary exposed private material")
+		}
+	}
+	metadata.JackBindings[0].AccountID = "changed"
+	if d.Metadata().JackBindings[0].AccountID != id {
+		t.Fatal("metadata summary aliases directory state")
+	}
+}
+
+func TestValidateBindingMetadataRejectsZeroKIDFingerprints(t *testing.T) {
+	d, id, binding, routes := jackFixture(t)
+	defer d.Clear()
+	if err := d.AddJackBinding(id, binding, routes); err != nil {
+		t.Fatal(err)
+	}
+	summary := d.Metadata().JackBindings[0]
+	zeroKID := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	for _, mutate := range []func(*JackBindingMetadata){
+		func(value *JackBindingMetadata) { value.UserKID = zeroKID },
+		func(value *JackBindingMetadata) { value.ServerKID = zeroKID },
+		func(value *JackBindingMetadata) { value.UserKID = base64.RawURLEncoding.EncodeToString([]byte{1}) },
+	} {
+		candidate := summary
+		mutate(&candidate)
+		if ValidateBindingMetadata(candidate) == nil {
+			t.Fatal("binding metadata accepted zero KID fingerprint")
+		}
+	}
 }
 
 func TestBindingTokenOpaqueEncodingStrictParse(t *testing.T) {
