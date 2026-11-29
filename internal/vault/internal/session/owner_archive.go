@@ -98,6 +98,9 @@ func (s *Session) PrepareOwnerExport(selection ExportSelection) (*OwnerExportPla
 			if !exists || !serverExists || account.ServerID != binding.ServerID || server.Revision != binding.ServerRevision || account.Revision != binding.AccountRevision {
 				return nil, errors.New("selected remote MCP record does not exist or changed")
 			}
+			if _, bound := s.state.RemoteMCP.JackBindings[binding.AccountID]; bound {
+				return nil, errors.New("owner export cannot include Jack-bound remote MCP accounts")
+			}
 			selected.RemoteMCP.Servers[binding.ServerID] = server
 			selected.RemoteMCP.Accounts[binding.AccountID] = ownMCPAccount(account)
 			chosen[binding.AccountID] = binding

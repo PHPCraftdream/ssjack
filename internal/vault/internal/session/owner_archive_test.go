@@ -530,6 +530,86 @@ func exportedMCPImport(t *testing.T, session *Session, selection ExportSelection
 	return imported
 }
 
+func TestOwnerMCPArchiveRefusesJackBoundAccounts(t *testing.T) {
+	fx := newMCPArchiveFixture(t)
+	bound, unbound := fx.bindings[0], fx.bindings[1]
+	jack := syntheticJackBinding(bound.ServerID, fx.sshID)
+	jack.AccountName = fx.session.state.RemoteMCP.Accounts[bound.AccountID].Name
+	defer jack.Clear()
+	fx.session.mu.Lock()
+	err := fx.session.state.RemoteMCP.AddJackBinding(bound.AccountID, jack, map[string]map[string]string{fx.sshID: fx.session.state.Servers[fx.sshID].Accounts})
+	fx.session.mu.Unlock()
+	if err != nil {
+		t.Fatal("fixture binding was rejected")
+	}
+	const refusal = "owner export cannot include Jack-bound remote MCP accounts"
+	status := fx.session.Status()
+	for name, selection := range map[string]ExportSelection{
+		"bound only": {RemoteMCP: []mcpdirectory.Binding{bound}},
+		"mixed":      {Servers: map[string][]string{fx.sshID: {"main"}}, RemoteMCP: []mcpdirectory.Binding{unbound, bound}},
+	} {
+		plan, err := fx.session.PrepareOwnerExport(selection)
+		if plan != nil || err == nil || err.Error() != refusal {
+			t.Fatalf("%s: selection was not refused with the fixed error and no plan", name)
+		}
+		if now := fx.session.Status(); now.Revision != status.Revision || now.SavedRevision != status.SavedRevision {
+			t.Fatalf("%s: refusal changed the session revision", name)
+		}
+	}
+	plan, err := fx.session.PrepareOwnerExport(ExportSelection{RemoteMCP: []mcpdirectory.Binding{unbound}})
+	if err != nil || plan == nil {
+		t.Fatal("an unbound account next to a bound one was refused")
+	}
+	plan.Close()
+}
+
+func TestOwnerMCPArchiveImportDropsJackBindings(t *testing.T) {
+	fx := newMCPArchiveFixture(t)
+	selected := fx.bindings[0]
+	jack := syntheticJackBinding(selected.ServerID, fx.sshID)
+	jack.AccountName = fx.session.state.RemoteMCP.Accounts[selected.AccountID].Name
+	defer jack.Clear()
+	if err := fx.session.state.RemoteMCP.AddJackBinding(selected.AccountID, jack, map[string]map[string]string{fx.sshID: fx.session.state.Servers[fx.sshID].Accounts}); err != nil {
+		t.Fatal("fixture binding was rejected")
+	}
+	encoded, err := core.Marshal(fx.session.state)
+	if err != nil {
+		t.Fatal("fixture could not be serialized")
+	}
+	defer clear(encoded)
+	archive, err := ownerarchive.New(encoded)
+	if err != nil {
+		t.Fatal("archive boundary rejected a valid payload")
+	}
+	defer archive.Close()
+	path := filepath.Join(t.TempDir(), "handcrafted.zip")
+	if archive.WritePlaintext(context.Background(), path, "EXPORT PLAINTEXT") != nil {
+		t.Fatal("archive write failed")
+	}
+	opened, err := ownerarchive.ReadFile(context.Background(), path, nil)
+	if err != nil {
+		t.Fatal("archive read failed")
+	}
+	defer opened.Close()
+	imported, err := ParseOwnerImport(opened)
+	if err != nil {
+		t.Fatal("archive import parse failed")
+	}
+	defer imported.Close()
+	if imported.remoteMCP == nil || len(imported.remoteMCP.Accounts) == 0 || len(imported.remoteMCP.JackBindings) != 0 {
+		t.Fatal("import kept a binding or lost the accounts")
+	}
+	destination := importDestination(t, false, nil)
+	if destination.ApplyOwnerImportDirectory(imported) != nil {
+		t.Fatal("import apply failed")
+	}
+	inspectSession(destination, func(state *Vault) {
+		if state.RemoteMCP == nil || len(state.RemoteMCP.Accounts) == 0 || len(state.RemoteMCP.JackBindings) != 0 {
+			t.Fatal("applied import kept a binding or lost the accounts")
+		}
+	})
+}
+
 func TestOwnerMCPArchiveSelectionRoundTripAndImport(t *testing.T) {
 	fx := newMCPArchiveFixture(t)
 	selection := ExportSelection{Servers: map[string][]string{fx.sshID: {"main"}}, RemoteMCP: fx.bindings}
