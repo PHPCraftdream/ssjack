@@ -7,6 +7,7 @@ package mcpgrant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"time"
@@ -28,25 +29,53 @@ const (
 // Record pairs one captured enabled server with its captured account. Records
 // hold owned copies; values never leave the grant layer through getters.
 type Record struct {
-	ServerID  string
-	AccountID string
-	Server    mcpdirectory.Server
-	Account   mcpdirectory.Account
+	ServerID    string
+	AccountID   string
+	Server      mcpdirectory.Server
+	Account     mcpdirectory.Account
+	jackBinding *mcpdirectory.JackBinding
+}
+
+// WithJackBinding returns a private record carrying an owned binding. The
+// binding remains excluded from all exported projections and formatting.
+func WithJackBinding(record Record, binding mcpdirectory.JackBinding) Record {
+	record.ClearJackBinding()
+	copy := binding
+	copy.Seed = append([]byte(nil), binding.Seed...)
+	copy.ServerKey = append([]byte(nil), binding.ServerKey...)
+	copy.Generation = append([]byte(nil), binding.Generation...)
+	record.jackBinding = &copy
+	return record
+}
+
+func (Record) String() string               { return "<private remote MCP record>" }
+func (Record) GoString() string             { return "<private remote MCP record>" }
+func (Record) MarshalJSON() ([]byte, error) { return json.Marshal("<private remote MCP record>") }
+
+func (record Record) HasJackBinding() bool { return record.jackBinding != nil }
+
+func (record *Record) ClearJackBinding() {
+	if record == nil || record.jackBinding == nil {
+		return
+	}
+	record.jackBinding.Clear()
+	record.jackBinding = nil
 }
 
 type Capture struct {
-	mu       sync.Mutex
-	ctx      context.Context
-	deadline time.Time
-	now      func() time.Time
-	profile  string
-	revision uint64
-	digest   [32]byte
-	records  map[string]Record
-	mint     func(context.Context, Record) (MintedUpstream, error)
-	doomed   []MintedUpstream
-	issued   bool
-	closed   bool
+	mu         sync.Mutex
+	ctx        context.Context
+	deadline   time.Time
+	now        func() time.Time
+	profile    string
+	revision   uint64
+	digest     [32]byte
+	records    map[string]Record
+	mint       func(context.Context, Record) (MintedUpstream, error)
+	signedMint func(context.Context, Record, mcpdirectory.JackBinding) (MintedUpstream, error)
+	doomed     []MintedUpstream
+	issued     bool
+	closed     bool
 }
 
 // NewCapture privately owns deep copies of the admitted enabled records and
@@ -64,20 +93,27 @@ func NewCapture(ctx context.Context, profile string, revision uint64, digest [32
 	if len(records) == 0 || len(records) > mcpdirectory.MaxSelections {
 		return nil, ErrGrant
 	}
-	capture := &Capture{
-		ctx:      ctx,
-		deadline: time.Now().Add(MaxCaptureLifetime),
-		now:      time.Now,
-		profile:  profile,
-		revision: revision,
-		digest:   digest,
-		records:  make(map[string]Record, len(records)),
-		mint:     mintGenericUpstream,
-	}
+	capture := &Capture{ctx: ctx, deadline: time.Now().Add(MaxCaptureLifetime), now: time.Now, profile: profile, revision: revision, digest: digest, records: make(map[string]Record, len(records)), mint: mintGenericUpstream}
 	if err := capture.adopt(records); err != nil {
 		return nil, err
 	}
 	return capture, nil
+}
+
+// NewCaptureWithJackBindings privately adopts keeper-only bindings alongside
+// records. Bindings are keyed by account ID and never appear in record values.
+func NewCaptureWithJackBindings(ctx context.Context, profile string, revision uint64, digest [32]byte, records []Record, bindings map[string]mcpdirectory.JackBinding) (*Capture, error) {
+	for i := range records {
+		if binding, ok := bindings[records[i].AccountID]; ok {
+			records[i] = WithJackBinding(records[i], binding)
+		}
+	}
+	defer func() {
+		for i := range records {
+			records[i].ClearJackBinding()
+		}
+	}()
+	return NewCapture(ctx, profile, revision, digest, records)
 }
 
 // adopt clones admitted records one by one. A later invalid record clears the
@@ -101,12 +137,20 @@ func (c *Capture) adopt(records []Record) error {
 		} else {
 			servers[record.ServerID] = record.Server
 		}
-		c.records[record.AccountID] = Record{
+		owned := Record{
 			ServerID:  record.ServerID,
 			AccountID: record.AccountID,
 			Server:    record.Server,
 			Account:   ownAccount(record.Account),
 		}
+		if record.jackBinding != nil {
+			binding := *record.jackBinding
+			binding.Seed = append([]byte(nil), binding.Seed...)
+			binding.ServerKey = append([]byte(nil), binding.ServerKey...)
+			binding.Generation = append([]byte(nil), binding.Generation...)
+			owned.jackBinding = &binding
+		}
+		c.records[record.AccountID] = owned
 	}
 	return nil
 }
@@ -138,7 +182,21 @@ func ownAccount(account mcpdirectory.Account) mcpdirectory.Account {
 	return account
 }
 
-// clearRecords clears owned credential bytes and drops the record references.
+// HasJackBindings reports whether this capture adopted any private binding.
+func (c *Capture) HasJackBindings() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, record := range c.records {
+		if record.jackBinding != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Capture) clearRecords() {
 	for _, record := range c.records {
 		clear(record.Account.Auth.Secret)
@@ -146,6 +204,9 @@ func (c *Capture) clearRecords() {
 		for index := range record.Account.Headers {
 			clear(record.Account.Headers[index].Value)
 			record.Account.Headers[index].Value = nil
+		}
+		if record.jackBinding != nil {
+			record.ClearJackBinding()
 		}
 	}
 	c.records = nil

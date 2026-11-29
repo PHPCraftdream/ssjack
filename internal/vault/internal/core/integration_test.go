@@ -4,8 +4,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/internal/keyfile"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
+	"github.com/PHPCraftdream/ssjack/internal/mcpgrant"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/core"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/record"
@@ -22,6 +26,7 @@ import (
 	sessionpkg "github.com/PHPCraftdream/ssjack/internal/vault/internal/session"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/store"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/vaulttest"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestSessionAdoptionRequiresAuthenticatedState(t *testing.T) {
@@ -502,5 +507,151 @@ func verifyOwnerExportFullProfile(t *testing.T, session *sessionpkg.Session, pas
 			clear(plain)
 			t.Fatal("unexpected encrypted export entry")
 		}
+	}
+}
+
+func TestConfirmedMCPRecordsCopiesJackBindingWithoutChangingProjections(t *testing.T) {
+	directory := mcpdirectory.New()
+	serverID, err := directory.AddServer("safe", "https://safe.invalid/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountID, err := directory.AddAccount(mcpdirectory.Account{ServerID: serverID, Name: "work", Enabled: true, Auth: mcpdirectory.Authentication{Kind: "none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshID := "00112233445566778899aabbccddeeff"
+	seed := bytes.Repeat([]byte{4}, ed25519.SeedSize)
+	userKey := ed25519.NewKeyFromSeed(seed)
+	userPublic := append([]byte(nil), userKey[ed25519.SeedSize:]...)
+	clear(userKey)
+	clear(seed)
+	serverKey := bytes.Repeat([]byte{8}, ed25519.PublicKeySize)
+	userDigest := sha256.Sum256(userPublic)
+	serverDigest := sha256.Sum256(serverKey)
+	binding := mcpdirectory.JackBinding{ServerID: serverID, AccountName: "work", Seed: bytes.Repeat([]byte{4}, ed25519.SeedSize), UserKID: base64.RawURLEncoding.EncodeToString(userDigest[:]), ServerKey: serverKey, ServerKID: base64.RawURLEncoding.EncodeToString(serverDigest[:]), Audience: "gateway", Port: 12000, SSHServerID: sshID, SSHAccount: "main", Era: "legacy"}
+	defer binding.Clear()
+	if err := directory.AddJackBinding(accountID, binding, map[string]map[string]string{sshID: {"main": ""}}); err != nil {
+		t.Fatal(err)
+	}
+	selected, err := directory.CurrentBinding(accountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := core.ConfirmedMCPRecords(directory, []mcpdirectory.Binding{selected})
+	if err != nil || len(records) != 1 || !records[0].HasJackBinding() {
+		t.Fatal("confirmed records omitted private Jack binding")
+	}
+	defer records[0].ClearJackBinding()
+	capture, err := mcpgrant.NewCapture(context.Background(), "profile", 0, [32]byte{1}, records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer capture.Close(context.Background())
+	expectedSeed := append([]byte(nil), binding.Seed...)
+	defer clear(expectedSeed)
+	expectedServerKey := append([]byte(nil), binding.ServerKey...)
+	defer clear(expectedServerKey)
+	// Mutate source-owned bytes only after records and capture have been assembled.
+	sourceSeed := &directory.JackBindings[accountID].Seed[0]
+	for i := range directory.JackBindings[accountID].Seed {
+		directory.JackBindings[accountID].Seed[i] = 0
+	}
+	for i := range directory.JackBindings[accountID].ServerKey {
+		directory.JackBindings[accountID].ServerKey[i] = 0
+	}
+	var received bool
+	if err := capture.SetSignedMint(func(_ context.Context, _ mcpgrant.Record, got mcpdirectory.JackBinding) (mcpgrant.MintedUpstream, error) {
+		received = true
+		if !bytes.Equal(got.Seed, expectedSeed) || !bytes.Equal(got.ServerKey, expectedServerKey) || &got.Seed[0] == sourceSeed {
+			t.Fatal("signed mint callback did not receive independent expected binding bytes")
+		}
+		return independentCaptureMinted{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	launch, err := capture.Issue(context.Background(), "profile", 0, []mcpdirectory.Binding{selected})
+	if err != nil || !received {
+		t.Fatal("signed mint callback was not issued the retained binding")
+	}
+	defer launch.Close(context.Background())
+	projection := directory.Metadata()
+	for _, rendered := range []string{fmt.Sprint(records[0]), fmt.Sprintf("%#v", records[0])} {
+		if strings.Contains(rendered, base64.StdEncoding.EncodeToString(binding.Seed)) || strings.Contains(rendered, base64.StdEncoding.EncodeToString(binding.ServerKey)) {
+			t.Fatal("record formatting exposed binding key bytes")
+		}
+	}
+	encoded, err := json.Marshal(records[0])
+	if err != nil || strings.Contains(string(encoded), base64.StdEncoding.EncodeToString(binding.Seed)) || strings.Contains(string(encoded), base64.StdEncoding.EncodeToString(binding.ServerKey)) {
+		t.Fatal("record JSON exposed binding key bytes")
+	}
+	metadata, err := json.Marshal(projection)
+	if err != nil || strings.Contains(string(metadata), base64.StdEncoding.EncodeToString(binding.Seed)) || strings.Contains(string(metadata), base64.StdEncoding.EncodeToString(binding.ServerKey)) {
+		t.Fatal("metadata projection exposed binding key bytes")
+	}
+}
+
+type independentCaptureMinted struct{}
+
+func (independentCaptureMinted) TakeTransport() (mcp.Transport, error) {
+	return nil, fmt.Errorf("unused")
+}
+func (independentCaptureMinted) OutputGuard() (*outputguard.Snapshot, error) {
+	return outputguard.New(nil)
+}
+func (independentCaptureMinted) Close(context.Context) error { return nil }
+
+// The Jack binding is part of the canonical payload that capture admission
+// compares against the authenticated vault, so a binding edited after a
+// capture was taken makes the next capture refuse instead of using stale keys.
+func TestJackBindingEditChangesCanonicalPayload(t *testing.T) {
+	v, sshID := vaulttest.DirectoryFixture(t)
+	v.RemoteMCP = mcpdirectory.New()
+	serverID, err := v.RemoteMCP.AddServer("remote", "https://jack.example.org/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountID, err := v.RemoteMCP.AddAccount(mcpdirectory.Account{ServerID: serverID, Name: "work", Enabled: true, Auth: mcpdirectory.Authentication{Kind: "none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid := func(value []byte) string {
+		sum := sha256.Sum256(value)
+		return base64.RawURLEncoding.EncodeToString(sum[:])
+	}
+	newBinding := func(port int) mcpdirectory.JackBinding {
+		seed := bytes.Repeat([]byte{4}, ed25519.SeedSize)
+		private := ed25519.NewKeyFromSeed(seed)
+		userKID := kid(private[ed25519.SeedSize:])
+		clear(private)
+		serverKey := bytes.Repeat([]byte{8}, ed25519.PublicKeySize)
+		return mcpdirectory.JackBinding{ServerID: serverID, AccountName: "work", Seed: seed, UserKID: userKID, ServerKey: serverKey, ServerKID: kid(serverKey), Audience: "gateway", Port: port, SSHServerID: sshID, SSHAccount: "main", Era: "legacy"}
+	}
+	first := newBinding(12000)
+	defer first.Clear()
+	if err := v.AddRemoteMCPJackBinding(accountID, first); err != nil {
+		t.Fatal(err)
+	}
+	before, err := core.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(before)
+	token, err := v.RemoteMCPJackBindingToken(accountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := newBinding(12001)
+	defer second.Clear()
+	if err := v.ReplaceRemoteMCPJackBinding(accountID, token, second); err != nil {
+		t.Fatal(err)
+	}
+	after, err := core.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(after)
+	if bytes.Equal(before, after) {
+		t.Fatal("a replaced Jack binding left the canonical payload unchanged")
 	}
 }

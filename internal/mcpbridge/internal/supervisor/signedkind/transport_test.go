@@ -2,9 +2,11 @@ package signedkind
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net"
@@ -18,6 +20,7 @@ import (
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/ssjack/internal/mcpflow"
 	"github.com/PHPCraftdream/ssjack/internal/mcpjack"
+	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -135,6 +138,70 @@ func (f *multiBlocking) ListTools(ctx context.Context) ([]json.RawMessage, error
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+func TestMintedUpstreamGuardSingleUseAndCloseRetryJoin(t *testing.T) {
+	literal := []byte{0xab, 0xcd, 0x01}
+	closer := &testSignedCloser{}
+	upstream, err := NewMintedUpstream(&fakeSigned{}, [][]byte{literal}, closer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, err := upstream.OutputGuard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, encoded := range [][]byte{literal, []byte(hex.EncodeToString(literal)), []byte(strings.ToUpper(hex.EncodeToString(literal)))} {
+		if !guardMasks(t, guard, encoded) {
+			t.Fatalf("guard did not mask %q", encoded)
+		}
+	}
+	transport, err := upstream.TakeTransport()
+	if err != nil || transport == nil {
+		t.Fatal("first TakeTransport failed")
+	}
+	if again, err := upstream.TakeTransport(); err == nil || again != nil {
+		t.Fatal("second TakeTransport was not refused")
+	}
+	owner := upstream.(*mintedUpstream).handle.owner
+	owner.mu.Lock()
+	owner.activeDone = make(chan struct{})
+	joined := owner.activeDone
+	owner.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if err := upstream.Close(ctx); err != ErrUnavailable {
+		t.Fatal("timed-out transport join did not fail with fixed error")
+	}
+	if closer.calls != 0 {
+		t.Fatal("closer ran before the transport joined")
+	}
+	close(joined)
+	joinCtx, joinCancel := context.WithTimeout(context.Background(), time.Second)
+	defer joinCancel()
+	if err := upstream.Close(joinCtx); err != nil || closer.calls != 1 {
+		t.Fatal("transport close retry did not join before closer")
+	}
+}
+
+type testSignedCloser struct{ calls int }
+
+func (c *testSignedCloser) Close(context.Context) error { c.calls++; return nil }
+
+func guardMasks(t *testing.T, guard *outputguard.Snapshot, value []byte) bool {
+	t.Helper()
+	var output bytes.Buffer
+	writer, err := outputguard.NewWriter(guard, &output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write(value); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return output.String() == outputguard.Marker
 }
 
 func TestTransportRejectsRequestsWhileToolOperationInProgress(t *testing.T) {

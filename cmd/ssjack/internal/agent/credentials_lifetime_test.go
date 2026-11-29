@@ -78,6 +78,50 @@ func bridgeRuntimeFixture(t *testing.T, closeLaunch func(context.Context) error)
 	return rt
 }
 
+type stubMinted struct{}
+
+func (stubMinted) TakeTransport() (mcp.Transport, error)       { return nil, errors.New("unused") }
+func (stubMinted) OutputGuard() (*outputguard.Snapshot, error) { return outputguard.New(nil) }
+func (stubMinted) Close(context.Context) error                 { return nil }
+
+func TestJackCaptureRefusesBeforeFactoryOrRuntime(t *testing.T) {
+	called := false
+	factory := SignedMintFactory(func(context.Context, mcpgrant.Record, mcpdirectory.JackBinding) (mcpgrant.MintedUpstream, error) {
+		called = true
+		return stubMinted{}, nil
+	})
+	credentials := &Credentials{signedMint: factory}
+	if err := refuseJackCapture(true, credentials.signedMint); err != errUnsupportedLaunchKind {
+		t.Fatal("Jack capture was not refused before owner adoption or signed mint")
+	}
+	if called {
+		t.Fatal("refusal invoked signed mint factory")
+	}
+	if err := refuseJackCapture(false, factory); err != nil || called {
+		t.Fatal("generic capture refusal helper changed accepted startup or invoked factory")
+	}
+}
+
+func TestMapLaunchUpstreamKeepsSignedKindFailClosed(t *testing.T) {
+	generic, err := mapLaunchUpstream("generic", stubMinted{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := generic.(*mcpbridge.LaunchUpstream); !ok {
+		t.Fatal("generic kind did not retain its exchange wrapper")
+	}
+	signed, err := mapLaunchUpstream("signed", stubMinted{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wrapped, ok := signed.(*mcpbridge.SignedLaunchUpstream); !ok || wrapped.Upstream == nil {
+		t.Fatal("signed kind did not retain its direct transport wrapper")
+	}
+	if _, err := mapLaunchUpstream("unsupported", stubMinted{}); err != errUnsupportedLaunchKind {
+		t.Fatal("unsupported kind was admitted")
+	}
+}
+
 func TestWithMCPLaunchIsOneShotAndKeepsCleanupOwnership(t *testing.T) {
 	launch := &mcpgrant.Launch{}
 	credentials := &Credentials{mcpLaunch: launch}

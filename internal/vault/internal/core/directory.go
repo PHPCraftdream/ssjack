@@ -644,6 +644,7 @@ func (v *Vault) remoteMCPCapture(ctx context.Context, path string, digest [32]by
 	if err != nil {
 		return nil, err
 	}
+	defer clearConfirmedMCPRecords(records)
 	capture, err := mcpgrant.NewCapture(ctx, profile, 0, digest, records)
 	if err != nil {
 		return nil, err
@@ -687,7 +688,24 @@ func ConfirmedMCPRecords(directory *mcpdirectory.Directory, bindings []mcpdirect
 			Account:   directory.Accounts[binding.AccountID],
 		})
 	}
+	for i, binding := range bindings {
+		if _, exists := directory.JackBindings[binding.AccountID]; exists {
+			jackBinding, copyErr := directory.JackBindingCopy(binding.AccountID)
+			if copyErr != nil {
+				clearConfirmedMCPRecords(records)
+				return nil, mcpgrant.ErrGrant
+			}
+			records[i] = mcpgrant.WithJackBinding(records[i], jackBinding)
+			jackBinding.Clear()
+		}
+	}
 	return records, nil
+}
+
+func clearConfirmedMCPRecords(records []mcpgrant.Record) {
+	for i := range records {
+		records[i].ClearJackBinding()
+	}
 }
 
 // LegacyOutputGuard captures authenticated version-1 credentials before Close.

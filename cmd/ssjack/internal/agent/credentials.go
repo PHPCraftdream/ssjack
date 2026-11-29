@@ -46,6 +46,19 @@ type OwnerService interface {
 	Done() <-chan struct{}
 }
 
+// SignedMintFactory is the future keeper boundary for signed Jack grants. The
+// production factory intentionally remains unset until SSH route wiring lands.
+type SignedMintFactory func(context.Context, mcpgrant.Record, mcpdirectory.JackBinding) (mcpgrant.MintedUpstream, error)
+
+// refuseJackCapture is kept separate from vault loading so fail-closed startup
+// can be tested without opening a vault or starting owner services.
+func refuseJackCapture(hasJackBindings bool, _ SignedMintFactory) error {
+	if hasJackBindings {
+		return errUnsupportedLaunchKind
+	}
+	return nil
+}
+
 // Credentials holds the private per-session agent state. While a bridge
 // runtime is active, launch cleanup ownership is exercised through the
 // bridge's close callback; mcpLaunch stays set only so the merged output
@@ -58,6 +71,7 @@ type Credentials struct {
 	owner         OwnerSession
 	service       OwnerService
 	capture       *mcpgrant.Capture
+	signedMint    SignedMintFactory
 	mcpBridge     *mcpbridge.Runtime
 	mcpLaunch     *mcpgrant.Launch
 	mcpLaunchUsed bool
@@ -196,6 +210,11 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 		}
 		hasRemoteMCP := v.RemoteMCP != nil
 		credentials.capture = capture
+		if err := refuseJackCapture(capture != nil && capture.HasJackBindings(), credentials.signedMint); err != nil {
+			// Refuse before owner adoption, signed mint, bridge startup or any
+			// other service side effect until keeper SSH routing is implemented.
+			return credentials, err
+		}
 		owner, err := ownerdb.Adopt(ctx, path, v)
 		if err != nil {
 			return credentials, err
@@ -298,10 +317,17 @@ var errOwnerShutdown = errors.New("owner session could not close safely; inspect
 var errUnsupportedLaunchKind = errors.New("remote MCP launch capability unavailable")
 
 func mapLaunchUpstream(kind string, upstream mcpgrant.MintedUpstream) (mcpbridge.UpstreamHandle, error) {
-	if kind != "generic" || upstream == nil {
+	if upstream == nil {
 		return nil, errUnsupportedLaunchKind
 	}
-	return &mcpbridge.LaunchUpstream{Upstream: upstream}, nil
+	switch kind {
+	case "generic":
+		return &mcpbridge.LaunchUpstream{Upstream: upstream}, nil
+	case "signed":
+		return &mcpbridge.SignedLaunchUpstream{Upstream: upstream}, nil
+	default:
+		return nil, errUnsupportedLaunchKind
+	}
 }
 
 // ErrOwnerShutdown is reported by Finish whenever any close stage fails.

@@ -3,6 +3,8 @@ package signedkind
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,9 +12,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/mcpflow"
+	"github.com/PHPCraftdream/ssjack/internal/mcpgrant"
 	"github.com/PHPCraftdream/ssjack/internal/mcpjack"
+	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -36,10 +42,121 @@ type SignedAdapter interface {
 	ListTools(context.Context) ([]json.RawMessage, error)
 }
 
+type SignedCloser interface{ Close(context.Context) error }
+
+// NewMintedUpstream joins the one-shot signed transport, literal output mask,
+// and adapter closer into a launch-owned mcpgrant capability.
+func NewMintedUpstream(adapter SignedAdapter, literals [][]byte, closer SignedCloser) (mcpgrant.MintedUpstream, error) {
+	handle, err := NewHandle(adapter)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	patterns := make([][]byte, 0, len(literals)*7)
+	for _, literal := range literals {
+		if len(literal) == 0 {
+			continue
+		}
+		patterns = append(patterns, append([]byte(nil), literal...))
+		if text := string(literal); utf8.Valid(literal) {
+			patterns = append(patterns, []byte(text))
+		}
+		patterns = append(patterns,
+			[]byte(base64.StdEncoding.EncodeToString(literal)),
+			[]byte(base64.RawStdEncoding.EncodeToString(literal)),
+			[]byte(base64.URLEncoding.EncodeToString(literal)),
+			[]byte(base64.RawURLEncoding.EncodeToString(literal)),
+			[]byte(hex.EncodeToString(literal)),
+			[]byte(strings.ToUpper(hex.EncodeToString(literal))))
+	}
+	guard, err := outputguard.New(patterns)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	return &mintedUpstream{handle: handle, guard: guard, closer: closer}, nil
+}
+
+// NewJackMintedUpstream includes every private key and key identifier form in
+// the mandatory output mask before constructing the one-shot capability.
+func NewJackMintedUpstream(adapter SignedAdapter, binding mcpdirectory.JackBinding, closer SignedCloser) (mcpgrant.MintedUpstream, error) {
+	literals := [][]byte{binding.Seed, binding.ServerKey, []byte(binding.UserKID), []byte(binding.ServerKID)}
+	return NewMintedUpstream(adapter, literals, closer)
+}
+
+type mintedUpstream struct {
+	mu     sync.Mutex
+	handle *Handle
+	guard  *outputguard.Snapshot
+	closer SignedCloser
+	closed bool
+}
+
+func (u *mintedUpstream) TakeTransport() (mcp.Transport, error) {
+	if u == nil || u.handle == nil {
+		return nil, ErrUnavailable
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return nil, ErrUnavailable
+	}
+	return u.handle.TakeTransport()
+}
+func (u *mintedUpstream) OutputGuard() (*outputguard.Snapshot, error) {
+	if u == nil {
+		return nil, ErrUnavailable
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed || u.guard == nil {
+		return nil, ErrUnavailable
+	}
+	return u.guard, nil
+}
+func (u *mintedUpstream) Close(ctx context.Context) error {
+	if u == nil || ctx == nil {
+		return ErrUnavailable
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return nil
+	}
+	var transportErr error
+	if u.handle != nil {
+		u.handle.mu.Lock()
+		taken := u.handle.taken
+		u.handle.mu.Unlock()
+		if taken {
+			transportErr = closeTakenTransport(ctx, u.handle)
+		}
+	}
+	var closerErr error
+	if transportErr == nil && ctx.Err() != nil {
+		transportErr = ErrUnavailable
+	}
+	if transportErr == nil && u.closer != nil {
+		closerErr = u.closer.Close(ctx)
+	}
+	if transportErr == nil && closerErr == nil {
+		u.closed = true
+		u.guard = nil
+	}
+	if transportErr != nil || closerErr != nil {
+		return ErrUnavailable
+	}
+	return nil
+}
+func closeTakenTransport(ctx context.Context, handle *Handle) error {
+	// The transport owns connection shutdown; retain it so canceled joins can
+	// be retried by a later Close call.
+	return handle.closeTransport(ctx)
+}
+
 type Handle struct {
 	mu      sync.Mutex
 	adapter SignedAdapter
 	taken   bool
+	owner   *transport
 }
 
 func NewHandle(adapter SignedAdapter) (*Handle, error) {
@@ -64,10 +181,61 @@ func (h *Handle) TakeTransport() (mcp.Transport, error) {
 		return nil, ErrUnavailable
 	}
 	h.taken = true
-	return &transport{adapter: h.adapter}, nil
+	h.owner = &transport{adapter: h.adapter}
+	return h.owner, nil
 }
 
-// OpBudget mirrors internal/mcpbridge/internal/supervisor/bounds.go.
+func (h *Handle) closeTransport(ctx context.Context) error {
+	if h == nil || h.owner == nil {
+		return nil
+	}
+	return h.owner.closeAndJoin(ctx)
+}
+
+func (t *transport) closeAndJoin(ctx context.Context) error {
+	if t == nil || ctx == nil {
+		return ErrUnavailable
+	}
+	if ctx.Err() != nil {
+		return ErrUnavailable
+	}
+	t.mu.Lock()
+	if !t.closed {
+		t.closed = true
+		if t.cancel != nil {
+			t.cancel()
+		}
+	}
+	activeDone, writesDone := t.activeDone, t.writesDone
+	t.mu.Unlock()
+	for _, done := range []<-chan struct{}{activeDone, writesDone} {
+		if done == nil {
+			continue
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ErrUnavailable
+		}
+	}
+	if ctx.Err() != nil {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+func (t *transport) Close() error {
+	if t == nil {
+		return ErrUnavailable
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), operationBudget*2)
+	defer cancel()
+	if err := t.closeAndJoin(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
 const operationBudget = 20 * time.Second
 
 type transport struct {

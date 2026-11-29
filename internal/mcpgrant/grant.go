@@ -54,6 +54,21 @@ type Launch struct {
 	closed     bool
 }
 
+// SetSignedMint installs the only mint used for records carrying a private
+// Jack binding. An unset mint deliberately fails closed for those records.
+func (c *Capture) SetSignedMint(mint func(context.Context, Record, mcpdirectory.JackBinding) (MintedUpstream, error)) error {
+	if c == nil || mint == nil {
+		return ErrGrant
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.issued {
+		return ErrGrant
+	}
+	c.signedMint = mint
+	return nil
+}
+
 // Issue admits one explicit confirmed owner choice against the captured state
 // and mints at most one bounded launch per capture. Admission, every record
 // boundary and the return boundary recheck cancellation and the finite
@@ -117,7 +132,23 @@ func (c *Capture) Issue(ctx context.Context, profile string, revision uint64, bi
 			return nil, c.abandon(launch)
 		}
 		record := c.records[binding.AccountID]
-		upstream, err := mint(launchCtx, record)
+		var upstream MintedUpstream
+		var err error
+		if record.jackBinding != nil {
+			if c.signedMint == nil {
+				return nil, c.abandon(launch)
+			}
+			jackBinding := *record.jackBinding
+			jackBinding.Seed = append([]byte(nil), jackBinding.Seed...)
+			jackBinding.ServerKey = append([]byte(nil), jackBinding.ServerKey...)
+			jackBinding.Generation = append([]byte(nil), jackBinding.Generation...)
+			sanitized := record
+			sanitized.jackBinding = nil
+			upstream, err = c.signedMint(launchCtx, sanitized, jackBinding)
+			jackBinding.Clear()
+		} else {
+			upstream, err = mint(launchCtx, record)
+		}
 		if err != nil || upstream == nil {
 			return nil, c.abandon(launch)
 		}
@@ -166,6 +197,7 @@ func (c *Capture) admissible(ctx context.Context) bool {
 // dropping retained upstreams.
 func (c *Capture) abandon(launch *Launch) error {
 	launch.abort()
+	c.clearRecords()
 	if len(launch.upstreams) != 0 {
 		c.doomed = append(c.doomed, launch.upstreams...)
 		launch.upstreams = nil

@@ -7,8 +7,11 @@ import (
 	"context"
 
 	supervisor "github.com/PHPCraftdream/ssjack/internal/mcpbridge/internal/supervisor"
+	signedkind "github.com/PHPCraftdream/ssjack/internal/mcpbridge/internal/supervisor/signedkind"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
+	"github.com/PHPCraftdream/ssjack/internal/mcpgrant"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Keeper operations the child bridge process may request.
@@ -50,7 +53,31 @@ type (
 	CallOutput        = supervisor.CallOutput
 )
 
-// Open validates and owns immutable copies of the launch-minted capability set.
+// SignedLaunchUpstream transfers signed transports directly, without the
+// streamable-client exchange conversion used for generic HTTP transports.
+type SignedLaunchUpstream struct{ Upstream mcpgrant.MintedUpstream }
+
+func (handle *SignedLaunchUpstream) TakeTransport() (mcp.Transport, error) {
+	if handle == nil || handle.Upstream == nil {
+		return nil, ErrBridge
+	}
+	return handle.Upstream.TakeTransport()
+}
+
+// SignedAdapter is the narrow adapter contract for the signed MCP transport.
+type SignedAdapter = signedkind.SignedAdapter
+type SignedCloser = signedkind.SignedCloser
+
+// NewSignedMintedUpstream creates a launch-owned signed upstream capability.
+func NewSignedMintedUpstream(adapter SignedAdapter, literals [][]byte, closer SignedCloser) (mcpgrant.MintedUpstream, error) {
+	return signedkind.NewMintedUpstream(adapter, literals, closer)
+}
+
+// NewJackSignedMintedUpstream includes all binding key literals in its guard.
+func NewJackSignedMintedUpstream(adapter SignedAdapter, binding mcpdirectory.JackBinding, closer SignedCloser) (mcpgrant.MintedUpstream, error) {
+	return signedkind.NewJackMintedUpstream(adapter, binding, closer)
+}
+
 func Open(parent context.Context, handles []UpstreamHandle, guard *outputguard.Snapshot, closeLaunch func(context.Context) error, bindings []mcpdirectory.Binding) (*Runtime, error) {
 	return supervisor.Open(parent, handles, guard, closeLaunch, bindings)
 }

@@ -3,12 +3,16 @@ package mcpgrant
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // grantRecord builds one schema-valid captured record through a real directory
@@ -37,6 +41,136 @@ func grantContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+func TestJackBindingCaptureOwnsAndClearsWithoutProjectionLeaks(t *testing.T) {
+	record, _ := grantRecord(t, "https://mcp.example.org/mcp", "none", "", nil)
+	seed := bytes.Repeat([]byte{0x6d}, ed25519.SeedSize)
+	key := bytes.Repeat([]byte{0x73}, ed25519.PublicKeySize)
+	binding := mcpdirectory.JackBinding{Seed: seed, ServerKey: key, UserKID: "private-user-kid", ServerKID: "private-server-kid", Generation: bytes.Repeat([]byte{0x21}, 16)}
+	wrapped := WithJackBinding(record, binding)
+	capture, err := NewCapture(context.Background(), "private", 1, [32]byte{9}, []Record{wrapped})
+	wrapped.ClearJackBinding()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(seed)
+	clear(key)
+	owned := capture.records[record.AccountID].jackBinding
+	if owned == nil || owned.Seed[0] != 0x6d || owned.ServerKey[0] != 0x73 {
+		t.Fatal("capture did not own binding buffers")
+	}
+	bindingView := mcpdirectory.JackBinding{Seed: owned.Seed, ServerKey: owned.ServerKey, UserKID: "private-user-kid", ServerKID: "private-server-kid", Generation: owned.Generation}
+	for _, formatted := range []string{
+		fmt.Sprintf("%v", capture.records[record.AccountID]),
+		fmt.Sprintf("%+v", capture.records[record.AccountID]),
+		fmt.Sprintf("%#v", capture.records[record.AccountID]),
+		fmt.Sprintf("%x", capture.records[record.AccountID]),
+		fmt.Sprintf("%v", bindingView),
+		fmt.Sprintf("%+v", bindingView),
+		fmt.Sprintf("%#v", bindingView),
+		fmt.Sprintf("%x", bindingView),
+	} {
+		if strings.Contains(formatted, "private-user-kid") || strings.Contains(formatted, "private-server-kid") || strings.Contains(formatted, "6d6d") {
+			t.Fatal("format exposed private binding")
+		}
+	}
+	encoded, err := json.Marshal(capture.records[record.AccountID])
+	bindingJSON, bindingErr := json.Marshal(bindingView)
+	if err != nil || bindingErr != nil || strings.Contains(string(encoded), "private-user-kid") || strings.Contains(string(encoded), "6d6d") || strings.Contains(string(bindingJSON), "private-user-kid") || strings.Contains(string(bindingJSON), "6d6d") {
+		t.Fatal("JSON exposed private binding")
+	}
+	if err := capture.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if owned.Seed != nil || owned.ServerKey != nil || owned.Generation != nil {
+		t.Fatal("capture close did not clear binding secrets")
+	}
+}
+
+type capturedMint struct {
+	label string
+}
+
+func (capturedMint) TakeTransport() (mcp.Transport, error)       { return nil, ErrGrant }
+func (capturedMint) OutputGuard() (*outputguard.Snapshot, error) { return outputguard.New(nil) }
+func (capturedMint) Close(context.Context) error                 { return nil }
+
+func TestJackRecordWithoutSignedMintRefusesWithoutGenericMint(t *testing.T) {
+	record, binding := grantRecord(t, "https://mcp.example.org/mcp", "none", "", nil)
+	secret := bytes.Repeat([]byte{0x44}, ed25519.SeedSize)
+	capture, err := NewCapture(context.Background(), "private", 1, [32]byte{8}, []Record{WithJackBinding(record, mcpdirectory.JackBinding{Seed: secret})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned := capture.records[record.AccountID].jackBinding
+	if owned == nil || owned.Seed[0] != 0x44 {
+		t.Fatal("capture did not own Jack seed")
+	}
+	retainedSeed := owned.Seed
+	genericCalls := 0
+	capture.mint = func(context.Context, Record) (MintedUpstream, error) {
+		genericCalls++
+		return capturedMint{}, nil
+	}
+	launch, err := capture.Issue(grantContext(t), "private", 1, []mcpdirectory.Binding{binding})
+	if launch != nil || err != ErrGrant || genericCalls != 0 {
+		t.Fatal("Jack record used generic mint fallback or was admitted")
+	}
+	if retainedSeed[0] != 0 {
+		t.Fatal("no-signed-mint refusal retained capture key bytes")
+	}
+	if err := capture.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMixedMintSelectionOrderIndependentBindingAndSecretClear(t *testing.T) {
+	genericRecord, genericBinding := grantRecord(t, "https://mcp.example.org/generic", "none", "", nil)
+	signedRecord, signedBinding := grantRecord(t, "https://mcp.example.org/signed", "none", "", nil)
+	seed := bytes.Repeat([]byte{0x5a}, ed25519.SeedSize)
+	jackBinding := mcpdirectory.JackBinding{Seed: seed, ServerKey: bytes.Repeat([]byte{0x6b}, ed25519.PublicKeySize), Generation: bytes.Repeat([]byte{0x7c}, 16)}
+	capture, err := NewCapture(context.Background(), "private", 1, [32]byte{7}, []Record{genericRecord, WithJackBinding(signedRecord, jackBinding)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(seed)
+	var order []string
+	callbackOwnedCopy := false
+	capture.mint = func(context.Context, Record) (MintedUpstream, error) {
+		order = append(order, "generic")
+		return capturedMint{"generic"}, nil
+	}
+	if err := capture.SetSignedMint(func(_ context.Context, record Record, got mcpdirectory.JackBinding) (MintedUpstream, error) {
+		order = append(order, "signed")
+		owned := capture.records[signedBinding.AccountID].jackBinding
+		callbackOwnedCopy = len(got.Seed) != 0 && &got.Seed[0] != &owned.Seed[0]
+		got.Clear()
+		if record.AccountID != signedBinding.AccountID {
+			return nil, ErrGrant
+		}
+		return capturedMint{"signed"}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	launch, err := capture.Issue(grantContext(t), "private", 1, []mcpdirectory.Binding{genericBinding, signedBinding})
+	if err != nil || launch == nil || strings.Join(order, ",") != "generic,signed" {
+		t.Fatal("mixed mint did not preserve binding order")
+	}
+	owned := capture.records[signedBinding.AccountID].jackBinding
+	if !callbackOwnedCopy {
+		t.Fatal("signed callback did not receive an independently owned binding copy")
+	}
+	if err := launch.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := capture.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if owned.Seed != nil || owned.ServerKey != nil || owned.Generation != nil {
+		t.Fatal("capture close did not clear owned key buffers")
+	}
+	_ = owned
 }
 
 func TestNewCaptureOwnsCapturedCredentialsIndependentlyOfCallerBuffers(t *testing.T) {
