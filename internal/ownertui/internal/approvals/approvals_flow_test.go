@@ -18,16 +18,19 @@ import (
 
 var sharedVault struct {
 	sync.Once
-	path     string
-	v        *vault.Vault
-	password []byte
-	err      error
+	dir, path string
+	v         *vault.Vault
+	password  []byte
+	err       error
 }
 
 func openTestVault(t *testing.T) (string, *vault.Vault, []byte) {
 	t.Helper()
 	sharedVault.Do(func() {
-		sharedVault.path = filepath.Join(os.TempDir(), "ssjack-approvals-shared-test-vault")
+		if sharedVault.dir, sharedVault.err = os.MkdirTemp("", "ssjack-approvals-"); sharedVault.err != nil {
+			return
+		}
+		sharedVault.path = filepath.Join(sharedVault.dir, "vault")
 		sharedVault.password = []byte("test-password")
 		sharedVault.v = vault.NewDirectory()
 		sharedVault.err = vault.CreateWithRecords(context.Background(), sharedVault.path, sharedVault.v, sharedVault.password)
@@ -561,4 +564,17 @@ func TestApprovalLimitsAndPathValidation(t *testing.T) {
 			t.Fatalf("limit err=%v message=%q", err, c.Message())
 		}
 	})
+}
+
+// TestMain removes the shared fixture vault; a fixed name in the shared temp
+// directory made every later run fail with "file exists".
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedVault.v != nil {
+		sharedVault.v.Close()
+	}
+	if sharedVault.dir != "" {
+		_ = os.RemoveAll(sharedVault.dir)
+	}
+	os.Exit(code)
 }
