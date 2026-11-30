@@ -70,8 +70,8 @@ the SSH directory. Secret and confirmation fields have no argument options. See
 [owner commands](OWNER-CLI.md) for selectors and examples.
 
 The mcp-jack binding of an account is created, replaced and removed through its own
-owner forms (`add-jack-binding` in the menu and the `owner` command; replace and
-remove in the menu), because enrollment needs the one-time invite, a pinned server
+owner forms (`add-jack-binding`, `replace-jack-binding` and `remove-jack-binding`,
+in the menu and in the `owner` command), because enrollment needs the one-time invite, a pinned server
 key and an agent-eligible SSH route. Those forms are described in
 [the mcp-jack client design](MCP-JACK-CLIENT.md) and [owner commands](OWNER-CLI.md).
 
