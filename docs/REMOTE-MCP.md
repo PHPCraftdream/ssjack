@@ -32,7 +32,10 @@ HTTP authentication and optional credential headers. This first record layer
 admits `none`, `bearer` and `basic` primary authentication. Up to four explicit
 custom credential headers permit API keys and a Basic/Bearer-plus-API-key setup.
 OAuth, mTLS, signing adapters and other transports are not implemented or accepted
-by this schema. They must not appear as working authentication choices.
+by this schema. They must not appear as working authentication choices. A signed
+mcp-jack identity is not an authentication mode of an account: it is a separate
+private binding record kept beside the account (see
+[the mcp-jack client design](MCP-JACK-CLIENT.md)).
 
 Endpoints cannot contain URL userinfo, query parameters, fragments or control
 characters. Credential headers cannot override Authorization, proxy credentials,
@@ -65,6 +68,12 @@ owner-menu page and `owner *-mcp-*` commands use the same form descriptors and t
 dispatcher. Server/account names in these commands select the MCP directory, never
 the SSH directory. Secret and confirmation fields have no argument options. See
 [owner commands](OWNER-CLI.md) for selectors and examples.
+
+The mcp-jack binding of an account is created, replaced and removed through its own
+owner forms (`add-jack-binding` in the menu and the `owner` command; replace and
+remove in the menu), because enrollment needs the one-time invite, a pinned server
+key and an agent-eligible SSH route. Those forms are described in
+[the mcp-jack client design](MCP-JACK-CLIENT.md) and [owner commands](OWNER-CLI.md).
 
 ## Remembered selection is not authorization
 
