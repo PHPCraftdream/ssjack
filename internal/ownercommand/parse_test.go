@@ -17,6 +17,8 @@ func TestParseAcceptsMetadataAndExplicitScopes(t *testing.T) {
 		{"add-mcp-server", "--name", "docs", "--url", "https://docs.invalid/mcp"},
 		{"add-mcp-account", "--server", "docs", "--account", "work", "--auth", "bearer", "--credential-action", "replace"},
 		{"edit-mcp-account", "--server", "docs", "--account", "work", "--auth", "basic", "--login", "operator", "--enabled", "false", "--credential-action", "keep"},
+		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy"},
+		{"replace-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy"},
 		{"edit-mcp-header", "--server", "docs", "--account", "work", "--header", "X-Api-Key", "--header-action", "clear"},
 	} {
 		request, err := Parse(args, "", "")
@@ -74,29 +76,79 @@ func TestParseRejectsAmbiguitySecretInputsAndConfirmationBypass(t *testing.T) {
 	}
 }
 
-func TestParseAddJackBindingAcceptsMetadataRouteSelectorsOnly(t *testing.T) {
-	request, err := Parse([]string{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy"}, "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if request.Action != "add-jack-binding" || request.Server != "mcp-docs" || request.Account != "work" || request.Secret != "" || request.Scope != "" || len(request.Fields) != 2 || request.Fields["SSH server"] != "production" || request.Fields["SSH account"] != "deploy" {
-		t.Fatalf("binding command did not contain only permitted metadata selectors: %#v", request)
+func TestParseJackBindingActionsAcceptOnlyTheirMetadataSelectors(t *testing.T) {
+	for _, test := range []struct {
+		action  string
+		options []string
+	}{
+		{"add-jack-binding", []string{"--ssh-server", "production", "--ssh-account", "deploy"}},
+		{"replace-jack-binding", []string{"--ssh-server", "production", "--ssh-account", "deploy"}},
+		{"remove-jack-binding", nil},
+	} {
+		args := append([]string{test.action, "--server", "mcp-docs", "--account", "work"}, test.options...)
+		request, err := Parse(args, "", "")
+		if err != nil {
+			t.Fatalf("%s metadata command rejected: %v", test.action, err)
+		}
+		if request.Action != test.action || request.Server != "mcp-docs" || request.Account != "work" || request.Secret != "" || request.Scope != "" {
+			t.Fatalf("%s did not preserve only the MCP selectors: %#v", test.action, request)
+		}
+		wantFields := 0
+		if test.action != "remove-jack-binding" {
+			wantFields = 2
+		}
+		if len(request.Fields) != wantFields || (wantFields == 2 && (request.Fields["SSH server"] != "production" || request.Fields["SSH account"] != "deploy")) {
+			t.Fatalf("%s accepted unexpected metadata: %#v", test.action, request)
+		}
 	}
 }
 
-func TestParseRejectsJackBindingSecretsAndConfirmations(t *testing.T) {
-	for _, args := range [][]string{
-		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--invite", "synthetic-invite"},
-		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--server-key", "synthetic-key"},
-		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--expected-admin", "true"},
-		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--expected-admin-confirmation", "CONFIRM ADMIN"},
-		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--confirmation", "CONFIRM"},
-		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--enrollment-confirmation", "CONFIRM"},
-		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--exact-enrollment-confirmation", "CONFIRM"},
-		{"add-jack-binding", "--server", "mcp-docs", "--account", "work", "--ssh-server", "production", "--ssh-account", "deploy", "--audience", "synthetic-audience"},
+func TestParseJackBindingRejectsTerminalOnlyInputsAndPrefills(t *testing.T) {
+	for _, test := range []struct {
+		action string
+		option string
+	}{
+		{"add-jack-binding", "--invite"}, {"replace-jack-binding", "--invite"}, {"remove-jack-binding", "--invite"},
+		{"add-jack-binding", "--server-key"}, {"replace-jack-binding", "--server-key"}, {"remove-jack-binding", "--server-key"},
+		{"add-jack-binding", "--audience"}, {"replace-jack-binding", "--audience"}, {"remove-jack-binding", "--audience"},
+		{"add-jack-binding", "--port"}, {"replace-jack-binding", "--port"}, {"remove-jack-binding", "--port"},
+		{"add-jack-binding", "--gateway-port"}, {"replace-jack-binding", "--gateway-port"}, {"remove-jack-binding", "--gateway-port"},
+		{"add-jack-binding", "--loopback-gateway-port"}, {"replace-jack-binding", "--loopback-gateway-port"}, {"remove-jack-binding", "--loopback-gateway-port"},
+		{"add-jack-binding", "--server-public-key"}, {"replace-jack-binding", "--server-public-key"}, {"remove-jack-binding", "--server-public-key"},
+		{"add-jack-binding", "--expected-admin"}, {"replace-jack-binding", "--expected-admin"}, {"remove-jack-binding", "--expected-admin"},
+		{"add-jack-binding", "--expected-admin-confirmation"}, {"replace-jack-binding", "--expected-admin-confirmation"}, {"remove-jack-binding", "--expected-admin-confirmation"},
+		{"add-jack-binding", "--confirmation"}, {"replace-jack-binding", "--confirmation"}, {"remove-jack-binding", "--confirmation"},
+		{"add-jack-binding", "--replace-confirmation"}, {"replace-jack-binding", "--replace-confirmation"}, {"remove-jack-binding", "--replace-confirmation"},
+		{"add-jack-binding", "--remove-confirmation"}, {"replace-jack-binding", "--remove-confirmation"}, {"remove-jack-binding", "--remove-confirmation"},
+		{"add-jack-binding", "--enrollment-confirmation"}, {"replace-jack-binding", "--enrollment-confirmation"}, {"remove-jack-binding", "--enrollment-confirmation"},
+		{"add-jack-binding", "--exact-enrollment-confirmation"}, {"replace-jack-binding", "--exact-enrollment-confirmation"}, {"remove-jack-binding", "--exact-enrollment-confirmation"},
+		{"replace-jack-binding", "--binding-token"}, {"remove-jack-binding", "--binding-token"},
+		{"remove-jack-binding", "--ssh-server"}, {"remove-jack-binding", "--ssh-account"},
 	} {
+		args := []string{test.action, "--server", "mcp-docs", "--account", "work", test.option, "synthetic-terminal-only-value"}
 		if _, err := Parse(args, "", ""); !errors.Is(err, ErrArguments) {
-			t.Fatalf("binding secret/confirmation/prefill option accepted: %q", args)
+			t.Errorf("%s accepted prohibited option %s", test.action, test.option)
+		}
+	}
+}
+
+func TestJackBindingSpecsExposeOnlyApprovedMetadata(t *testing.T) {
+	for _, test := range []struct {
+		action  string
+		options map[string]string
+	}{
+		{"add-jack-binding", map[string]string{"ssh-server": "SSH server", "ssh-account": "SSH account"}},
+		{"replace-jack-binding", map[string]string{"ssh-server": "SSH server", "ssh-account": "SSH account"}},
+		{"remove-jack-binding", nil},
+	} {
+		spec, ok := Lookup(test.action)
+		if !ok || spec.Scope != "mcp-account" || len(spec.Options) != len(test.options) {
+			t.Fatalf("%s has incorrect command scope or option set: %#v", test.action, spec)
+		}
+		for option, label := range test.options {
+			if spec.Options[option] != label {
+				t.Errorf("%s has unexpected metadata option %s", test.action, option)
+			}
 		}
 	}
 }

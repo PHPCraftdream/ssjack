@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/PHPCraftdream/ssjack/internal/ownercommand"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
 	"github.com/PHPCraftdream/ssjack/internal/ownertui"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
@@ -20,7 +21,7 @@ func TestEveryMenuManagementActionHasACommandAndEveryCommandHasAForm(t *testing.
 		server, account string
 		path            []string
 	}
-	pages := []route{{}, {path: []string{"Servers"}}, {server: "production"}, {server: "production", account: "main"}, {path: []string{"Global secrets"}}, {path: []string{"Global secrets", "token"}}, {server: "production", path: []string{"Server secrets"}}, {path: []string{"Remote MCP servers"}}, {path: []string{"Remote MCP servers", "docs"}}, {path: []string{"Remote MCP servers", "docs", "work"}}}
+	pages := []route{{}, {path: []string{"Servers"}}, {server: "production"}, {server: "production", account: "main"}, {path: []string{"Global secrets"}}, {path: []string{"Global secrets", "token"}}, {server: "production", path: []string{"Server secrets"}}, {path: []string{"Remote MCP servers"}}, {path: []string{"Remote MCP servers", "docs"}}, {path: []string{"Remote MCP servers", "docs", "work"}}, {path: []string{"Remote MCP servers", "bound-docs", "bound"}}}
 	found := make(map[string]bool)
 	actionLine := regexp.MustCompile(`(?m)^"[a-z]+(?:-[a-z]+)*"$`)
 	for _, page := range pages {
@@ -48,6 +49,69 @@ func TestEveryMenuManagementActionHasACommandAndEveryCommandHasAForm(t *testing.
 			}
 		}
 	}
+	for _, action := range []string{"add-jack-binding", "replace-jack-binding", "remove-jack-binding"} {
+		if !found[action] {
+			t.Errorf("MCP-JACK menu action was not enumerated: %s", action)
+		}
+		spec, ok := ownercommand.Lookup(action)
+		if !ok {
+			t.Errorf("MCP-JACK menu action has no command spec: %s", action)
+			continue
+		}
+		server, account := jackRoute(action)
+		request, err := ownercommand.Parse([]string{action, "--server", server, "--account", account}, "", "")
+		if err != nil {
+			t.Errorf("%s selectors were rejected: %v", action, err)
+			continue
+		}
+		m := ownertui.New(context.Background(), b)
+		providerCalls := 0
+		m.SetJackProvider(func(uint64) ownerjack.SSHProvider {
+			providerCalls++
+			return nil
+		})
+		beforeEffects := remoteEffects(b.state)
+		beforeCalls, beforeChanges, beforeExports, beforeFlushes := len(b.calls), len(b.changes), len(b.exports), b.flushes
+		if err := m.ConfigureCommand(request); err != nil || strings.Trim(actionLine.FindString(m.View().Content), `"`) != action {
+			t.Errorf("%s command did not open its matching form (scope %s): %v", action, spec.Scope, err)
+		}
+		if providerCalls != 0 {
+			t.Errorf("%s command form opening acquired the network provider %d times before typed confirmation", action, providerCalls)
+		}
+		if !reflect.DeepEqual(beforeEffects, remoteEffects(b.state)) || len(b.calls) != beforeCalls || len(b.changes) != beforeChanges || len(b.exports) != beforeExports || b.flushes != beforeFlushes {
+			t.Errorf("%s command form opening caused backend effects", action)
+		}
+		menuServer, menuAccount, menuAction := "docs", "work", "[Enroll MCP-JACK binding]"
+		if action != "add-jack-binding" {
+			menuServer, menuAccount = "bound-docs", "bound"
+			if action == "replace-jack-binding" {
+				menuAction = "[Replace MCP-JACK binding]"
+			} else {
+				menuAction = "[Remove MCP-JACK binding]"
+			}
+		}
+		interactive := menu(t, b, "", "", "Remote MCP servers", menuServer, menuAccount)
+		interactive.SetJackProvider(func(uint64) ownerjack.SSHProvider {
+			providerCalls++
+			return nil
+		})
+		choose(t, interactive, menuAction)
+		if providerCalls != 0 {
+			t.Errorf("%s form opening acquired the network provider %d times before typed confirmation", action, providerCalls)
+		}
+		if commandView, menuView := m.View().Content, interactive.View().Content; commandView != menuView {
+			t.Errorf("%s command and menu forms differ:\ncommand:\n%s\nmenu:\n%s", action, commandView, menuView)
+		}
+		if action != "add-jack-binding" {
+			if len(b.metadata.RemoteMCP.JackBindings) != 1 {
+				t.Fatalf("%s fixture has %d MCP-JACK binding metadata entries, want 1", action, len(b.metadata.RemoteMCP.JackBindings))
+			}
+			capturedToken := b.metadata.RemoteMCP.JackBindings[0].Token
+			if !strings.Contains(m.View().Content, capturedToken) || !strings.Contains(interactive.View().Content, capturedToken) {
+				t.Errorf("%s command/menu form omitted fixture's captured binding token %q", action, capturedToken)
+			}
+		}
+	}
 	for _, spec := range ownercommand.Specs() {
 		if !found[spec.Action] {
 			t.Errorf("CLI-only management action: %s", spec.Action)
@@ -61,7 +125,8 @@ func TestEveryMenuManagementActionHasACommandAndEveryCommandHasAForm(t *testing.
 		case "mcp-server":
 			args = append(args, "--server", "docs")
 		case "mcp-account":
-			args = append(args, "--server", "docs", "--account", "work")
+			server, account := jackRoute(spec.Action)
+			args = append(args, "--server", server, "--account", account)
 		case "secrets":
 			args = append(args, "--scope", "global")
 		case "secret":
@@ -78,6 +143,108 @@ func TestEveryMenuManagementActionHasACommandAndEveryCommandHasAForm(t *testing.
 		if strings.Trim(actionLine.FindString(m.View().Content), `"`) != spec.Action {
 			t.Fatalf("command bypassed the shared form: %s", spec.Action)
 		}
+	}
+}
+
+func TestJackBindingCommandFieldsCannotBePrefilled(t *testing.T) {
+	const marker = "synthetic-prefill-must-not-appear"
+	fields := []string{"Invite", "Server public key", "Audience", "Loopback gateway port", "Expected admin", "Confirmation"}
+	for _, action := range []string{"add-jack-binding", "replace-jack-binding", "remove-jack-binding"} {
+		server, account := jackRoute(action)
+		for _, field := range fields {
+			t.Run(action+"/"+field, func(t *testing.T) {
+				b := fixture(t)
+				request, err := ownercommand.Parse([]string{action, "--server", server, "--account", account}, "", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.Fields[field] = marker
+
+				m := ownertui.New(context.Background(), b)
+				providerCalls := 0
+				m.SetJackProvider(func(uint64) ownerjack.SSHProvider {
+					providerCalls++
+					return nil
+				})
+				beforeEffects := remoteEffects(b.state)
+				beforeCalls, beforeChanges, beforeExports, beforeFlushes := len(b.calls), len(b.changes), len(b.exports), b.flushes
+				if err := m.ConfigureCommand(request); err == nil {
+					t.Fatal("command accepted a prohibited field prefill")
+				}
+				if strings.Contains(m.View().Content, marker) {
+					t.Fatal("command displayed a synthetic field prefill")
+				}
+				if providerCalls != 0 {
+					t.Fatalf("refused command acquired the network provider %d times", providerCalls)
+				}
+				if !reflect.DeepEqual(beforeEffects, remoteEffects(b.state)) || len(b.calls) != beforeCalls || len(b.changes) != beforeChanges || len(b.exports) != beforeExports || b.flushes != beforeFlushes {
+					t.Fatal("refused command caused backend effects")
+				}
+			})
+		}
+	}
+}
+
+func TestAddCommandRefusesExistingJackBinding(t *testing.T) {
+	const want = "MCP-JACK binding changed or its captured token is stale; refresh metadata and confirm again. Nothing was sent or changed by this attempt."
+	b := fixture(t)
+	beforeEffects := remoteEffects(b.state)
+	beforeBindings := b.state.RemoteMCP.Metadata().JackBindings
+	beforeCalls, beforeChanges, beforeExports, beforeFlushes := len(b.calls), len(b.changes), len(b.exports), b.flushes
+	request, err := ownercommand.Parse([]string{"add-jack-binding", "--server", "bound-docs", "--account", "bound"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := ownertui.New(context.Background(), b)
+	providerCalls := 0
+	m.SetJackProvider(func(uint64) ownerjack.SSHProvider {
+		providerCalls++
+		return nil
+	})
+	if err := m.ConfigureCommand(request); err != nil || !strings.Contains(m.View().Content, `"add-jack-binding"`) {
+		t.Fatalf("add command did not open its form for the bound fixture account: %v", err)
+	}
+	apply(t, m, nil)
+	if !strings.Contains(m.View().Content, want) {
+		t.Fatalf("add refusal view did not contain exact fixed message %q", want)
+	}
+	if providerCalls != 0 {
+		t.Fatalf("refused add acquired the network provider %d times", providerCalls)
+	}
+	if !reflect.DeepEqual(beforeEffects, remoteEffects(b.state)) || !reflect.DeepEqual(beforeBindings, b.state.RemoteMCP.Metadata().JackBindings) || len(b.calls) != beforeCalls || len(b.changes) != beforeChanges || len(b.exports) != beforeExports || b.flushes != beforeFlushes {
+		t.Fatal("refused add command caused backend effects")
+	}
+}
+
+func TestReplaceAndRemoveCommandsRefuseAbsentJackBinding(t *testing.T) {
+	const want = "MCP-JACK binding changed or its captured token is stale; refresh metadata and confirm again. Nothing was sent or changed by this attempt."
+	for _, action := range []string{"replace-jack-binding", "remove-jack-binding"} {
+		t.Run(action, func(t *testing.T) {
+			b := fixture(t)
+			const accountID = "05050505050505050505050505050505"
+			token, err := b.state.RemoteMCP.JackBindingToken(accountID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.state.RemoteMCP.RemoveJackBinding(accountID, token); err != nil {
+				t.Fatal(err)
+			}
+			b.metadata.RemoteMCP = b.state.RemoteMCP.Metadata()
+			before := remoteEffects(b.state)
+			beforeBindings := b.state.RemoteMCP.Metadata().JackBindings
+			request, err := ownercommand.Parse([]string{action, "--server", "bound-docs", "--account", "bound"}, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := ownertui.New(context.Background(), b)
+			err = m.ConfigureCommand(request)
+			if err == nil || err.Error() != want || !strings.Contains(m.View().Content, want) {
+				t.Fatalf("refusal error=%v, view did not contain exact fixed message", err)
+			}
+			if !reflect.DeepEqual(before, remoteEffects(b.state)) || !reflect.DeepEqual(beforeBindings, b.state.RemoteMCP.Metadata().JackBindings) || len(b.calls) != 0 || len(b.changes) != 0 || len(b.exports) != 0 || b.flushes != 0 {
+				t.Fatal("refused command caused backend effects")
+			}
+		})
 	}
 }
 
@@ -171,4 +338,14 @@ func TestParameterizedCommandsAndMenuProduceIdenticalOwnerEffects(t *testing.T) 
 			}
 		})
 	}
+}
+
+// jackRoute returns the MCP server and account an action is exercised on: add on
+// an unbound account, replace and remove on the bound one (kept on its own server
+// so that removing the shared docs server still succeeds).
+func jackRoute(action string) (server, account string) {
+	if action == "add-jack-binding" {
+		return "docs", "work"
+	}
+	return "bound-docs", "bound"
 }

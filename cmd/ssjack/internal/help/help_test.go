@@ -89,20 +89,29 @@ func TestRootHelpListsPrimaryWorkflows(t *testing.T) {
 	}
 }
 
-func TestAddJackBindingHelpIsSelectorOnly(t *testing.T) {
-	entry := findHelp("owner add-jack-binding")
-	if entry == nil {
-		t.Fatal("missing add-jack-binding help")
-	}
-	text := strings.ToLower(entry.Details)
-	for _, fragment := range []string{"--server name --account name", "--ssh-server name", "--ssh-account name", "prefill the ssh server and ssh account route fields as read-only metadata", "trusted terminal form", "invite", "server-key pin", "confirmations", "terminal-only"} {
-		if !strings.Contains(text, strings.ToLower(fragment)) {
-			t.Fatalf("add-jack-binding help omits %q", fragment)
+func TestJackBindingActionHelpKeepsTerminalOnlyBoundaries(t *testing.T) {
+	for _, test := range []struct {
+		action    string
+		fragments []string
+	}{
+		{"add-jack-binding", []string{"--server name --account name", "--ssh-server name", "--ssh-account name", "trusted terminal form", "audience", "gateway port", "invite", "server-key pin", "expected-admin", "terminal-only"}},
+		{"replace-jack-binding", []string{"--server name --account name", "--ssh-server name", "--ssh-account name", "trusted terminal form", "audience", "gateway port", "invite", "server-key pin", "expected-admin", "terminal-only", "captures the current binding token", "requires replace", "stale binding"}},
+		{"remove-jack-binding", []string{"--server name --account name", "accepts no metadata options", "captures the current binding token", "requires remove", "stale binding"}},
+	} {
+		entry := findHelp("owner " + test.action)
+		if entry == nil {
+			t.Fatalf("missing %s help", test.action)
 		}
-	}
-	for _, forbidden := range []string{"--invite", "--server-key", "--audience", "--expected-admin", "--confirmation", "--enrollment-confirmation"} {
-		if strings.Contains(entry.Details, forbidden) {
-			t.Fatalf("add-jack-binding help advertises a secret or confirmation option: %s", forbidden)
+		text := strings.ToLower(entry.Details)
+		for _, fragment := range test.fragments {
+			if !strings.Contains(text, strings.ToLower(fragment)) {
+				t.Errorf("%s help omits %q", test.action, fragment)
+			}
+		}
+		for _, forbidden := range []string{"--invite", "--server-key", "--audience", "--port", "--expected-admin", "--confirmation", "--enrollment-confirmation", "--binding-token"} {
+			if strings.Contains(entry.Details, forbidden) {
+				t.Errorf("%s help advertises a terminal-only option: %s", test.action, forbidden)
+			}
 		}
 	}
 }

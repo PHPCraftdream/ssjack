@@ -3,6 +3,8 @@ package ownercommands
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"sync"
@@ -58,9 +60,22 @@ func fixture(t *testing.T) *backend {
 	v.Servers[server] = vault.Server{Name: "production", Accounts: map[string]string{"main": "production"}}
 	v.Secrets[alias] = vault.SecretBinding{Name: "token", Ref: string(encoded)}
 	v.RemoteMCP = mcpdirectory.New()
-	mcpServer, mcpAccount := strings.Repeat("03", 16), strings.Repeat("04", 16)
+	mcpServer, mcpAccount, boundAccount, boundServer := strings.Repeat("03", 16), strings.Repeat("04", 16), strings.Repeat("05", 16), strings.Repeat("06", 16)
 	v.RemoteMCP.Servers[mcpServer] = mcpdirectory.Server{Name: "docs", URL: "https://docs.invalid/mcp", Enabled: true, Revision: 1}
 	v.RemoteMCP.Accounts[mcpAccount] = mcpdirectory.Account{ServerID: mcpServer, Name: "work", Enabled: true, Revision: 1, Auth: mcpdirectory.Authentication{Kind: "bearer", Secret: []byte("synthetic-existing-mcp-token")}}
+	v.RemoteMCP.Servers[boundServer] = mcpdirectory.Server{Name: "bound-docs", URL: "https://bound.invalid/mcp", Enabled: true, Revision: 1}
+	v.RemoteMCP.Accounts[boundAccount] = mcpdirectory.Account{ServerID: boundServer, Name: "bound", Enabled: true, Revision: 1, Auth: mcpdirectory.Authentication{Kind: "none"}}
+	seed, serverKey := make([]byte, ed25519.SeedSize), make([]byte, ed25519.PublicKeySize)
+	for i := range seed {
+		seed[i], serverKey[i] = 7, 9
+	}
+	publicKey := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+	userKID, serverKID := sha256.Sum256(publicKey), sha256.Sum256(serverKey)
+	binding := mcpdirectory.JackBinding{ServerID: boundServer, AccountName: "bound", Seed: seed, UserKID: base64.RawURLEncoding.EncodeToString(userKID[:]), ServerKey: serverKey, ServerKID: base64.RawURLEncoding.EncodeToString(serverKID[:]), Audience: "gateway", Port: 4555, SSHServerID: server, SSHAccount: "main", Era: "legacy"}
+	if err := v.RemoteMCP.AddJackBinding(boundAccount, binding, map[string]map[string]string{server: {"main": "production"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { clear(seed); clear(serverKey) })
 	t.Cleanup(v.Close)
 	return &backend{state: v, metadata: vault.DirectoryMetadata{
 		Servers:   []vault.ServerMetadata{{ID: server, Name: "production", Address: "example.invalid:22", Accounts: []vault.AccountMetadata{{Name: "main", User: "operator", Authentication: "password", Usage: "both"}}}},

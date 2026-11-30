@@ -289,6 +289,9 @@ func (m *Model) ConfigureCommand(request ownercommand.Request) error {
 	}
 	m.openForm(request.Action)
 	if m.form == nil {
+		if (request.Action == "replace-jack-binding" || request.Action == "remove-jack-binding") && m.message == jackMessage(ownerjackflow.ErrStaleBinding, "") {
+			return errors.New(m.message)
+		}
 		return errForm
 	}
 	allowed := make(map[string]bool)

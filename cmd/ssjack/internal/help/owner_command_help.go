@@ -36,8 +36,19 @@ func ownerHelpEntries() []commandHelp {
 			scope = "--scope all (default), global, server, account or mcp; server/account scopes require --server NAME, account also requires --account NAME. --scope mcp requires explicit --mcp-accounts ID[,ID...]. MCP account IDs are listed in the shared form with names, authentication types and endpoints. Other scopes can combine their SSH/app selection with --mcp-accounts; blank excludes MCP. Server/account exports include server-local values, never global fallback. Plaintext requires EXPORT PLAINTEXT in the form."
 		}
 		details := boundary + " " + scope + " Metadata options: " + strings.Join(options, ", ") + "."
-		if spec.Action == "add-jack-binding" {
-			details += " Selects an existing remote MCP server/account; optional --ssh-server NAME and --ssh-account NAME prefill the SSH server and SSH account route fields as read-only metadata. The trusted terminal form collects any remaining route choice, audience, gateway port, invite, server-key pin and confirmations. Invite, server-key pin, audience, expected-admin choice and all confirmation values remain terminal-only and cannot be supplied as options."
+		if spec.Action == "remove-jack-binding" {
+			details = boundary + " " + scope + " Metadata options: none."
+		}
+		if spec.Action == "add-jack-binding" || spec.Action == "replace-jack-binding" || spec.Action == "remove-jack-binding" {
+			details += " Selects an existing remote MCP server/account."
+			if spec.Action == "remove-jack-binding" {
+				details += " Accepts no metadata options. The trusted terminal form captures the current binding token and requires REMOVE confirmation; a stale binding is refused."
+			} else {
+				details += " Optional --ssh-server NAME and --ssh-account NAME prefill the SSH route fields as read-only metadata. The trusted terminal form collects any remaining route choice, audience, gateway port, invite, server-key pin, expected-admin choice and confirmations; these values are terminal-only and cannot be supplied as options or prefills."
+				if spec.Action == "replace-jack-binding" {
+					details += " Replacement captures the current binding token for confirmation, requires REPLACE in the trusted terminal, and refuses a stale binding."
+				}
+			}
 		} else if strings.HasPrefix(spec.Scope, "mcp-") {
 			details += " MCP tokens/passwords/header values are hidden terminal-only input. Primary credential decisions are keep (unchanged authentication/username), replace (new secret), or clear (none with empty username/secret). Remove requires REMOVE. No network requests, session launch or active-session adoption. Explicit MCP account selections are included in archive preview/export; no implicit all-MCP selection."
 		}

@@ -358,7 +358,7 @@ func (m *Model) prepareJackConfirmation(f *form) error {
 		return ownerjackflow.ErrControllerState
 	}
 	a, ok := m.jackBindingAccount(f.origin.account)
-	if !ok || !a.Enabled {
+	if !ok {
 		return ownerjackflow.ErrFlow
 	}
 	b, hasBinding := m.jackBindingMetadata(a.ID)
@@ -377,6 +377,9 @@ func (m *Model) prepareJackConfirmation(f *form) error {
 			return ownerjackflow.ErrStaleBinding
 		}
 		bindingToken = f.jackToken
+	}
+	if !a.Enabled {
+		return ownerjackflow.ErrFlow
 	}
 	var ms mcpdirectory.ServerMetadata
 	for _, x := range m.metadata.RemoteMCP.Servers {
