@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -556,6 +557,36 @@ func keyEvent(name string) string {
 	return "key"
 }
 
+// keyTrace is keyEvent for a key press, with two additions for the failure
+// trace: text-bearing keys are always "rune", and a special key that keyEvent
+// only classes as "key" (a lone modifier or function key a terminal reported)
+// keeps its fixed table name, for example "key-leftshift". Printable keys with
+// modifiers stay the bare class "key" so no typed character reaches the trace.
+func keyTrace(key tea.KeyPressMsg) string {
+	event := keyEvent(key.String())
+	if event != "key" {
+		return event
+	}
+	switch {
+	case key.Text != "" && key.Text != " ":
+		return "rune"
+	case key.Code == ' ':
+		return "space"
+	case key.Code <= unicode.MaxRune:
+		return event
+	}
+	name := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '+' || r == '-' {
+			return r
+		}
+		return -1
+	}, strings.ToLower(key.String()))
+	if name == "" || len(name) > 24 {
+		return event
+	}
+	return event + "-" + name
+}
+
 // secretEvent names the outcome of a hidden secret read for the failure trace.
 func secretEvent(err error) string {
 	var cancel secretCancelError
@@ -576,7 +607,7 @@ func (m *Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	name := key.String()
 	if m.jackController != nil && m.jackController.Status() == ownerjackflow.StatePendingSave {
 		if m.working {
-			m.note(keyEvent(name) + "!")
+			m.note(keyTrace(key) + "!")
 			return m, nil
 		}
 		switch name {
@@ -606,10 +637,10 @@ func (m *Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if m.working {
-		m.note(keyEvent(name) + "!")
+		m.note(keyTrace(key) + "!")
 		return m, nil
 	}
-	m.note(keyEvent(name))
+	m.note(keyTrace(key))
 	if m.command != nil && (name == "ctrl+c" || name == "esc" || name == "escape" || (name == "left" && m.form == nil) || (name == "enter" && m.form != nil && m.form.focus == len(m.form.fields)+1)) {
 		kid := m.abandonJack()
 		trigger := "ctrl-c"

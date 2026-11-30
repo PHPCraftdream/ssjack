@@ -85,3 +85,24 @@ func TestStateCancelCarriesTriggerAndMoves(t *testing.T) {
 		t.Fatalf("Error()=%q want %q", err.Error(), ErrCancelled.Error())
 	}
 }
+
+func TestStateTraceMergesRunsOfIdenticalEvents(t *testing.T) {
+	var state State
+	state.Note("tab")
+	for i := 0; i < 10; i++ {
+		state.Note("key-leftshift")
+	}
+	state.Note("tab")
+	state.Note("enter")
+	events := strings.Split(state.events(), ",")
+	if len(events) != 4 || !strings.HasPrefix(events[0], "tab@") || !strings.HasPrefix(events[1], "key-leftshift-x10@") || !strings.HasPrefix(events[2], "tab@") || !strings.HasPrefix(events[3], "enter@") {
+		t.Fatalf("trace %q did not merge the run into one counted entry", state.events())
+	}
+	var long State
+	for i := 0; i < traceLimit*3; i++ {
+		long.Note("rune")
+	}
+	if got := long.events(); strings.Contains(got, ",") || !strings.HasPrefix(got, "rune-x"+strconv.Itoa(traceLimit*3)+"@") {
+		t.Fatalf("a long run is not one entry: %q", got)
+	}
+}

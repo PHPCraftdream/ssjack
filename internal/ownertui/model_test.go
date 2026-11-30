@@ -962,3 +962,23 @@ func TestJackRemoveUsesTheTokenCapturedWhenConfirmationOpened(t *testing.T) {
 		t.Fatal("remove used a token read after the confirmation opened, or its failure text offered an enrollment retry")
 	}
 }
+
+func TestKeyTraceNamesSpecialKeysAndNeverTypedText(t *testing.T) {
+	for name, tc := range map[string]struct {
+		key  tea.KeyPressMsg
+		want string
+	}{
+		"tab":            {tea.KeyPressMsg{Code: tea.KeyTab}, "tab"},
+		"lone modifier":  {tea.KeyPressMsg{Code: tea.KeyLeftShift, Mod: tea.ModShift}, "key-leftshift"},
+		"function key":   {tea.KeyPressMsg{Code: tea.KeyF1}, "key-f1"},
+		"modified fkey":  {tea.KeyPressMsg{Code: tea.KeyF1, Mod: tea.ModShift}, "key-shift+f1"},
+		"space":          {tea.KeyPressMsg{Code: ' ', Text: " "}, "space"},
+		"typed rune":     {tea.KeyPressMsg{Code: 'x', Text: "x"}, "rune"},
+		"composed text":  {tea.KeyPressMsg{Code: tea.KeyExtended, Text: "éx"}, "rune"},
+		"shifted letter": {tea.KeyPressMsg{Code: 'q', Mod: tea.ModShift}, "key"},
+	} {
+		if got := keyTrace(tc.key); got != tc.want {
+			t.Fatalf("%s: keyTrace=%q want %q", name, got, tc.want)
+		}
+	}
+}

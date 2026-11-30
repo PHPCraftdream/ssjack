@@ -83,25 +83,55 @@ type State struct {
 	Moves    int // Form focus moves handled so far.
 
 	started time.Time
-	trace   []string
+	trace   []traceEntry
+}
+
+// traceEntry is one event, or a run of identical consecutive events, with the
+// milliseconds since the first event at its first and last occurrence.
+type traceEntry struct {
+	event       string
+	count       int
+	first, last int64
 }
 
 // Note records one event of a fixed vocabulary (key names, secret read start
-// and result) with the milliseconds since the first event. It keeps the last
-// traceLimit events and never receives input text.
+// and result) with the milliseconds since the first event. Identical
+// consecutive events merge into one entry. It keeps the last traceLimit
+// entries and never receives input text.
 func (s *State) Note(event string) {
 	now := time.Now()
 	if s.started.IsZero() {
 		s.started = now
 	}
+	at := now.Sub(s.started).Milliseconds()
+	if n := len(s.trace); n > 0 && s.trace[n-1].event == event {
+		s.trace[n-1].count++
+		s.trace[n-1].last = at
+		return
+	}
 	if len(s.trace) == traceLimit {
 		copy(s.trace, s.trace[1:])
 		s.trace = s.trace[:traceLimit-1]
 	}
-	s.trace = append(s.trace, event+"@"+strconv.FormatInt(now.Sub(s.started).Milliseconds(), 10))
+	s.trace = append(s.trace, traceEntry{event: event, count: 1, first: at, last: at})
 }
 
-func (s *State) events() string { return strings.Join(s.trace, ",") }
+// events renders "name@ms", a run as "name-xN@first" or "name-xN@first-last".
+func (s *State) events() string {
+	parts := make([]string, len(s.trace))
+	for i, entry := range s.trace {
+		part := entry.event
+		if entry.count > 1 {
+			part += "-x" + strconv.Itoa(entry.count)
+		}
+		part += "@" + strconv.FormatInt(entry.first, 10)
+		if entry.last != entry.first {
+			part += "-" + strconv.FormatInt(entry.last, 10)
+		}
+		parts[i] = part
+	}
+	return strings.Join(parts, ",")
+}
 
 // Cancel ends the command as a deliberate cancellation caused by trigger.
 func (s *State) Cancel(trigger string) {

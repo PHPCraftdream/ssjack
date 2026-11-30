@@ -96,6 +96,10 @@ func TestNativeFailureTraceReachesTheParentReport(t *testing.T) {
 	if got := nativeChildTrace(ownercommand.CancelError{Cause: "esc", Trace: "tab@0,a B;@3"}); got != "tab@0,a@3" {
 		t.Fatalf("nativeChildTrace kept characters outside the vocabulary: %q", got)
 	}
+	const run = "tab@0,key-leftshift-x10@0-3,key-shift+f1@3,tab@3,enter@21"
+	if got := nativeChildTrace(ownercommand.CancelError{Cause: "cancel-button", Trace: run}); got != run {
+		t.Fatalf("nativeChildTrace dropped a named key or a counted run: %q", got)
+	}
 	if got := nativeChildTrace(ownercommand.IncompleteError{Trace: "enter@4"}); got != "enter@4" {
 		t.Fatalf("nativeChildTrace(incomplete)=%q", got)
 	}
