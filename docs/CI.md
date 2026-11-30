@@ -35,8 +35,8 @@ folders without `__init__.py`, so `python3 scripts/ci/run_tests.py` runs
 folder fails or none is found. A new test file is picked up by placing it in any
 folder under `scripts/ci/`.
 
-The cheap Linux license job also runs the [code layout linter](LAYOUT.md) in
-report-only mode (`-report`): violations are printed, never fail the run.
+Both the feature and full CI workflows run the [code layout linter](LAYOUT.md) in
+strict mode (`-strict`), and violations fail the run.
 
 Package/test import and embed graphs cannot infer arbitrary cross-package runtime
 file/process dependencies. Unknown non-document inputs broaden selection; any
@@ -96,3 +96,7 @@ exact-SHA three-OS runtime receipts remain pending owner CI. Historical receipts
 at `6913e5f` (runtime) and `07290ca` (archives) refer to distinct earlier
 sources, not acceptance of a current revision. Dedicated task #359 remains
 pending.
+
+The native production-KDF matrix also covers owner-side Jack enrollment: real
+owner RPC persistence across reopen, signed SSH-routed enrollment, redacted
+metadata, and first-save ciphertext snapshot coverage.

@@ -140,6 +140,21 @@ jobs:
             echo 'Native owner approval profile reported SKIP'
             exit 1
           fi
+      - name: Native owner Jack enrollment with production KDF
+        shell: bash
+        env:
+          SSJACK_TEST_FULL_KDF: '1'
+        run: |
+          set -o pipefail
+          go test -v -mod=readonly -p 1 -run '^TestNativeOwnerJackEnrollmentProfile$' -count=1 -timeout 900s ./internal/nativeownercheck | tee "$RUNNER_TEMP/native-owner-jack-enrollment.log"
+          grep -q '^--- PASS: TestNativeOwnerJackEnrollmentProfile ' "$RUNNER_TEMP/native-owner-jack-enrollment.log" || { echo 'Native owner Jack enrollment profile did not report PASS'; exit 1; }
+          for name in persist-reopen wrong-host-key-pin mismatched-admin mismatched-kid secret-redaction; do
+            grep -q -- "--- PASS: TestNativeOwnerJackEnrollmentProfile/$name " "$RUNNER_TEMP/native-owner-jack-enrollment.log" || { echo "Native owner Jack enrollment profile did not report PASS: $name"; exit 1; }
+          done
+          if grep -Eq '^[[:space:]]*--- SKIP: TestNativeOwnerJackEnrollmentProfile(/|[[:space:]]|$)' "$RUNNER_TEMP/native-owner-jack-enrollment.log"; then
+            echo 'Native owner Jack enrollment profile reported SKIP'
+            exit 1
+          fi
       - name: File transfer acceptance on the real stack (Linux)
         if: runner.os == 'Linux'
         shell: bash

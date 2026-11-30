@@ -3,18 +3,22 @@ package nativeownercheck
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/ssjack/internal/application/discovery"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreanchorreply"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreanchorrequest"
@@ -22,13 +26,17 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/appstoreentry"
 	"github.com/PHPCraftdream/ssjack/internal/appstorefile"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreheader"
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
+	"github.com/PHPCraftdream/ssjack/internal/ownerbackend"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
 	"github.com/PHPCraftdream/ssjack/internal/ownerfs"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
 	"github.com/PHPCraftdream/ssjack/internal/ownerlocal"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpacket"
 	"github.com/PHPCraftdream/ssjack/internal/ownerrpc"
 	"github.com/PHPCraftdream/ssjack/internal/ownerservice"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
+	"golang.org/x/crypto/ssh"
 )
 
 func must(t *testing.T, err error) {
@@ -52,6 +60,395 @@ func header(t *testing.T) appstoreheader.Header {
 	parsed, err := appstoreheader.Parse(raw[:])
 	must(t, err)
 	return parsed
+}
+
+func TestNativeOwnerJackEnrollmentProfile(t *testing.T) {
+	if os.Getenv("SSJACK_TEST_FULL_KDF") != "1" {
+		t.Skip("production KDF acceptance runs in native GitHub CI")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	rig := newSharedNativeJackRig(t, ctx)
+	defer rig.cleanup(t, ctx)
+
+	t.Run("wrong-host-key-pin", func(t *testing.T) {
+		rig.setSSHHostPin(t, false)
+		before := rig.snapshot(t)
+		result, err := rig.enroll(t, "wrong-pin")
+		if !errors.Is(err, ownerjack.ErrDefinite) || result.KID != "" {
+			t.Fatal("wrong host key pin was not rejected definitely")
+		}
+		stats := rig.gateway.stats()
+		if stats.sshAccepted < 1 {
+			t.Fatal("wrong host key pin was refused before the SSH host key was ever presented")
+		}
+		if stats.enrollRequests != 0 || stats.gatewayRequests != 0 || len(stats.forwarded) != 0 || stats.passwordAuth != 0 {
+			t.Fatal("wrong host key pin reached enrollment or opened a forwarded channel")
+		}
+		files, globErr := filepath.Glob(rig.path + ".jack-binding-snapshot-*.ssjack.ktav")
+		if globErr != nil || len(files) != 0 {
+			t.Fatal("wrong host key pin created a Jack recovery snapshot")
+		}
+		after := rig.snapshot(t)
+		if before.Status.Database.Revision != after.Status.Database.Revision || before.Status.Database.SavedRevision != after.Status.Database.SavedRevision || before.CipherDigest != after.CipherDigest || !reflect.DeepEqual(before.Directory, after.Directory) {
+			t.Fatal("wrong host key pin changed the owner RPC snapshot")
+		}
+		rig.setSSHHostPin(t, true)
+	})
+
+	t.Run("mismatched-admin", func(t *testing.T) {
+		result, err := rig.enroll(t, "mismatched-admin")
+		if err != nil || result.KID != rig.userKID || result.Name != "native-owner-profile" || result.Admin {
+			t.Fatal("mismatched admin did not return the verified non-admin result")
+		}
+		assertNativeJackDispatch(t, rig.gateway.stats(), rig.gateway, rig.userKID, 0)
+	})
+
+	t.Run("mismatched-kid", func(t *testing.T) {
+		result, err := rig.enroll(t, "mismatched-kid")
+		if !errors.Is(err, ownerjack.ErrUncertain) || result.KID != "" {
+			t.Fatal("mismatched KID did not return an unaccepted uncertain result")
+		}
+		assertNativeJackDispatch(t, rig.gateway.stats(), rig.gateway, rig.userKID, 0)
+	})
+
+	t.Run("persist-reopen", func(t *testing.T) {
+		result, err := rig.enroll(t, "persist")
+		if err != nil || result.KID != rig.userKID || result.Name != "native-owner-profile" || !result.Admin {
+			t.Fatal("successful enrollment result did not match the verified identity")
+		}
+		verifyNativeSignedEndpoints(t, ctx, rig.accessor, rig.revision, rig.sshServerID, "enroll", rig.gateway, rig.seed, rig.invite, rig.gateway.serverPub, rig.gateway.port(), &rig.errorStrings)
+		assertNativeJackDispatch(t, rig.gateway.stats(), rig.gateway, rig.userKID, 1)
+		rig.testAndPersistBinding(t, ctx)
+	})
+
+	t.Run("secret-redaction", func(t *testing.T) {
+		if rig.reopened == nil || len(rig.savedRPCMetadata) == 0 {
+			t.Fatal("persisted metadata was not available for redaction review")
+		}
+		containsAuditSecret := func(text []byte) bool {
+			return containsNativeJackSecret(text, rig.auditSeed, rig.auditInvite, rig.gateway.serverPub) || containsNativeJackSecret(text, rig.auditSeed, rig.auditInviteRaw, rig.gateway.serverPub)
+		}
+		if containsAuditSecret(rig.savedRPCMetadata) {
+			t.Fatal("owner RPC metadata exposed private enrollment material")
+		}
+		metadata := rig.reopened.RemoteMCP.Metadata()
+		if containsAuditSecret(mustJSON(metadata)) {
+			t.Fatal("reopened redacted metadata exposed private enrollment material")
+		}
+		assertNativeJackBindingMetadata(t, metadata, rig.accountID, rig.remoteServerID, rig.sshServerID, "enroll", "native-owner-jack-audience", rig.gateway.port(), rig.userKID, jack.KeyID(rig.gateway.serverPub))
+		for _, text := range rig.errorStrings {
+			if containsAuditSecret([]byte(text)) {
+				t.Fatal("captured error exposed private enrollment material")
+			}
+		}
+	})
+}
+
+type sharedNativeJackRig struct {
+	path             string
+	password         []byte
+	ctx              context.Context
+	gateway          *nativeJackGateway
+	manager          *ownerdb.Manager
+	service          *ownerservice.Service
+	accessor         *nativeJackAccessor
+	remote           *ownerbackend.Remote
+	sshServerID      string
+	remoteServerID   string
+	accountID        string
+	revision         uint64
+	seed             []byte
+	invite           []byte
+	auditSeed        []byte
+	auditInvite      []byte
+	auditInviteRaw   []byte
+	userKID          string
+	reopened         *vault.Vault
+	savedRPCMetadata []byte
+	errorStrings     []string
+	helperClosed     bool
+	serviceClosed    bool
+	managerClosed    bool
+}
+
+func newSharedNativeJackRig(t *testing.T, ctx context.Context) *sharedNativeJackRig {
+	t.Helper()
+	rig := &sharedNativeJackRig{path: filepath.Join(t.TempDir(), "native-jack-vault.ktav"), password: []byte("synthetic native jack production KDF password"), ctx: ctx}
+	rig.gateway = newNativeJackGateway(t)
+	state := vault.NewDirectory()
+	var err error
+	rig.sshServerID, err = state.AddServer("enrollment-ssh", "enroll", vault.Target{
+		Address: rig.gateway.address(), User: "native-owner", Password: []byte("native-acceptance-password"),
+		HostKeys: []string{string(ssh.MarshalAuthorizedKey(rig.gateway.hostKey))}, Usage: "agent",
+	})
+	if err != nil {
+		t.Fatal("could not create the synthetic SSH owner account")
+	}
+	state.RemoteMCP = mcpdirectory.New()
+	rig.remoteServerID, err = state.RemoteMCP.AddServer("signed-gateway", "https://mcp.invalid/mcp")
+	if err != nil {
+		t.Fatal("could not create the enabled remote MCP server")
+	}
+	rig.accountID, err = state.RemoteMCP.AddAccount(mcpdirectory.Account{ServerID: rig.remoteServerID, Name: "owner-enrollment", Enabled: true, Auth: mcpdirectory.Authentication{Kind: "none"}})
+	if err != nil {
+		t.Fatal("could not create the enabled remote MCP account")
+	}
+	if err := vault.CreateWithRecords(ctx, rig.path, state, rig.password); err != nil {
+		state.Close()
+		t.Fatal("could not create the production-KDF vault fixture")
+	}
+	state.Close()
+	rig.manager, err = ownerdb.Open(ctx, rig.path, rig.password)
+	if err != nil {
+		t.Fatal("could not open the owner manager")
+	}
+	rig.service, err = ownerservice.Start(ctx, rig.manager, ownerservice.DefaultVerifier())
+	if err != nil {
+		t.Fatal("could not start the owner service")
+	}
+	endpoint, err := ownerlocal.Identity(rig.path)
+	if err != nil {
+		t.Fatal("could not locate the native owner RPC endpoint")
+	}
+	rig.accessor, rig.remote = attachNativeJackHelper(t, ctx, rig.path, rig.password, endpoint.Binding)
+	snapshot, err := rig.accessor.client.Execute(ctx, ownerpacket.Command{Operation: "snapshot"})
+	rig.checkError(t, err)
+	if err != nil || snapshot.Status.Database.SavedRevision != snapshot.Status.Database.Revision || snapshot.Status.Database.Pending || snapshot.Status.Database.Err != nil {
+		t.Fatal("initial owner RPC revision was not durably saved")
+	}
+	rig.revision = snapshot.Status.Database.Revision
+	return rig
+}
+
+func (r *sharedNativeJackRig) cleanup(t *testing.T, ctx context.Context) {
+	t.Helper()
+	if !r.helperClosed {
+		closeNativeJackHelper(t, ctx, r.accessor, r.remote)
+	}
+	if r.service != nil && !r.serviceClosed {
+		shutdown, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := r.service.Close(shutdown); err != nil {
+			t.Error("owner service did not stop safely")
+		}
+	}
+	if r.manager != nil && !r.managerClosed {
+		shutdown, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := r.manager.Close(shutdown); err != nil {
+			t.Error("owner manager did not close safely")
+		}
+	}
+	clear(r.password)
+	clear(r.seed)
+	clear(r.invite)
+	clear(r.auditSeed)
+	clear(r.auditInvite)
+	clear(r.auditInviteRaw)
+	if r.reopened != nil {
+		r.reopened.Close()
+	}
+}
+
+func (r *sharedNativeJackRig) checkError(t *testing.T, err error) {
+	t.Helper()
+	checkNativeJackError(t, err, r.seed, r.invite, r.gateway.serverPub)
+	checkNativeJackError(t, err, r.auditSeed, r.auditInvite, r.gateway.serverPub)
+	checkNativeJackError(t, err, r.auditSeed, r.auditInviteRaw, r.gateway.serverPub)
+	if err != nil {
+		r.errorStrings = append(r.errorStrings, err.Error())
+	}
+}
+
+func (r *sharedNativeJackRig) snapshot(t *testing.T) ownerdb.Snapshot {
+	t.Helper()
+	snapshot, err := r.accessor.client.Execute(r.ctx, ownerpacket.Command{Operation: "snapshot"})
+	r.checkError(t, err)
+	if err != nil {
+		t.Fatal("owner RPC snapshot failed")
+	}
+	if snapshot.Status.Err != nil {
+		r.checkError(t, snapshot.Status.Err)
+		t.Fatal("owner RPC snapshot reported an operation failure")
+	}
+	if snapshot.Status.Database.Err != nil {
+		r.checkError(t, snapshot.Status.Database.Err)
+		t.Fatal("owner RPC snapshot reported a database failure")
+	}
+	if containsNativeJackSecret(mustJSON(snapshot.Directory.RemoteMCP), r.seed, r.invite, r.gateway.serverPub) {
+		t.Fatal("owner RPC metadata exposed private enrollment material")
+	}
+	return snapshot
+}
+
+func (r *sharedNativeJackRig) setSSHHostPin(t *testing.T, trusted bool) {
+	t.Helper()
+	current := r.snapshot(t)
+	pin := r.gateway.hostKey
+	if !trusted {
+		_, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal("could not create the wrong SSH pin fixture")
+		}
+		pin, err = ssh.NewPublicKey(private.Public())
+		clear(private)
+		if err != nil {
+			t.Fatal("could not encode the wrong SSH pin fixture")
+		}
+	}
+	encodedPin := string(ssh.MarshalAuthorizedKey(pin))
+	if err := r.manager.EditAt(current.Status.Database.Revision, func(v *vault.Vault) error {
+		target := v.Targets[v.Servers[r.sshServerID].Accounts["enroll"]]
+		target.HostKeys = []string{encodedPin}
+		return v.SetAccount(r.sshServerID, "enroll", target)
+	}); err != nil {
+		r.checkError(t, err)
+		t.Fatal("could not update the synthetic host-key pin")
+	}
+	if err := r.manager.Flush(r.ctx); err != nil {
+		r.checkError(t, err)
+		t.Fatal("could not flush the synthetic host-key pin")
+	}
+	current = r.snapshot(t)
+	r.revision = current.Status.Database.Revision
+}
+
+func (r *sharedNativeJackRig) enroll(t *testing.T, mode string) (ownerjack.Result, error) {
+	t.Helper()
+	clear(r.seed)
+	clear(r.invite)
+	seed, kid, err := ownerjack.NewSeed()
+	if err != nil {
+		t.Fatal("could not create a fresh enrollment seed")
+	}
+	r.seed, r.userKID = seed, kid
+	t.Cleanup(func() { clear(seed) })
+	rawInvite := make([]byte, 32)
+	if _, err := rand.Read(rawInvite); err != nil {
+		t.Fatal("could not create a single-use enrollment invite")
+	}
+	if mode == "persist" {
+		clear(r.auditSeed)
+		clear(r.auditInvite)
+		clear(r.auditInviteRaw)
+		r.auditSeed = append([]byte(nil), seed...)
+		r.auditInviteRaw = append([]byte(nil), rawInvite...)
+	}
+	r.invite = []byte(base64.RawURLEncoding.EncodeToString(rawInvite))
+	if mode == "persist" {
+		r.auditInvite = append([]byte(nil), r.invite...)
+	}
+	clear(rawInvite)
+	activeInvite := r.invite
+	t.Cleanup(func() { clear(activeInvite) })
+	r.gateway.begin(mode, string(r.invite))
+	provider := ownerjack.AttachedProvider{Accessor: r.accessor, Revision: r.revision}
+	result, enrollErr := ownerjack.Enroll(r.ctx, provider, ownerjack.EnrollmentConfig{
+		GatewayPort: r.gateway.port(), Audience: "native-owner-jack-audience", Name: "native-owner-profile",
+		Invite: append([]byte(nil), r.invite...), Seed: append([]byte(nil), r.seed...), ServerKey: append([]byte(nil), r.gateway.serverPub...),
+		SSHServerID: r.sshServerID, SSHAccount: "enroll", Timeout: 10 * time.Second,
+	})
+	r.checkError(t, enrollErr)
+	return result, enrollErr
+}
+
+func (r *sharedNativeJackRig) testAndPersistBinding(t *testing.T, ctx context.Context) {
+	t.Helper()
+	before := r.snapshot(t)
+	firstCipher, err := os.ReadFile(r.path)
+	if err != nil {
+		r.checkError(t, err)
+		t.Fatal("could not read the initial encrypted vault")
+	}
+	preSaveDigest := sha256.Sum256(firstCipher)
+	clear(firstCipher)
+	if preSaveDigest != before.CipherDigest {
+		t.Fatal("initial encrypted vault digest did not match the owner RPC snapshot")
+	}
+	binding := mcpdirectory.JackBinding{
+		ServerID: r.remoteServerID, AccountName: "owner-enrollment", Seed: append([]byte(nil), r.seed...),
+		UserKID: r.userKID, ServerKey: append([]byte(nil), r.gateway.serverPub...), ServerKID: jack.KeyID(r.gateway.serverPub),
+		Audience: "native-owner-jack-audience", Port: r.gateway.port(), SSHServerID: r.sshServerID,
+		SSHAccount: "enroll", Era: "legacy", Revision: 1, Generation: bytes.Repeat([]byte{0x54}, 16),
+	}
+	backend := r.remote.AtRevision(before.Status.Database.Revision).(interface {
+		AddMCPJackBinding(string, mcpdirectory.JackBinding) error
+	})
+	if err := backend.AddMCPJackBinding(r.accountID, binding); err != nil {
+		r.checkError(t, err)
+		t.Fatal("could not save the verified Jack binding")
+	}
+	clear(binding.Seed)
+	clear(binding.ServerKey)
+	pollErr := pollNativeJackDurability(ctx, r.accessor.client, before.Status.Database.Revision, r.seed, r.invite, r.gateway.serverPub)
+	if pollErr != nil {
+		r.checkError(t, pollErr)
+		t.Fatal("owner RPC binding snapshot did not become durable")
+	}
+	saved := r.snapshot(t)
+	r.savedRPCMetadata = mustJSON(saved.Directory.RemoteMCP)
+	if len(saved.Directory.RemoteMCP.JackBindings) != 1 || saved.Status.Database.SavedRevision != saved.Status.Database.Revision || saved.Status.Database.Revision != before.Status.Database.Revision+1 {
+		t.Fatal("saved RPC snapshot did not contain the exact new binding revision")
+	}
+	files, err := filepath.Glob(r.path + ".jack-binding-snapshot-*.ssjack.ktav")
+	if err != nil || len(files) != 1 {
+		t.Fatal("first Jack binding did not create exactly one recovery ciphertext")
+	}
+	backup, err := os.ReadFile(files[0])
+	if err != nil {
+		r.checkError(t, err)
+		t.Fatal("could not read Jack recovery ciphertext")
+	}
+	if sha256.Sum256(backup) != preSaveDigest || containsNativeJackSecret(backup, r.seed, r.invite, r.gateway.serverPub) {
+		clear(backup)
+		t.Fatal("Jack recovery ciphertext did not match the first-save digest")
+	}
+	clear(backup)
+	duplicate := mcpdirectory.JackBinding{
+		ServerID: r.remoteServerID, AccountName: "owner-enrollment", Seed: append([]byte(nil), r.seed...), UserKID: r.userKID,
+		ServerKey: append([]byte(nil), r.gateway.serverPub...), ServerKID: jack.KeyID(r.gateway.serverPub),
+		Audience: "native-owner-jack-audience", Port: r.gateway.port(), SSHServerID: r.sshServerID,
+		SSHAccount: "enroll", Era: "legacy", Revision: 1, Generation: bytes.Repeat([]byte{0x54}, 16),
+	}
+	if err := r.remote.AtRevision(saved.Status.Database.Revision).(interface {
+		AddMCPJackBinding(string, mcpdirectory.JackBinding) error
+	}).AddMCPJackBinding(r.accountID, duplicate); err == nil {
+		t.Fatal("second add for the same account was accepted")
+	} else {
+		r.checkError(t, err)
+	}
+	clear(duplicate.Seed)
+	clear(duplicate.ServerKey)
+	after := r.snapshot(t)
+	if after.Status.Database.Revision != saved.Status.Database.Revision || len(after.Directory.RemoteMCP.JackBindings) != 1 {
+		t.Fatal("duplicate add changed persisted binding count or revision")
+	}
+	if err := r.remote.Close(ctx); err != nil {
+		r.checkError(t, err)
+		t.Fatal("attached owner backend did not flush before reopen")
+	}
+	r.accessor.unlock.Close()
+	r.helperClosed = true
+	if err := r.service.Close(ctx); err != nil {
+		r.checkError(t, err)
+		t.Fatal("owner service did not stop before reopen")
+	}
+	r.serviceClosed = true
+	if err := r.manager.Close(ctx); err != nil {
+		r.checkError(t, err)
+		t.Fatal("owner manager did not close before reopen")
+	}
+	r.managerClosed = true
+	r.reopened, err = vault.Load(r.path, r.password)
+	r.checkError(t, err)
+	if err != nil {
+		t.Fatal("could not reopen the persisted production-KDF vault")
+	}
+	if !bytes.Equal(mustJSON(saved.Directory.RemoteMCP.JackBindings), mustJSON(r.reopened.RemoteMCP.Metadata().JackBindings)) {
+		t.Fatal("owner RPC binding summary differs from the persisted and reopened summary")
+	}
+	assertNativeJackBindingMetadata(t, r.reopened.RemoteMCP.Metadata(), r.accountID, r.remoteServerID, r.sshServerID, "enroll", "native-owner-jack-audience", r.gateway.port(), r.userKID, jack.KeyID(r.gateway.serverPub))
 }
 
 func TestNativeOwnerFullProfile(t *testing.T) {

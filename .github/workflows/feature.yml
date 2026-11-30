@@ -67,6 +67,22 @@ jobs:
           set -o pipefail
           go test -v -mod=readonly -p 1 -run '^TestNativeOwnerFullProfile$' -count=1 -timeout 600s ./internal/nativeownercheck | tee "$RUNNER_TEMP/native-owner.log"
           grep -q '^--- PASS: TestNativeOwnerFullProfile ' "$RUNNER_TEMP/native-owner.log"
+      - name: Native owner Jack enrollment with production KDF
+        if: steps.scope.outputs.nativeowner == 'true'
+        shell: bash
+        env:
+          SSJACK_TEST_FULL_KDF: '1'
+        run: |
+          set -o pipefail
+          go test -v -mod=readonly -p 1 -run '^TestNativeOwnerJackEnrollmentProfile$' -count=1 -timeout 900s ./internal/nativeownercheck | tee "$RUNNER_TEMP/native-owner-jack-enrollment.log"
+          grep -q '^--- PASS: TestNativeOwnerJackEnrollmentProfile ' "$RUNNER_TEMP/native-owner-jack-enrollment.log" || { echo 'Native owner Jack enrollment profile did not report PASS'; exit 1; }
+          for name in persist-reopen wrong-host-key-pin mismatched-admin mismatched-kid secret-redaction; do
+            grep -q -- "--- PASS: TestNativeOwnerJackEnrollmentProfile/$name " "$RUNNER_TEMP/native-owner-jack-enrollment.log" || { echo "Native owner Jack enrollment profile did not report PASS: $name"; exit 1; }
+          done
+          if grep -Eq '^[[:space:]]*--- SKIP: TestNativeOwnerJackEnrollmentProfile(/|[[:space:]]|$)' "$RUNNER_TEMP/native-owner-jack-enrollment.log"; then
+            echo 'Native owner Jack enrollment profile reported SKIP'
+            exit 1
+          fi
       - name: Native owner CLI helper with production KDF
         if: steps.scope.outputs.appstorecli == 'true'
         shell: bash
