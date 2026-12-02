@@ -984,8 +984,11 @@ func TestKeyTraceNamesSpecialKeysAndNeverTypedText(t *testing.T) {
 		"function key":   {tea.KeyPressMsg{Code: tea.KeyF1}, "key-f1"},
 		"modified fkey":  {tea.KeyPressMsg{Code: tea.KeyF1, Mod: tea.ModShift}, "key-shift+f1"},
 		"space":          {tea.KeyPressMsg{Code: ' ', Text: " "}, "space"},
-		"typed rune":     {tea.KeyPressMsg{Code: 'x', Text: "x"}, "rune"},
-		"composed text":  {tea.KeyPressMsg{Code: tea.KeyExtended, Text: "éx"}, "rune"},
+		"typed rune":     {tea.KeyPressMsg{Code: 'x', Text: "x"}, "rune-l"},
+		"typed digit":    {tea.KeyPressMsg{Code: '2', Text: "2"}, "rune-d"},
+		"typed symbol":   {tea.KeyPressMsg{Code: '$', Text: "$"}, "rune-p"},
+		"mixed text":     {tea.KeyPressMsg{Code: tea.KeyExtended, Text: "a1"}, "rune-m"},
+		"composed text":  {tea.KeyPressMsg{Code: tea.KeyExtended, Text: "éx"}, "rune-m"},
 		"shifted letter": {tea.KeyPressMsg{Code: 'q', Mod: tea.ModShift}, "key"},
 	} {
 		if got := keyTrace(tc.key); got != tc.want {

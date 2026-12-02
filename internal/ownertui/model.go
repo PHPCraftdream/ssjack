@@ -563,18 +563,20 @@ func keyEvent(name string) string {
 }
 
 // keyTrace is keyEvent for a key press, with two additions for the failure
-// trace: text-bearing keys are always "rune", and a special key that keyEvent
-// only classes as "key" (a lone modifier or function key a terminal reported)
-// keeps its fixed table name, for example "key-leftshift". Printable keys with
-// modifiers stay the bare class "key" so no typed character reaches the trace.
+// trace: text-bearing keys are "rune" plus the character class of their text
+// (see textClass), and a special key that keyEvent only classes as "key" (a lone
+// modifier or function key a terminal reported) keeps its fixed table name, for
+// example "key-leftshift". Printable keys with modifiers stay the bare class
+// "key" so no typed character reaches the trace.
 func keyTrace(key tea.KeyPressMsg) string {
+	if key.Text != "" && key.Text != " " {
+		return "rune-" + textClass(key.Text)
+	}
 	event := keyEvent(key.String())
 	if event != "key" {
 		return event
 	}
 	switch {
-	case key.Text != "" && key.Text != " ":
-		return "rune"
 	case key.Code == ' ':
 		return "space"
 	case key.Code <= unicode.MaxRune:
@@ -590,6 +592,31 @@ func keyTrace(key tea.KeyPressMsg) string {
 		return event
 	}
 	return event + "-" + name
+}
+
+// textClass names the character class of typed text for the failure trace: d
+// digits, l lower case, u upper case, p punctuation or symbols, s space, and m
+// for text of mixed classes. It never keeps the text itself.
+func textClass(text string) string {
+	class := ""
+	for _, r := range text {
+		next := "p"
+		switch {
+		case unicode.IsDigit(r):
+			next = "d"
+		case unicode.IsLower(r):
+			next = "l"
+		case unicode.IsUpper(r):
+			next = "u"
+		case unicode.IsSpace(r):
+			next = "s"
+		}
+		if class != "" && class != next {
+			return "m"
+		}
+		class = next
+	}
+	return class
 }
 
 // secretEvent names the outcome of a hidden secret read for the failure trace.
