@@ -104,7 +104,12 @@ func New(ctx context.Context, manager backend) *Model {
 	return &Model{ctx: ctx, backend: manager, at: location{screen: databaseScreen}}
 }
 
-func (m *Model) Init() tea.Cmd { return m.refresh() }
+// Init marks the start of the form in the failure trace: every later time counts
+// from it, so input that predates the first key of the test shows as an early burst.
+func (m *Model) Init() tea.Cmd {
+	m.note("ready")
+	return m.refresh()
+}
 
 func (m *Model) SetSecretReader(read func(int) ([]byte, error)) { m.readSecret = read }
 

@@ -963,6 +963,17 @@ func TestJackRemoveUsesTheTokenCapturedWhenConfirmationOpened(t *testing.T) {
 	}
 }
 
+func TestInitMarksFormStartAsTheTraceZero(t *testing.T) {
+	m := &Model{ctx: context.Background(), backend: &fakeBackend{}, ready: true, command: &ownercommand.State{}}
+	m.Init()
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	var cancel ownercommand.CancelError
+	if err := m.CommandResult(); !errors.As(err, &cancel) || !strings.HasPrefix(cancel.Trace, "ready@0,tab@") {
+		t.Fatalf("trace %q does not start at the form start", cancel.Trace)
+	}
+}
+
 func TestKeyTraceNamesSpecialKeysAndNeverTypedText(t *testing.T) {
 	for name, tc := range map[string]struct {
 		key  tea.KeyPressMsg

@@ -94,8 +94,9 @@ type traceEntry struct {
 	first, last int64
 }
 
-// Note records one event of a fixed vocabulary (key names, secret read start
-// and result) with the milliseconds since the first event. Identical
+// Note records one event of a fixed vocabulary (form start, key names, secret
+// read start and result) with the milliseconds since the first event, which is
+// the form start when the terminal model noted it. Identical
 // consecutive events merge into one entry. It keeps the last traceLimit
 // entries and never receives input text.
 func (s *State) Note(event string) {
