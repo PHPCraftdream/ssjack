@@ -79,7 +79,10 @@ Use arrows to navigate, Enter to select, Tab/Shift+Tab to focus fields or button
 and Escape to cancel or go back. Apply transfers owned input to a Bubble Tea
 command; Cancel clears it without calling the backend. For a secret field, the first
 Enter opens the hidden prompt; Enter again submits the entered value, including a
-blank value. Esc or Ctrl+C cancels without changing the stored value. The prompt
+blank value. Esc or Ctrl+C cancels without changing the stored value. Tab, Esc,
+an arrow or another control key in the middle of the value discards it and asks for
+Enter; everything typed before that Enter is discarded, so the rest of the value
+cannot reach the shell. Ctrl+C ends the prompt at once. The prompt
 uses a raw terminal reader because Ultraviolet hands out a slice into an internal
 reused buffer; a later batch may overwrite unread bytes (upstream #241). If a
 bounded input drain cannot complete, the model requests quit; this does not guarantee

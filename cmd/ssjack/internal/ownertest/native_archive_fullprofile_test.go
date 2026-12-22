@@ -344,7 +344,7 @@ func nativeArchiveCommand(t *testing.T, ctx context.Context, database, label str
 			trace.write(t, step.stage+"-open-secret-prompt", []byte{'\r'})
 			trace.expectText(t, lifetime, step.stage+"-secret-prompt", "Secret (hidden; Enter submits, Esc/Ctrl+C cancels):", "native archive command did not open the hidden secret prompt")
 			if len(step.value) == 1 && step.value[0] == '\x1b' {
-				trace.write(t, step.stage+"-cancel-secret-prompt", []byte{'\x1b'})
+				interruptNativeHiddenPrompt(t, trace, lifetime, step.stage+"-cancel-secret-prompt")
 				continue
 			}
 			input := append(bytes.Clone(step.value), '\r')
@@ -807,5 +807,19 @@ func verifyNativeMCP(t nativeKeeperReporter, selected *vault.Vault, sourceServer
 		}
 	} else if len(selected.RemoteMCP.Last) != 0 {
 		t.Fatal("native MCP-only selection invented an SSH Last context")
+	}
+}
+
+// interruptNativeHiddenPrompt cancels a hidden value midway and keeps typing;
+// the rest must be swallowed without echo until Enter.
+func interruptNativeHiddenPrompt(t *testing.T, trace *nativeTerminalTrace, ctx context.Context, stage string) {
+	t.Helper()
+	const rest = "synthetic-interrupted-rest"
+	trace.write(t, stage, []byte{'\x1b'})
+	trace.expectText(t, ctx, stage+"-interrupted", "Press Enter to continue:", "interrupted hidden prompt did not wait for Enter")
+	trace.write(t, stage+"-rest", []byte(rest+"\r"))
+	trace.wait(t, ctx, "interrupted hidden prompt did not end after Enter")
+	if trace.capture.Contains([]byte(rest)) {
+		trace.report(t).Error("the rest of an interrupted hidden value was echoed")
 	}
 }

@@ -794,7 +794,7 @@ func nativeOwnerCommandAcceptance(t *testing.T, diagnostics *testing.T, ctx cont
 			trace.write(t, "open-credential-secret-prompt", []byte{'\r'})
 			trace.expectText(t, lifetime, "credential-secret-prompt", "Secret (hidden; Enter submits, Esc/Ctrl+C cancels):", "native owner did not open the hidden credential prompt")
 			if mode == "cancel" {
-				trace.write(t, "cancel-credential-secret-prompt", []byte{'\x1b'})
+				interruptNativeHiddenPrompt(t, trace, lifetime, "cancel-credential-secret-prompt")
 			} else {
 				credentialInput := append(bytes.Clone(credential), '\r')
 				trace.write(t, "credential-secret-value", credentialInput)

@@ -2,6 +2,7 @@ package stdindrain
 
 import (
 	"errors"
+	"io"
 	"time"
 )
 
@@ -61,6 +62,24 @@ func Drain(idle time.Duration, max int, poll PollFunc, read ReadFunc) error {
 				return ErrDrain
 			}
 			return nil
+		}
+	}
+}
+
+// AwaitEnter discards raw input up to and including Enter or Ctrl+C, then runs
+// drain for the tail of a multi-line paste.
+func AwaitEnter(input io.Reader, drain func() error) error {
+	if input == nil || drain == nil {
+		return ErrDrain
+	}
+	var one [1]byte
+	defer clear(one[:])
+	for {
+		if _, err := io.ReadFull(input, one[:]); err != nil {
+			return ErrDrain
+		}
+		if one[0] == '\r' || one[0] == '\n' || one[0] == 0x03 {
+			return drain()
 		}
 	}
 }

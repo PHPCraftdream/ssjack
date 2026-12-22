@@ -96,3 +96,22 @@ func TestDrainConsumesRejectedInputBeforeResumedReader(t *testing.T) {
 	t.Run("escape", func(t *testing.T) { run(t, "\x1b"+sentinel, 1, "escape") })
 	t.Run("ctrl-c", func(t *testing.T) { run(t, "\x03"+sentinel, 1, "ctrl-c") })
 }
+
+func TestAwaitEnterKeepsTheRestOfAnInterruptedValueFromTheNextReader(t *testing.T) {
+	for _, end := range []string{"\r", "\n", "\x03"} {
+		input := bytes.NewBufferString("-rest\t\x1b[A-of-value" + end + "next")
+		drained := false
+		if err := AwaitEnter(input, func() error { drained = true; return nil }); err != nil || !drained {
+			t.Fatalf("AwaitEnter() error = %v, drained = %t", err, drained)
+		}
+		if input.String() != "next" {
+			t.Fatalf("AwaitEnter() left %q after %q", input.String(), end)
+		}
+	}
+	if err := AwaitEnter(bytes.NewBufferString("no end"), func() error { return nil }); err != ErrDrain {
+		t.Fatalf("AwaitEnter() error = %v at end of input, want %v", err, ErrDrain)
+	}
+	if err := AwaitEnter(bytes.NewBufferString("\r"), func() error { return ErrDrain }); err != ErrDrain {
+		t.Fatal("a failed tail drain was ignored")
+	}
+}

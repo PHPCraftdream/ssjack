@@ -174,6 +174,12 @@ func (c *secretExec) Run() error {
 		return errors.New("failed to read secret")
 	}
 	value, err := read(c.limit)
+	var cancel secretCancelError
+	if c.read == nil && errors.As(err, &cancel) && cancel.midLine() {
+		if awaitErr := finishInterruptedLine(output); awaitErr != nil {
+			err = awaitErr
+		}
+	}
 	if _, writeErr := fmt.Fprintln(output); err == nil {
 		err = writeErr
 	}
@@ -254,6 +260,21 @@ type secretCancelError struct{ reason string }
 
 func (e secretCancelError) Error() string        { return errSecretCancelled.Error() }
 func (e secretCancelError) Is(target error) bool { return target == errSecretCancelled }
+
+// midLine reports that the person may still be typing the value.
+func (e secretCancelError) midLine() bool { return e.reason != "ctrl-c" && e.reason != "utf8" }
+
+// finishInterruptedLine keeps the rest of an interrupted value away from the
+// shell or the form that reads the terminal next.
+func finishInterruptedLine(output io.Writer) error {
+	if _, err := fmt.Fprint(output, "\r\nInput interrupted and discarded. Press Enter to continue: "); err != nil {
+		return errSecretDrainFailed
+	}
+	if err := stdindrain.AwaitEnter(os.Stdin, stdindrain.DrainStdin); err != nil {
+		return errSecretDrainFailed
+	}
+	return nil
+}
 
 func failSecretDrain(reason string) ([]byte, error) {
 	if err := stdindrain.DrainStdin(); err != nil {
