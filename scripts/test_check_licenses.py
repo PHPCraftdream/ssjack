@@ -12,7 +12,7 @@ class AuditTests(unittest.TestCase):
     def setUp(self):
         self.policy = {
             "modules": {"example.org/dep": {"version": "v1", "license_file": "LICENSE", "source_sha256": hashlib.sha256(b"MIT").hexdigest(), "license_sha256": h("MIT"), "source": "https://example.org/LICENSE", "source_review": "verified", "notice_heading": "Example"}},
-            "toolchain": {"LICENSE": {"source_sha256": hashlib.sha256(b"Go").hexdigest(), "sha256": h("Go"), "source": "https://github.com/golang/go/blob/go1.26.0/LICENSE", "source_review": "verified", "notice_heading": "Runtime"}, "PATENTS": {"source_sha256": hashlib.sha256(b"Patent").hexdigest(), "sha256": h("Patent"), "source": "https://github.com/golang/go/blob/go1.26.0/PATENTS", "source_review": "verified", "notice_heading": "Patent"}},
+            "toolchain": {"LICENSE": {"source_sha256": hashlib.sha256(b"Go").hexdigest(), "sha256": h("Go"), "source": "https://github.com/golang/go/blob/go1.26.12/LICENSE", "source_review": "verified", "notice_heading": "Runtime"}, "PATENTS": {"source_sha256": hashlib.sha256(b"Patent").hexdigest(), "sha256": h("Patent"), "source": "https://github.com/golang/go/blob/go1.26.12/PATENTS", "source_review": "verified", "notice_heading": "Patent"}},
             "embedded": {"LICENSE-MIT": {"kind": "file", "sha256": h("project")}},
             "factual_source_review": "verified",
             "legal_review": "required-not-asserted",
@@ -115,7 +115,7 @@ class AuditTests(unittest.TestCase):
     def test_rejects_missing_toolchain_entries_or_text(self):
         del self.policy["toolchain"]["PATENTS"]
         with self.assertRaises(ValueError): self.check()
-        self.policy["toolchain"]["PATENTS"] = {"source_sha256": hashlib.sha256(b"Patent").hexdigest(), "sha256": h("Patent"), "source": "https://github.com/golang/go/blob/go1.26.0/PATENTS", "source_review": "verified", "notice_heading": "Patent"}
+        self.policy["toolchain"]["PATENTS"] = {"source_sha256": hashlib.sha256(b"Patent").hexdigest(), "sha256": h("Patent"), "source": "https://github.com/golang/go/blob/go1.26.12/PATENTS", "source_review": "verified", "notice_heading": "Patent"}
         self.licenses["toolchain:PATENTS"] = "Patent"
         with self.assertRaises(ValueError): self.check("## Example\n```text\nMIT\n```\n## Runtime\n```text\nGo\n```\n## Patent\n```text\nwrong\n```")
 
@@ -147,6 +147,13 @@ class AuditTests(unittest.TestCase):
         self.embeds = {"LICENSE-MIT"}
         self.embedded["LICENSE-MIT"] = "changed"
         with self.assertRaises(ValueError): self.check()
+
+    def test_toolchain_source_of_another_go_release_is_rejected(self):
+        for entry in self.policy["toolchain"].values():
+            entry["source"] = entry["source"].replace("go1.26.12", "go1.26.0")
+        with self.assertRaisesRegex(ValueError, "pinned Go release"):
+            self.check()
+
 
 if __name__ == "__main__":
     unittest.main()

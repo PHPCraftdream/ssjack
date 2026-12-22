@@ -54,7 +54,7 @@ class DeliveryScopedCIGating(unittest.TestCase):
         workflow = FULL.read_text(encoding="utf-8")
         self.assertIn("Verify CI selection regressions", workflow)
         self.assertRegex(workflow, r"(?s)  scoped-appstore:.*?run:\s*python3 scripts/ci/appstore/appstore_scoped\.py")
-        self.assertRegex(workflow, r"(?s)  delivery-root:\n    name: Root confidential-delivery acceptance\n    runs-on: ubuntu-latest\n    container:\n      image: golang:1.26.0\n      options: --user 0\n    steps:.*?run:\s*\|\n\s*git config --global --add safe\.directory \"\$GITHUB_WORKSPACE\"\n\s*python3 scripts/ci/delivery/delivery_scoped\.py")
+        self.assertRegex(workflow, r"(?s)  delivery-root:\n    name: Root confidential-delivery acceptance\n    runs-on: ubuntu-latest\n    container:\n      image: golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3\n      options: --user 0\n    steps:.*?run:\s*\|\n\s*git config --global --add safe\.directory \"\$GITHUB_WORKSPACE\"\n\s*python3 scripts/ci/delivery/delivery_scoped\.py")
         self.assertIn("apt-get update", workflow)
         self.assertIn("apt-get install -y python3", workflow)
 

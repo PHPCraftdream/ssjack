@@ -23,7 +23,7 @@ class FullTriggerTests(unittest.TestCase):
         full = job(self.feature, "full")
         self.assertEqual(re.search(r"^    if: (.+)$", full, re.M).group(1),
                          "${{ " + PREDICATE + " }}")
-        for name in ("impacted", "licenses"):
+        for name in ("impacted", "licenses", "govulncheck"):
             block = job(self.feature, name)
             self.assertEqual(re.search(r"^    if: (.+)$", block, re.M).group(1),
                              "${{ !(" + PREDICATE + ") }}")

@@ -123,6 +123,27 @@ function Assert-Ssjack([string]$Path) {
     }
 }
 
+function Show-SharedWriteWarning([string]$Directory) {
+    # Everyone, Authenticated Users, Users; matched by SID because names are localized.
+    $shared = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545')
+    # Create, append, delete, change permissions/owner, generic write/all.
+    $writeMask = 0x500D0046
+    try {
+        $rules = (Get-Acl -LiteralPath $Directory).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        $found = @($rules | Where-Object {
+            $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+            $shared -contains $_.IdentityReference.Value -and
+            (([int]$_.FileSystemRights) -band $writeMask) -ne 0
+        } | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    } catch {
+        Write-Warning "Could not inspect permissions of $Directory"
+        return
+    }
+    if ($found.Count -gt 0) {
+        Write-Warning "Other users can write to $Directory ($($found -join ', ')) and could replace ssjack.exe. Prefer a directory inside your user profile."
+    }
+}
+
 function Add-UserPath([string]$Directory) {
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     $entries = @()
@@ -200,6 +221,7 @@ try {
     } else {
         [IO.Directory]::CreateDirectory($InstallDir) | Out-Null
     }
+    Show-SharedWriteWarning $InstallDir
     if (Test-Path -LiteralPath $target) { Assert-RegularFile $target }
     $lockPath = Join-Path $InstallDir '.ssjack-install.lock'
     if (Test-Path -LiteralPath $lockPath) { Assert-RegularFile $lockPath }

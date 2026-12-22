@@ -32,7 +32,7 @@ def validate(inventories, notices, policy, license_texts, embedded_texts, embed_
     if set(policy["toolchain"]) != {"LICENSE", "PATENTS"}:
         raise ValueError("toolchain policy must explicitly include LICENSE and PATENTS")
     for name, entry in policy["toolchain"].items():
-        if entry.get("source") != f"https://github.com/golang/go/blob/go1.26.0/{name}":
+        if entry.get("source") != f"https://github.com/golang/go/blob/go1.26.12/{name}":
             raise ValueError(f"toolchain source does not match pinned Go release: {name}")
     actual = {}
     for inv in inventories:

@@ -627,13 +627,13 @@ SOFTWARE.
 
 These components have the same Go Authors license text, reproduced once below:
 
-- Go standard library/runtime, go1.26.0: https://github.com/golang/go/blob/go1.26.0/LICENSE
-- golang.org/x/crypto v0.53.0: https://github.com/golang/crypto/blob/v0.53.0/LICENSE
+- Go standard library/runtime, go1.26.12: https://github.com/golang/go/blob/go1.26.12/LICENSE
+- golang.org/x/crypto v0.56.0: https://github.com/golang/crypto/blob/v0.56.0/LICENSE
 - golang.org/x/oauth2 v0.35.0: https://github.com/golang/oauth2/blob/v0.35.0/LICENSE
-- golang.org/x/sync v0.21.0: https://github.com/golang/sync/blob/v0.21.0/LICENSE
-- golang.org/x/sys v0.46.0: https://github.com/golang/sys/blob/v0.46.0/LICENSE
-- golang.org/x/term v0.44.0: https://github.com/golang/term/blob/v0.44.0/LICENSE
-- golang.org/x/text v0.38.0: https://github.com/golang/text/blob/v0.38.0/LICENSE
+- golang.org/x/sync v0.22.0: https://github.com/golang/sync/blob/v0.22.0/LICENSE
+- golang.org/x/sys v0.47.0: https://github.com/golang/sys/blob/v0.47.0/LICENSE
+- golang.org/x/term v0.45.0: https://github.com/golang/term/blob/v0.45.0/LICENSE
+- golang.org/x/text v0.41.0: https://github.com/golang/text/blob/v0.41.0/LICENSE
 - golang.org/x/time v0.15.0: https://github.com/golang/time/blob/v0.15.0/LICENSE
 
 ```text
@@ -666,7 +666,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-The Go runtime and the six Go extended libraries that carry a PATENTS file above also ship this identical additional grant. Sources: https://github.com/golang/sync/blob/v0.21.0/PATENTS, https://github.com/golang/go/blob/go1.26.0/PATENTS, https://github.com/golang/crypto/blob/v0.53.0/PATENTS, https://github.com/golang/sys/blob/v0.46.0/PATENTS, https://github.com/golang/term/blob/v0.44.0/PATENTS, https://github.com/golang/text/blob/v0.38.0/PATENTS, and https://github.com/golang/time/blob/v0.15.0/PATENTS (golang.org/x/oauth2 ships LICENSE only). The cached x/text v0.38.0 module LICENSE and PATENTS bytes match the recorded hashes; pinned upstream LICENSE and PATENTS bytes and the sum.golang.org module checksum were independently compared (see docs/LICENSE-COMPLIANCE.md). The archived notice blocks are checked against these source digests by CI; factual source matching is not legal approval.
+The Go runtime and the six Go extended libraries that carry a PATENTS file above also ship this identical additional grant. Sources: https://github.com/golang/sync/blob/v0.22.0/PATENTS, https://github.com/golang/go/blob/go1.26.12/PATENTS, https://github.com/golang/crypto/blob/v0.56.0/PATENTS, https://github.com/golang/sys/blob/v0.47.0/PATENTS, https://github.com/golang/term/blob/v0.45.0/PATENTS, https://github.com/golang/text/blob/v0.41.0/PATENTS, and https://github.com/golang/time/blob/v0.15.0/PATENTS (golang.org/x/oauth2 ships LICENSE only). The cached x/text v0.41.0 module LICENSE and PATENTS bytes match the recorded hashes; pinned upstream LICENSE and PATENTS bytes and the sum.golang.org module checksum were independently compared (see docs/LICENSE-COMPLIANCE.md). The archived notice blocks are checked against these source digests by CI; factual source matching is not legal approval.
 
 
 ```text

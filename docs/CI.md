@@ -43,6 +43,29 @@ file/process dependencies. Unknown non-document inputs broaden selection; any
 new runtime relationship not represented by these edges must be added explicitly
 or conservatively broadened. Feature checks are not a claim of full readiness.
 
+## Vulnerability scan
+
+The `govulncheck` job runs a pinned `golang.org/x/vuln` release on every feature revision and in the full workflow, once per release operating system (`GOOS` linux, windows, darwin). It fails on a vulnerability reachable from non-test code. The vulnerability database is live, so an unchanged revision can start failing after a new advisory; fix it by updating the affected Go release or module.
+
+## Pinned inputs
+
+Actions are pinned to full commit SHAs with the release in a trailing comment; container images are pinned by digest. Update the SHA/digest and the comment together. No Dependabot configuration updates them. Checkouts do not persist the workflow token.
+
+## Verifying an untrusted commit
+
+Do not check someone else's commit with `--ref main` (or any branch you work from): the run executes that code with the dispatch ref's cache scope, so it can leave poisoned caches that later `main` and release runs restore. Prefer a pull request from the fork, whose caches stay isolated. Otherwise dispatch from a disposable branch created at a trusted commit:
+
+```sh
+git push origin origin/main:refs/heads/verify-external
+gh workflow run ci.yml --ref verify-external -f source_ref=<external-commit-sha>
+# after the run has finished
+gh cache list --ref refs/heads/verify-external
+gh cache delete <cache-id>
+git push origin --delete verify-external
+```
+
+Delete every listed cache, and never reuse that branch for other work. Review changes to workflows and CI scripts before running them at all.
+
 ## End of sprint / release
 
 At sprint completion, include `[ci:full]` in the pushed HEAD commit message.

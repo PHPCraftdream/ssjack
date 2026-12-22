@@ -63,7 +63,7 @@ def main():
         for path in stage.iterdir():
             os.chmod(path, 0o755)
         PHASE = "pull-image"
-        image = "python:3.13-slim"
+        image = "python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534"
         invoke(["docker", "pull", image])
         envs = ("PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "LC_ALL=C.UTF-8",
                 "GITHUB_SHA=" + sha, "GITHUB_RUN_ID=" + run_id)

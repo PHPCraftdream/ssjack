@@ -52,7 +52,7 @@ class DeclarativeScopedSelectionTests(unittest.TestCase):
         self.assertIn("python3 scripts/ci/declarative/text_adapter_scoped.py", section)
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         root_delivery = ci.split("  delivery-root:\n", 1)[1].split("  full-profile:\n", 1)[0]
-        self.assertIn("container:\n      image: golang:1.26.0", root_delivery)
+        self.assertIn("container:\n      image: golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3", root_delivery)
         self.assertIn("python3 scripts/ci/declarative/text_adapter_scoped.py", root_delivery)
         runner = (ROOT / "scripts/ci/declarative/text_adapter_scoped.py").read_text(encoding="utf-8")
         self.assertIn("os.geteuid() != 0", runner)

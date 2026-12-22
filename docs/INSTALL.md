@@ -15,9 +15,11 @@ Windows, from a reviewed checkout:
 The default is `%LOCALAPPDATA%\Programs\ssjack\bin`, added to the **current user's** persistent PATH and current session. This makes `ssjack` available from other application directories, without Administrator rights. For a different directory:
 
 ```powershell
-.\build.ps1 -InstallDir 'C:\Tools\ssjack\bin'
+.\build.ps1 -InstallDir (Join-Path $env:LOCALAPPDATA 'Tools\ssjack\bin')
 .\build.ps1 -Help
 ```
+
+Keep the executable in a directory only you (and administrators) can write. A new folder at a drive root, a shared data folder or `C:\Users\Public` is often writable by other local users, who could then replace `ssjack.exe` and capture your vault password. `install.ps1` (and therefore `build.ps1`) warns, without failing, when the installation directory grants write access to `Everyone`, `Users` or `Authenticated Users`. The warning checks only that directory and these three groups; it is not a complete permission audit.
 
 `-NoPathUpdate` suppresses PATH changes (used by CI). An all-users protected destination requires an already authorized elevated terminal and separately provisioned machine PATH; the script never self-elevates or changes machine PATH.
 
@@ -57,6 +59,20 @@ sh ./install.sh --candidate /absolute/path/to/ssjack --sha256 VERIFIED_SHA256 --
 Local mode requires a 64-hex checksum and cannot be combined with a release version. It makes no network requests. The checksum must be anchored in a trusted artifact verification step; merely hashing an arbitrary untrusted download does not establish publisher identity. Save/review installer code separately from downloaded payloads, and do not run an interpreter from inside an untrusted extraction directory.
 
 Release mode retains the existing HTTPS-only binary/manifest download and strict asset/checksum rules described in [RELEASES.md](RELEASES.md). Supported platforms remain Windows, Linux and macOS on amd64/arm64.
+
+## Verifying a downloaded release
+
+Releases carry a GitHub artifact attestation for every binary and for `SHA256SUMS`. With an authenticated [GitHub CLI](https://cli.github.com/), verify a downloaded asset before running or installing it:
+
+```sh
+gh attestation verify ./ssjack_linux_amd64 \
+  --repo PHPCraftdream/ssjack \
+  --signer-workflow PHPCraftdream/ssjack/.github/workflows/release.yml \
+  --source-ref refs/tags/v1.2.3 \
+  --deny-self-hosted-runners
+```
+
+Replace the asset name and tag. A non-zero exit means: do not use the file. To pin the exact reviewed commit, add `--source-digest <40-hex-commit>`. The installers do not run this check; download the asset and `SHA256SUMS`, verify them, then install with `--candidate`/`-CandidatePath`. The attestation shows which repository workflow and commit produced the bytes. It does not show that the source is safe, and it does not protect against someone who controls the repository itself.
 
 ## Publication and recovery
 

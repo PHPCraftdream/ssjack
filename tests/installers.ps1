@@ -133,6 +133,25 @@ try {
     Install $latest -Latest
     Assert ((Hash (Join-Path $latest 'ssjack.exe')) -eq (Hash $Fixture)) 'Latest release fixture was not installed.'
 
+    $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    foreach ($case in @(
+            @{ Name = 'private'; Sid = ''; Rights = ''; Warns = $false },
+            @{ Name = 'users-read'; Sid = 'S-1-5-32-545'; Rights = 'RX'; Warns = $false },
+            @{ Name = 'everyone'; Sid = 'S-1-1-0'; Rights = 'M'; Warns = $true },
+            @{ Name = 'users'; Sid = 'S-1-5-32-545'; Rights = 'M'; Warns = $true },
+            @{ Name = 'authenticated'; Sid = 'S-1-5-11'; Rights = 'M'; Warns = $true })) {
+        $directory = Join-Path $temporary ('acl-' + $case.Name)
+        [IO.Directory]::CreateDirectory($directory) | Out-Null
+        $grants = @("*${userSid}:(OI)(CI)F")
+        if ($case.Sid) { $grants += "*$($case.Sid):(OI)(CI)$($case.Rights)" }
+        & icacls.exe $directory /inheritance:r /grant:r $grants | Out-Null
+        Assert ($LASTEXITCODE -eq 0) "Could not prepare the ACL fixture: $($case.Name)"
+        $output = @(& $installer -Version 'v0.0.0-test' -InstallDir $directory -NoPathUpdate 3>&1)
+        $warned = @($output | Where-Object { $_ -is [Management.Automation.WarningRecord] -and $_.Message -like 'Other users can write to *' }).Count -gt 0
+        Assert ($warned -eq $case.Warns) "Unexpected shared-write warning result: $($case.Name)"
+        Assert ((Hash (Join-Path $directory 'ssjack.exe')) -eq (Hash $Fixture)) "Installation did not proceed: $($case.Name)"
+    }
+
     $localRequests = $fixtureState.Requests
     & (Join-Path $PSScriptRoot 'installers-local.ps1') -Installer $installer -Fixture $Fixture -Directory $temporary
     Assert ($fixtureState.Requests -eq $localRequests) 'Local candidate tests made network requests.'

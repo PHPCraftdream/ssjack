@@ -50,12 +50,23 @@ Select an explicit existing release with `--version <tag>` on Unix or `-Version 
 
 `.github/workflows/release.yml` runs only through an explicit `workflow_dispatch` action. It accepts an **existing** version tag and a `publish` boolean that defaults to `false`.
 
-1. Validate the tag and check out the existing ref.
-2. Run the reusable CI workflow against that ref: formatting, native CLI build/help, platform tests, and Linux race detection.
-3. Cross-build all six executables in GitHub runners with `CGO_ENABLED=0`.
+1. Validate the tag and resolve it once to a commit SHA. Every later job, including the reusable CI call, checks out that SHA.
+2. Run the reusable CI workflow against that commit: formatting, native CLI build/help, platform tests, Linux race detection, and the vulnerability scan.
+3. Cross-build all six executables in GitHub runners with `CGO_ENABLED=0` and without a restored Go cache.
 4. Verify the exact asset set and generate `SHA256SUMS`.
 5. Retain the build as GitHub Actions artifacts for seven days.
-6. Only when explicitly selected, publish a new GitHub Release using `--verify-tag`. Existing releases are not overwritten. Hyphenated versions are marked prerelease.
+6. Only when explicitly selected, create a GitHub artifact attestation for the binaries and `SHA256SUMS`.
+7. Confirm the tag (annotated or lightweight) still points to the resolved commit, then publish a new GitHub Release using `--verify-tag`. Existing releases are not overwritten. Hyphenated versions are marked prerelease.
+
+Publication must be dispatched on the tag itself, so that the attestation records the released tag and commit:
+
+```sh
+gh workflow run release.yml --ref v1.2.3 -f tag=v1.2.3 -f publish=true
+```
+
+In the Actions UI, select the same tag under "Use workflow from". A publishing run dispatched from a branch fails in the first job. A dry run (`publish=false`) may be dispatched from a branch. The tag must contain this version of the workflow. The final tag check cannot be atomic with release creation; a repository ruleset that forbids moving `v*` tags closes that gap.
+
+To verify an attestation, see [INSTALL.md](INSTALL.md#verifying-a-downloaded-release).
 
 Writing the workflow does not authorize the assistant to execute publication. Tags, release creation, source commits/pushes, and a global install still require the applicable user authorization and tool permissions. Never bypass a rejected public upload with another API or a private-then-public conversion.
 
