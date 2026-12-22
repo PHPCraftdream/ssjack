@@ -35,7 +35,7 @@ func TestExtractionRefusals(t *testing.T) {
 		{"control character", []tarEntry{regEntry("a\x01b", 5)}, transfercore.ClassRefusedPath, defaults, ""},
 		{"forbidden control directory", []tarEntry{regEntry(".git/config", 5)}, transfercore.ClassRefusedPath, defaults, ".git"},
 		{"forbidden autostart file", []tarEntry{regEntry(".mcp.json", 5)}, transfercore.ClassRefusedPath, defaults, ".mcp"},
-		{"forbidden folded directory", []tarEntry{regEntry(".\u017fsh/config", 5)}, transfercore.ClassRefusedPath, defaults, "config"},
+		{"forbidden folded directory", []tarEntry{{Header: &tar.Header{Name: ".\u017fsh/config", Mode: 0644, Size: 5, Format: tar.FormatPAX}, Body: []byte("xxxxx")}}, transfercore.ClassRefusedPath, defaults, "config"},
 		{"symlink entry", []tarEntry{{Header: &tar.Header{Name: "lnk", Typeflag: tar.TypeSymlink, Linkname: "elsewhere", Format: tar.FormatUSTAR}}}, transfercore.ClassRefusedPath, defaults, "lnk"},
 		{"hard link entry", []tarEntry{{Header: &tar.Header{Name: "lnk", Typeflag: tar.TypeLink, Linkname: "elsewhere", Format: tar.FormatUSTAR}}}, transfercore.ClassRefusedPath, defaults, "lnk"},
 		{"char device", []tarEntry{{Header: &tar.Header{Name: "dev", Typeflag: tar.TypeChar, Format: tar.FormatUSTAR}}}, transfercore.ClassRefusedPath, defaults, "dev"},

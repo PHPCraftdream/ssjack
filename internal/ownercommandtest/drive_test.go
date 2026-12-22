@@ -64,6 +64,9 @@ func secretEntry(t *testing.T, m *ownertui.Model, value string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// Another hidden field may already be entered, so wait for the focused row.
+	label, _, _ := strings.Cut(selected(m), ": ")
+	entered := "> " + label + ": <hidden; entered>"
 	output := &terminalmodel.Output{}
 	release := make(chan struct{})
 	m.SetSecretReader(func(int) ([]byte, error) {
@@ -103,7 +106,7 @@ func secretEntry(t *testing.T, m *ownertui.Model, value string) {
 	}
 	close(release)
 	if flakediag.WaitFor(t, "secret-entry form to render its masked completion", 3*time.Second, func() (string, bool) {
-		matched := strings.Contains(output.String(), "<hidden; entered>")
+		matched := strings.Contains(output.String(), entered)
 		return "masked=" + strconv.FormatBool(matched), matched
 	}) != "masked=true" {
 		stop()

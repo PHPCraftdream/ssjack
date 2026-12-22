@@ -43,6 +43,6 @@
     "plugins/ssjack-ui/hooks/hooks.json": {"kind": "file", "sha256": "cb00289411841ac04db5314d4b9f838a1a1527019adc3aedd9155550cf729c23"},
     "plugins/ssjack-ui/hooks/register.tsx": {"kind": "file", "sha256": "cfe4ae23aeb6e29fc5d2b856bf17a5513193a726dd56cba67a5e821afb627a57"},
     "plugins/ssjack-ui/hooks/lifecycle.ts": {"kind": "file", "sha256": "69ed7250185cc97f0413cc3312d659622f51a5ad766c022b4a0f12ac6a277701"},
-    "plugins/ssjack-ui/hooks/format.ts": {"kind": "file", "sha256": "4c019325b5f1977a20137133e3b04120c9f02cb6db383e44127081dd919761a4"}
+    "plugins/ssjack-ui/hooks/format.ts": {"kind": "file", "sha256": "15758179ad0573b336b6044630b77e7449745fca2c821bd0d273cb0bfadfb529"}
   }
 }
