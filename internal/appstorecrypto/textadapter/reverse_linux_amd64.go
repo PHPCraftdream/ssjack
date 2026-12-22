@@ -5,9 +5,7 @@ package textadapter
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
-	"hash"
 	"io"
 	"slices"
 	"sync"
@@ -58,42 +56,76 @@ func (w *reverseCapture) seal() (int, bool) {
 	return w.length, w.overflow
 }
 
-// knownValueSink forwards through the output guard and records whether the
-// guard masked anything, so known values never reach the sink unmasked.
-type knownValueSink struct {
-	guard        *outputguard.Writer
-	seen, passed hash.Hash
-}
-
-func newKnownValueSink(snapshot *outputguard.Snapshot, output io.Writer) (*knownValueSink, error) {
-	sink := &knownValueSink{seen: sha256.New(), passed: sha256.New()}
-	var err error
-	if sink.guard, err = outputguard.NewWriter(snapshot, io.MultiWriter(sink.passed, output)); err != nil {
-		return nil, delivery.ErrDelivery
-	}
-	return sink, nil
-}
-
-func (s *knownValueSink) Write(data []byte) (int, error) {
-	_, _ = s.seen.Write(data)
-	return s.guard.Write(data)
-}
-
-// finish releases the delayed tail and reports that nothing was masked.
-func (s *knownValueSink) finish() bool {
-	return s.guard.Close() == nil && bytes.Equal(s.seen.Sum(nil), s.passed.Sum(nil))
-}
-
-func containsKnownValue(snapshot *outputguard.Snapshot, text []byte) bool {
+// containsKnownValue reports a guard match once the delayed tail is resolved;
+// a guard failure counts as a match.
+func containsKnownValue(snapshot *outputguard.Snapshot, parts ...[]byte) bool {
 	if snapshot == nil {
 		return false
 	}
-	sink, err := newKnownValueSink(snapshot, io.Discard)
+	guard, err := outputguard.NewWriter(snapshot, io.Discard)
 	if err != nil {
 		return true
 	}
-	_, err = sink.Write(text)
-	return !sink.finish() || err != nil
+	for _, part := range parts {
+		if _, err := guard.Write(part); err != nil {
+			return true
+		}
+	}
+	return guard.Close() != nil || guard.Matched()
+}
+
+const heldChunk = 32 << 10
+
+// heldText keeps a whole result in wipeable chunks that never move.
+type heldText struct{ chunks [][]byte }
+
+func (h *heldText) Write(data []byte) (int, error) {
+	n := len(data)
+	for len(data) != 0 {
+		if len(h.chunks) == 0 || len(h.chunks[len(h.chunks)-1]) == heldChunk {
+			h.chunks = append(h.chunks, make([]byte, 0, heldChunk))
+		}
+		last := &h.chunks[len(h.chunks)-1]
+		copied := copy((*last)[len(*last):cap(*last)], data)
+		*last = (*last)[:len(*last)+copied]
+		data = data[copied:]
+	}
+	return n, nil
+}
+
+func (h *heldText) reader() io.Reader {
+	readers := make([]io.Reader, len(h.chunks))
+	for i, chunk := range h.chunks {
+		readers[i] = bytes.NewReader(chunk)
+	}
+	return io.MultiReader(readers...)
+}
+
+func (h *heldText) wipe() {
+	for _, chunk := range h.chunks {
+		clear(chunk)
+	}
+	h.chunks = nil
+}
+
+// release writes nothing unless the whole result and both checks pass.
+func (h *heldText) release(ctx context.Context, output io.Writer, refs []appstoreref.Ref, known *outputguard.Snapshot, check, final func() error) error {
+	if _, err := appstoretextstream.ValidateTemplate(ctx, h.reader(), refs, appstoretextstream.MaxBytes); err != nil {
+		return delivery.ErrDelivery
+	}
+	if containsKnownValue(known, h.chunks...) || ctx.Err() != nil || check() != nil || final() != nil {
+		return delivery.ErrDelivery
+	}
+	for _, chunk := range h.chunks {
+		if ctx.Err() != nil {
+			return delivery.ErrDelivery
+		}
+		if n, err := output.Write(chunk); err != nil || n != len(chunk) {
+			return delivery.ErrDelivery
+		}
+		clear(chunk)
+	}
+	return nil
 }
 
 func optionalReferences(grant declarativeauthority.TextAdapterGrant) []bool {
@@ -297,9 +329,10 @@ func (c *TextAdapter) ReverseCopy(ctx context.Context, operationID, file string)
 	return ReverseTextOutcome{Status: delivery.DeliveryReceived, Text: transformed}
 }
 
-// ReverseCopyStream writes tentative reference-only bytes. The caller must not
-// publish them unless the returned outcome is received. Closing output must
-// unblock Write; ownership transfers to this call, including refusal paths.
+// ReverseCopyStream holds the whole reference-only result and writes it only
+// after all final checks. The caller must not publish it unless the returned
+// outcome is received. Closing output must unblock Write; ownership transfers to
+// this call, including refusal paths.
 func (c *TextStreamAdapter) ReverseCopyStream(ctx context.Context, operationID, file string, output io.WriteCloser) delivery.DeliveryOutcome {
 	withheld := delivery.DeliveryOutcome{Status: delivery.DeliveryWithheld}
 	if output != nil {
@@ -350,16 +383,16 @@ func (c *TextStreamAdapter) ReverseCopyStream(ctx context.Context, operationID, 
 	if selection.check(opctx) != nil {
 		return withheld
 	}
-	outcome := runReverseTextStream(opctx, base.runner, base.grant.Profile, base.grant.Command, output, selection.mappings, optionalReferences(base.grant), known, func() error { return base.check(opctx) })
+	outcome := runReverseTextStream(opctx, base.runner, base.grant.Profile, base.grant.Command, output, selection.mappings, optionalReferences(base.grant), known, func() error { return base.check(opctx) }, func() error { return selection.check(opctx) })
 	if outcome.Status == delivery.DeliveryReceived && selection.check(opctx) != nil {
 		return delivery.DeliveryOutcome{Status: delivery.DeliveryUnknown}
 	}
 	return outcome
 }
 
-func runReverseTextStream(ctx context.Context, runner TextAdapterRunner, profile, command string, output io.WriteCloser, mappings []appstoretext.Mapping, optional []bool, known *outputguard.Snapshot, check func() error) delivery.DeliveryOutcome {
+func runReverseTextStream(ctx context.Context, runner TextAdapterRunner, profile, command string, output io.WriteCloser, mappings []appstoretext.Mapping, optional []bool, known *outputguard.Snapshot, check, final func() error) delivery.DeliveryOutcome {
 	withheld := delivery.DeliveryOutcome{Status: delivery.DeliveryWithheld}
-	if ctx == nil || runner == nil || output == nil || check == nil || ctx.Err() != nil || check() != nil {
+	if ctx == nil || runner == nil || output == nil || check == nil || final == nil || ctx.Err() != nil || check() != nil {
 		return withheld
 	}
 	probe, err := appstoretext.Replace(nil, mappings, true)
@@ -377,17 +410,14 @@ func runReverseTextStream(ctx context.Context, runner TextAdapterRunner, profile
 	pipeline, cancel := context.WithCancel(ctx)
 	defer cancel()
 	rawR, rawW := io.Pipe()
-	textR, textW := io.Pipe()
 	defer rawR.Close()
 	defer rawW.Close()
-	defer textR.Close()
-	defer textW.Close()
+	held := &heldText{}
+	defer held.wipe()
 	stop := func() {
 		cancel()
 		rawR.CloseWithError(delivery.ErrDelivery)
 		rawW.CloseWithError(delivery.ErrDelivery)
-		textR.CloseWithError(delivery.ErrDelivery)
-		textW.CloseWithError(delivery.ErrDelivery)
 		output.Close()
 	}
 	stopWatch, watchDone := make(chan struct{}), make(chan struct{})
@@ -399,35 +429,14 @@ func runReverseTextStream(ctx context.Context, runner TextAdapterRunner, profile
 		case <-stopWatch:
 		}
 	}()
-	transformed, validated := make(chan error, 1), make(chan error, 1)
+	transformed := make(chan error, 1)
 	go func() {
 		input := &streamCountReader{ctx: pipeline, input: rawR, check: check}
-		var target io.Writer = textW
-		var sink *knownValueSink
-		var err error
-		if known != nil {
-			sink, err = newKnownValueSink(known, textW)
-			target = sink
-		}
-		if err == nil {
-			err = appstoretext.ReverseCopyStream(pipeline, input, target, mappings, optional, appstoretext.StreamLimits{Input: appstoretextstream.MaxBytes, Output: appstoretextstream.MaxBytes})
-		}
-		if err == nil && sink != nil && !sink.finish() {
-			err = delivery.ErrDelivery
-		}
+		err := appstoretext.ReverseCopyStream(pipeline, input, held, mappings, optional, appstoretext.StreamLimits{Input: appstoretextstream.MaxBytes, Output: appstoretextstream.MaxBytes})
 		if err != nil {
 			stop()
-		} else {
-			textW.Close()
 		}
 		transformed <- err
-	}()
-	go func() {
-		_, err := appstoretextstream.ValidateTemplate(pipeline, io.TeeReader(textR, output), refs, appstoretextstream.MaxBytes)
-		if err != nil {
-			stop()
-		}
-		validated <- err
 	}()
 	exit, runErr := runner(pipeline, profile, command, bytes.NewReader(nil), rawW, io.Discard)
 	if runErr != nil || exit != 0 || ctx.Err() != nil {
@@ -435,10 +444,14 @@ func runReverseTextStream(ctx context.Context, runner TextAdapterRunner, profile
 	} else {
 		rawW.Close()
 	}
-	transformErr, validationErr := <-transformed, <-validated
+	err = <-transformed
+	if err == nil && runErr == nil && exit == 0 {
+		// The watcher stays active so cancellation unblocks a stalled write.
+		err = held.release(pipeline, output, refs, known, check, final)
+	}
 	close(stopWatch)
 	<-watchDone
-	if runErr != nil || exit != 0 || transformErr != nil || validationErr != nil || ctx.Err() != nil || check() != nil {
+	if runErr != nil || exit != 0 || err != nil || ctx.Err() != nil || check() != nil {
 		return delivery.DeliveryOutcome{Status: delivery.DeliveryUnknown}
 	}
 	return delivery.DeliveryOutcome{Status: delivery.DeliveryReceived}

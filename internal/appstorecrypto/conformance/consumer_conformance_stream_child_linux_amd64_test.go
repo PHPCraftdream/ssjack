@@ -20,7 +20,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/remote"
 )
 
-func consumerStreamServer(t *testing.T, installation *appstorecrypto.Installation, grant declarativeauthority.TextAdapterGrant, runner remote.StreamRunner) apptransport.Bootstrap {
+func consumerStreamServer(t *testing.T, installation *appstorecrypto.Installation, grant declarativeauthority.TextAdapterGrant, runner remote.StreamRunner, guards ...consumerGuard) apptransport.Bootstrap {
 	t.Helper()
 	construct := appstorecrypto.NewTextStreamAdapter
 	if grant.Mode == "reverse-copy-stream-v2" {
@@ -29,6 +29,9 @@ func consumerStreamServer(t *testing.T, installation *appstorecrypto.Installatio
 	adapter, err := construct(context.Background(), installation, grant.ID, grant.Profile, grant.CredentialSHA256, runner)
 	if err != nil {
 		t.Fatal("construct registered stream conformance adapter:", err)
+	}
+	for _, guard := range guards {
+		adapter.SetOutputGuard(guard)
 	}
 	var server *apptransport.Server
 	if grant.Mode == "reverse-copy-stream-v2" {
@@ -71,9 +74,11 @@ func consumerStreamChildRun(t *testing.T) {
 	backup := consumerGrant(base, "stream-backup")
 	backup.Mode, backup.Command = "reverse-copy-stream-v2", "pair-read"
 	restore := consumerGrant(base, "stream-restore")
+	optional := consumerGrant(backup, "stream-optional")
+	optional.OptionalReferences = append([]string(nil), optional.References...)
 	missing := consumerGrant(base, "stream-missing-version")
 	missing.References[0] = consumerMissingRef(t, refs[0], false)
-	if err := json.NewEncoder(grantPipe).Encode([]declarativeauthority.TextAdapterGrant{deploy, backup, restore, missing}); err != nil {
+	if err := json.NewEncoder(grantPipe).Encode([]declarativeauthority.TextAdapterGrant{deploy, backup, restore, missing, optional}); err != nil {
 		t.Fatal(err)
 	}
 	var approved [1]byte
@@ -170,5 +175,8 @@ func consumerStreamChildRun(t *testing.T) {
 	if data, err := os.ReadFile(cli.backupPath); err != nil || bytes.Contains(data, []byte(connectedkit.PairShortSecret)) {
 		t.Fatal("stream backup disclosed selected values")
 	}
+	consumerGuardedBackups(t, cli, target, func(t *testing.T, grant declarativeauthority.TextAdapterGrant, guard consumerGuard) apptransport.Bootstrap {
+		return consumerStreamServer(t, installation, grant, runner, guard)
+	}, backup, optional, expected, template, "--stream-references", references)
 	consumerAssertOperatorFiles(t, cli.root)
 }

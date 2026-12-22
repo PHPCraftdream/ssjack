@@ -19,6 +19,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/appstorecrypto/testkit"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreref"
+	"github.com/PHPCraftdream/ssjack/internal/apptransport"
 	"github.com/PHPCraftdream/ssjack/internal/declarativeauthority"
 )
 
@@ -88,8 +89,8 @@ func TestConsumerConformance(t *testing.T) {
 	if err = json.NewDecoder(grantR).Decode(&grants); err != nil {
 		t.Fatalf("read conformance grants: %v", err)
 	}
-	if len(grants) != 6 {
-		t.Fatalf("expected six finite conformance grants, got %d", len(grants))
+	if len(grants) != 7 {
+		t.Fatalf("expected seven finite conformance grants, got %d", len(grants))
 	}
 	if err = declarativeauthority.LoadSetup(); err != nil {
 		if err = declarativeauthority.Setup(); err != nil {
@@ -170,13 +171,15 @@ func consumerTextChildRun(t *testing.T) {
 	backup := consumerGrant(base, "backup")
 	backup.Mode, backup.Command = "reverse-copy-v1", "pair-read"
 	restore := consumerGrant(base, "restore")
+	optional := consumerGrant(backup, "optional")
+	optional.OptionalReferences = append([]string(nil), optional.References...)
 	missingVersion := consumerGrant(base, "missing-version")
 	missingVersion.References[0] = consumerMissingRef(t, refs[0], false)
 	missingObject := consumerGrant(base, "missing-object")
 	missingObject.References[0] = consumerMissingRef(t, refs[0], true)
 	equalInstallation, equal, equalRefs := testkit.TextAdapterFixtureValues(t, [][]byte{[]byte(connectedkit.PairShortSecret), []byte(connectedkit.PairShortSecret)})
 	equal.Profile, equal.Command, equal.File, equal.CredentialSHA256 = base.Profile, base.Command, base.File, credential
-	grants := []declarativeauthority.TextAdapterGrant{deploy, backup, restore, missingVersion, missingObject, equal}
+	grants := []declarativeauthority.TextAdapterGrant{deploy, backup, restore, missingVersion, missingObject, equal, optional}
 	if err := json.NewEncoder(grantPipe).Encode(grants); err != nil {
 		t.Fatal(err)
 	}
@@ -253,5 +256,8 @@ func consumerTextChildRun(t *testing.T) {
 			}
 		})
 	}
+	consumerGuardedBackups(t, cli, target, func(t *testing.T, grant declarativeauthority.TextAdapterGrant, guard consumerGuard) apptransport.Bootstrap {
+		return consumerServer(t, installation, grant, runner, guard)
+	}, backup, optional, expected, template)
 	consumerAssertOperatorFiles(t, cli.root)
 }

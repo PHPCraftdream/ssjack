@@ -15,6 +15,8 @@ Each `Writer` has its own bounded decision window. Matches are byte-exact across
 writes and nonrecursive: `[REDACTED]` is never matched again. Overlapping matches
 are merged into one masked region with one marker, so no tail of a second literal
 is emitted; adjacent, non-overlapping matches keep one marker each.
+`Writer.Matched` reports the match itself, after `Close` for the whole stream; a
+literal equal to the marker leaves the bytes unchanged but is still reported.
 The maximum literal length determines how long safe output can be delayed. A
 possible prefix is never released merely because a timer expired. Explicit stream
 close resolves the final incomplete prefix; partial or unknown secrets are not a

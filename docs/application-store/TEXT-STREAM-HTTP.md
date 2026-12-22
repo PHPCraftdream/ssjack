@@ -93,34 +93,40 @@ by body EOF. Tickets, data frames and trailing bytes are refused before dispatch
 The selected reverse-v2 grant must match the exact credential, source file and
 reference set; metadata matching does not grant authority.
 
-SSH stdout flows only through bounded private RAM pipes, reverse literal
-replacement and incremental text validation. Stderr is discarded. Output is a
-tentative reference-only copy, not a rewrite of the source. Both decoded raw
-input and transformed output are limited to 64 MiB; selected values retain the
-1 MiB aggregate bound. Late ambiguity, malformed text, nonzero SSH exit,
-cancellation or failed authority/snapshot rechecks produce unknown, not success.
-All pipeline workers are joined before the producer returns.
+SSH stdout flows only through a bounded private RAM pipe and reverse literal
+replacement into bounded private RAM. Stderr is discarded. The result is a
+reference-only copy, not a rewrite of the source. Both decoded raw input and
+transformed output are limited to 64 MiB; selected values retain the 1 MiB
+aggregate bound. Late ambiguity, malformed text, a known value, nonzero SSH
+exit, cancellation or failed authority/snapshot rechecks produce unknown, not
+success. All pipeline workers are joined before the producer returns.
 
-No output leaves the producer until every required reference has matched; until
-then the transformed copy, at most 64 MiB, is held in RAM. A source that lacks a
-required value thus yields only the JSON `unknown` reply. Released bytes have
-also passed the known-value guard. The other rules of
-[reverse copy](TEXT-REVERSE-COPY.md#fail-closed-result) apply unchanged.
+No output leaves the producer until the command has finished successfully and
+every final check has passed: required and at-least-one replacement, text
+validation, the known-value guard, and authority/snapshot rechecks. A failure of
+any of them releases zero bytes and yields only the JSON `unknown` reply. The
+other rules of [reverse copy](TEXT-REVERSE-COPY.md#fail-closed-result) apply
+unchanged. A value ssjack does not recognize, such as another form of a selected
+value, is not detected at all and can be part of a `received` copy.
 
-A later failure (a second unmatched form of a value, a known value, an
-overlapping value, malformed text, a failed recheck) is detected after earlier
-bytes were sent. The client, including a hostile one, can read that prefix. It
-has the selected values replaced and known values masked, but may hold anything
-ssjack does not recognize. It is never a completed copy.
+One operation holds the transformed copy, at most 64 MiB; while a required value
+is still unmatched and then moved into the result, up to twice that can be
+resident until garbage collection. A process admits at most two such operations,
+one per store, so these buffers stay within 256 MiB.
+
+The first response byte therefore arrives only after the command has ended. The
+command, checks and transfer share the one-minute operation deadline; clients
+must not use a shorter response-header or idle timeout.
 
 Successful responses use `application/x-ndjson` and the bounded data/complete
-framing. The complete frame is withheld until the producer returns received
-after all final checks, even if its output pipe has already reached EOF. A
-failure after tentative data yields an incomplete stream, which the client must
-reject without publication. A failure before any data is written returns bounded
-JSON withheld/unknown metadata instead. Clients must require the expected content
-type, exact operation ID, complete counters and complete body EOF, then publish
-only the transformed copy. Missing completion never authorizes retry or resume.
+framing. The complete frame is withheld until the producer returns received.
+Cancellation, a deadline, a transport failure or an authority change observed
+during the transfer of an already checked result yields an incomplete stream,
+which the client must reject without publication. A failure before any data is
+written returns bounded JSON withheld/unknown metadata instead. Clients must
+require the expected content type, exact operation ID, complete counters and
+complete body EOF, then publish only the transformed copy. Missing completion
+never authorizes retry or resume.
 
 Transport tests use real TLS/bearer requests with synthetic adapter implementations
 to exercise multi-megabyte framing, missing completion, opt-in/authentication and

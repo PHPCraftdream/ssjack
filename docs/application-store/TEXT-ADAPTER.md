@@ -66,7 +66,8 @@ field is refused by an older ssjack.
   application publishes or executes; registration prints a warning.
 - `optional_references` (reverse v1 and v2): the approved references that may be
   absent from the source. Registration asks for their numbers. Every other
-  reference is required; see [reverse copy](TEXT-REVERSE-COPY.md).
+  reference is required, and a copy without any replacement is refused even when
+  all are optional; see [reverse copy](TEXT-REVERSE-COPY.md).
 
 ## Target file and remote command
 

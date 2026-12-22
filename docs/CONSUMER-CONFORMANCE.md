@@ -182,14 +182,18 @@ Exact framing, limits and replies are defined in
 ### Grant conditions a consumer observes
 
 - Reverse copy returns text only if every required reference of the grant
-  occurred in the source and the other
+  occurred in the source, at least one replacement was made and the other
   [fail-closed checks](application-store/TEXT-REVERSE-COPY.md#fail-closed-result)
-  passed; otherwise `unknown` without text. A consumer must not treat an empty or
-  unchanged source as a successful backup. In v2 such a refusal may arrive as a
-  JSON reply or as a stream without its complete frame.
+  passed; otherwise `unknown` without text. A known-value guard that cannot be
+  captured is `withheld` before the read. In v2 a failed check arrives as a JSON
+  reply without copy data; an interrupted transfer is a stream without its
+  complete frame. The first response byte arrives only after the source command
+  has ended.
 - A forward grant may pin the template digest: any other template is
   `withheld`. A `$ssjack` occurrence that is not an approved reference is
-  `withheld` in v1 and v2.
+  `withheld` when found before dispatch (v1, v2 prepare and a pinned v2
+  execute). Without a pin, a template that changes between the two v2 passes is
+  found while the command runs and is `unknown`, possibly after a partial effect.
 
 ### Result
 
@@ -227,7 +231,7 @@ SSH target which allows only its fixed read and write commands.
 | Scenario | Asserts |
 | --- | --- |
 | Duplicate approved references (parent) | The grant registry refuses a grant with a repeated reference. |
-| Six finite grants (parent) | Distinct forward, reverse, restore and refusal grants for one subject, all for UID 65534. |
+| Seven finite grants (parent) | Distinct forward, reverse, restore, all-optional and refusal grants for one subject, all for UID 65534. |
 | Absent adapter context | Exit non-zero with no bootstrap environment. |
 | Wrong expected profile | Exit non-zero when `--profile` differs from `SSJACK_TEXT_PROFILE`. |
 | Wrong selected file | Exactly one `withheld` status, non-zero exit. |
@@ -237,6 +241,10 @@ SSH target which allows only its fixed read and write commands.
 | Private backup | `received`; `OUTPUT` equals the exact reference-only template; the source is unchanged; one SSH read, no extra write. |
 | Exact-version restore | After the target is altered, deploying the captured copy under a separate forward grant restores the original bytes with exactly one more write; the copy is unchanged. |
 | Missing version, missing object, equal mapping values | `withheld`, non-zero, target unchanged, no new SSH connection or write. |
+| Guarded backup | With a known-value guard installed, a clean source is `received`. |
+| Unselected known value in the source | `unknown`, one read, no `OUTPUT`. |
+| Guard snapshot failure | `withheld`, no read, no `OUTPUT`. |
+| All references optional, none present | `unknown`, one read, no `OUTPUT`. |
 | Whole run | No synthetic value in any file under the consumer's `HOME` or in its bounded output. |
 
 ### `TestConsumerStreamConformance` (v2, documents above 1 MiB)
@@ -254,6 +262,7 @@ SSH target which allows only its fixed read and write commands.
 | Large exact-version restore | Original bytes restored with exactly one more write; copy unchanged. |
 | Existing output | Non-zero; existing copy byte-for-byte intact and source unchanged; either `withheld` with no new SSH read or `unknown` with exactly one (see Result). |
 | Missing exact version | `withheld`, non-zero, no new SSH connection or write. |
+| Guarded backups | The four guard and all-optional rows of v1, with the same results. |
 | Whole run | The copy and `HOME` contain no synthetic value. |
 
 ## The synthetic consumer

@@ -10,6 +10,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/internal/appstorecrypto/delivery"
 	"github.com/PHPCraftdream/ssjack/internal/declarativeauthority"
+	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 )
 
 func TestTextReverseModeGuards(t *testing.T) {
@@ -142,4 +143,18 @@ func TestReverseCaptureBoundsAndSeal(t *testing.T) {
 			t.Fatalf("sealed data = %q, want %q", c.data[:n], want)
 		}
 	})
+}
+
+func TestKnownValueEqualToMarkerIsDetected(t *testing.T) {
+	known, err := outputguard.New([][]byte{[]byte(outputguard.Marker)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := []byte("copy " + outputguard.Marker)
+	if !containsKnownValue(known, text) || !containsKnownValue(known, text[:8], text[8:]) {
+		t.Fatal("a known literal equal to the marker passed")
+	}
+	if containsKnownValue(known, []byte("copy without it")) {
+		t.Fatal("clean text was refused")
+	}
 }

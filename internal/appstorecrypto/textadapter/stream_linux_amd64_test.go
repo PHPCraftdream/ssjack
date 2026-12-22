@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -280,6 +281,8 @@ func TestStreamPreparationRefusesBeforeReadingWithoutAuthority(t *testing.T) {
 	}
 }
 
+func noStreamCheck() error { return nil }
+
 type reverseStreamOutput struct{ bytes.Buffer }
 
 func (*reverseStreamOutput) Close() error { return nil }
@@ -309,32 +312,42 @@ func TestReverseTextStreamLargeExactCopy(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, nil, nil, func() error { return nil })
+	result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, nil, nil, noStreamCheck, noStreamCheck)
 	if result.Status != delivery.DeliveryReceived || calls != 1 || !bytes.Equal(output.Bytes(), want) || bytes.Contains(output.Bytes(), mappings[0].Value) {
 		t.Fatal("large reverse stream did not return the exact reference-only copy")
 	}
 }
 
-func TestReverseTextStreamLateErrorsAreUnknown(t *testing.T) {
+func TestReverseTextStreamLateErrorsReleaseNothing(t *testing.T) {
 	_, _, mappings := streamPipelineFixture(t, []byte("template"))
 	placeholder, err := appstoreplaceholder.Encode(mappings[0].Reference)
 	if err != nil {
 		t.Fatal(err)
 	}
+	known, err := outputguard.New([][]byte{[]byte("synthetic-unselected-value")})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
-		name string
-		tail []byte
-		exit int
+		name    string
+		tail    []byte
+		exit    int
+		revoked bool // authority is lost after the command ran
+		stale   bool // the final snapshot check fails
 	}{
-		{"nul", []byte{0}, 0},
-		{"invalid-utf8", []byte{0xff}, 0},
-		{"truncated-utf8", []byte{0xe2, 0x82}, 0},
-		{"reserved-marker", []byte("$ssjack invalid"), 0},
-		{"raw-placeholder", placeholder, 0},
-		{"nonzero-exit", nil, 7},
+		{name: "nul", tail: []byte{0}},
+		{name: "invalid-utf8", tail: []byte{0xff}},
+		{name: "truncated-utf8", tail: []byte{0xe2, 0x82}},
+		{name: "reserved-marker", tail: []byte("$ssjack invalid")},
+		{name: "raw-placeholder", tail: placeholder},
+		{name: "known-value", tail: []byte("synthetic-unselected-value")},
+		{name: "nonzero-exit", exit: 7},
+		{name: "revoked", revoked: true},
+		{name: "stale-snapshot", stale: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			output := &reverseStreamOutput{}
+			var revoked atomic.Bool
 			calls := 0
 			runner := TextAdapterRunner(func(_ context.Context, _, _ string, _ io.Reader, stdout, _ io.Writer) (int, error) {
 				calls++
@@ -342,13 +355,29 @@ func TestReverseTextStreamLateErrorsAreUnknown(t *testing.T) {
 				if err == nil {
 					_, err = stdout.Write(test.tail)
 				}
+				revoked.Store(test.revoked)
 				return test.exit, err
 			})
+			check := func() error {
+				if revoked.Load() {
+					return delivery.ErrDelivery
+				}
+				return nil
+			}
+			final := func() error {
+				if test.stale {
+					return delivery.ErrDelivery
+				}
+				return nil
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, nil, nil, func() error { return nil })
+			result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, nil, known, check, final)
 			if result.Status != delivery.DeliveryUnknown || calls != 1 {
 				t.Fatal("late reverse failure was not unknown")
+			}
+			if output.Len() != 0 {
+				t.Fatal("a failed reverse copy released bytes")
 			}
 		})
 	}
@@ -376,21 +405,18 @@ func TestReverseTextStreamCancellationClosesOutputAndJoins(t *testing.T) {
 	output := &blockedReverseOutput{started: make(chan struct{}), closed: make(chan struct{})}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	runner := TextAdapterRunner(func(ctx context.Context, _, _ string, _ io.Reader, stdout, _ io.Writer) (int, error) {
-		written := make(chan error, 1)
-		go func() {
-			_, err := stdout.Write(append(append([]byte(nil), mappings[0].Value...), bytes.Repeat([]byte("config\n"), 20000)...))
-			written <- err
-		}()
+	runner := TextAdapterRunner(func(_ context.Context, _, _ string, _ io.Reader, stdout, _ io.Writer) (int, error) {
+		_, err := stdout.Write(append(append([]byte(nil), mappings[0].Value...), bytes.Repeat([]byte("config\n"), 20000)...))
+		return 0, err
+	})
+	go func() {
 		select {
 		case <-output.started:
 			cancel()
 		case <-ctx.Done():
 		}
-		<-written
-		return 1, ctx.Err()
-	})
-	result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, nil, nil, func() error { return nil })
+	}()
+	result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, nil, nil, noStreamCheck, noStreamCheck)
 	if result.Status != delivery.DeliveryUnknown {
 		t.Fatal("cancelled reverse stream was not unknown")
 	}
@@ -408,7 +434,7 @@ func TestReverseTextStreamAuthorityRefusalDoesNotDispatch(t *testing.T) {
 		calls++
 		return 0, nil
 	})
-	result := runReverseTextStream(context.Background(), runner, "profile", "fixed-read", &reverseStreamOutput{}, mappings, nil, nil, func() error { return delivery.ErrDelivery })
+	result := runReverseTextStream(context.Background(), runner, "profile", "fixed-read", &reverseStreamOutput{}, mappings, nil, nil, func() error { return delivery.ErrDelivery }, noStreamCheck)
 	if result.Status != delivery.DeliveryWithheld || calls != 0 {
 		t.Fatal("reverse authority refusal dispatched the runner")
 	}
@@ -416,7 +442,7 @@ func TestReverseTextStreamAuthorityRefusalDoesNotDispatch(t *testing.T) {
 
 func TestReverseTextStreamWithholdsMissingAndKnownValues(t *testing.T) {
 	_, _, mappings := streamPipelineFixture(t, []byte("template"))
-	known, err := outputguard.New([][]byte{[]byte("synthetic-unselected-value")})
+	known, err := outputguard.New([][]byte{[]byte("synthetic-unselected-value"), []byte(outputguard.Marker)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +455,10 @@ func TestReverseTextStreamWithholdsMissingAndKnownValues(t *testing.T) {
 		status   delivery.DeliveryStatus
 	}{
 		{"missing", "password=rotated-value\n" + filler, nil, delivery.DeliveryUnknown},
-		{"optional", "password=rotated-value\n" + filler, []bool{true}, delivery.DeliveryReceived},
+		{"optional-unmatched", "password=rotated-value\n" + filler, []bool{true}, delivery.DeliveryUnknown},
+		{"optional-empty", "", []bool{true}, delivery.DeliveryUnknown},
+		{"optional-matched", selected + "\n" + filler, []bool{true}, delivery.DeliveryReceived},
+		{"known-marker", selected + "\n" + filler + outputguard.Marker, nil, delivery.DeliveryUnknown},
 		{"known", selected + "\n" + filler + "synthetic-unselected-value" + filler, nil, delivery.DeliveryUnknown},
 		{"clean", selected + "\n" + filler, nil, delivery.DeliveryReceived},
 	} {
@@ -441,12 +470,12 @@ func TestReverseTextStreamWithholdsMissingAndKnownValues(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, test.optional, known, func() error { return nil })
+			result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, test.optional, known, noStreamCheck, noStreamCheck)
 			if result.Status != test.status || bytes.Contains(output.Bytes(), []byte("synthetic-unselected-value")) || bytes.Contains(output.Bytes(), mappings[0].Value) {
 				t.Fatal("reverse stream outcome or output was not fail-closed")
 			}
-			if test.name == "missing" && output.Len() != 0 {
-				t.Fatal("bytes were released before the selected value matched")
+			if (test.status == delivery.DeliveryReceived) == (output.Len() == 0) {
+				t.Fatal("bytes were released by a refused copy, or a received copy was empty")
 			}
 		})
 	}

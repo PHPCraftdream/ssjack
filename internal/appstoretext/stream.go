@@ -24,8 +24,9 @@ func ReplaceStream(ctx context.Context, input io.Reader, output io.Writer, mappi
 
 // ReverseCopyStream is the fail-closed reverse replacement for text leaving the
 // trusted process. optional is nil or parallel to mappings. Every other mapping
-// must match at least once, and no output is written before all of them have;
-// values overlapping past the end of a match are refused.
+// must match at least once, and at least one match is needed even if all are
+// optional. No output is written before that; values overlapping past the end of
+// a match are refused.
 func ReverseCopyStream(ctx context.Context, input io.Reader, output io.Writer, mappings []Mapping, optional []bool, limits StreamLimits) error {
 	if optional != nil && len(optional) != len(mappings) {
 		return ErrInvalid
@@ -72,6 +73,11 @@ func replaceStream(ctx context.Context, input io.Reader, output io.Writer, mappi
 		if needed {
 			writer.waiting++
 		}
+	}
+	// All optional still needs one replacement.
+	anyOf := required != nil && writer.waiting == 0
+	if anyOf {
+		writer.waiting = 1
 	}
 	used, idle := 0, 0
 	var read int64
@@ -154,6 +160,10 @@ func replaceStream(ctx context.Context, input io.Reader, output io.Writer, mappi
 				required[best] = false
 				writer.waiting--
 			}
+			if anyOf {
+				anyOf = false
+				writer.waiting--
+			}
 		}
 		copy(buffer, buffer[at:used])
 		clear(buffer[used-at : used])
@@ -219,6 +229,7 @@ func (w *streamWriter) flush() error {
 			return err
 		}
 		clear(w.held[0])
+		w.held[0] = nil
 		w.held = w.held[1:]
 	}
 	if len(w.buffer) == 0 {

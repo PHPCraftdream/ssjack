@@ -33,6 +33,7 @@ type reverseMappingCase struct {
 	Text     string
 	Status   string
 	Optional bool // every reference after the first
+	AllOpt   bool // every reference
 	Known    string
 }
 
@@ -92,7 +93,7 @@ func TestTextReverseMappingsConnected(t *testing.T) {
 		stop()
 		t.Fatalf("read grants: %v", err)
 	}
-	if len(grants) != 7 {
+	if len(grants) != 9 {
 		stop()
 		t.Fatalf("grant count=%d", len(grants))
 	}
@@ -175,6 +176,20 @@ func reverseMappingChildRun(t *testing.T) {
 			Status: "unknown",
 			Known:  "unselected-known",
 		},
+		{
+			Name:   "all-optional-unmatched",
+			Values: [][]byte{[]byte("control-first"), []byte("control-second")},
+			Text:   "rotated-first rotated-second",
+			Status: "unknown",
+			AllOpt: true,
+		},
+		{
+			Name:   "known-marker",
+			Values: [][]byte{[]byte("control-first")},
+			Text:   "control-first " + outputguard.Marker,
+			Status: "unknown",
+			Known:  outputguard.Marker,
+		},
 	}
 	installations := make([]*appstorecrypto.Installation, 0, len(cases))
 	grants := make([]declarativeauthority.TextAdapterGrant, 0, len(cases))
@@ -184,6 +199,9 @@ func reverseMappingChildRun(t *testing.T) {
 		grant.Mode = "reverse-copy-v1"
 		if scenario.Optional {
 			grant.OptionalReferences = refs[1:]
+		}
+		if scenario.AllOpt {
+			grant.OptionalReferences = refs
 		}
 		installations = append(installations, installation)
 		grants = append(grants, grant)

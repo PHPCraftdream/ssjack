@@ -29,7 +29,8 @@ composition in every CI tier.
 
 The adapters use `ReverseCopyStream`, not the lenient `ReplaceStream`. It holds
 the transformed output in memory, bounded by the output quota, until every
-mapping not marked optional has matched; fails if one never does; and refuses a
+mapping not marked optional has matched, and at least one mapping even if all
+are optional; fails if that never happens; and refuses a
 value that starts inside a match and ends after it. Its lookahead is twice the
 longest token.
 

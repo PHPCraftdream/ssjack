@@ -20,7 +20,7 @@ Call the single tool with exactly these input fields:
 
 `operation_id` is canonical unpadded base64url for exactly 16 bytes in the core. The server applies its existing input string bounds (128 bytes for operation ID, 4096 for file); `file` must equal the grant's exact file. HTTP request bodies are limited to 256 KiB. No input text or template is accepted. The tool has one operation per capability; there is no durable replay ledger. Never retry or restart after an unknown outcome.
 
-The result is one of `{"status":"withheld"}`, `{"status":"unknown"}`, or `{"status":"received","text":"..."}`. For received, `text` is safe UTF-8 and may be the empty string. For withheld or unknown, omit `text`; do not represent it as empty, null, or a guessed value. Withheld means no runner invocation. After invocation, an observed runner/authority/transformation failure yields unknown without copied text. Lost or incomplete network replies are classified UNKNOWN by the client; the server cannot know which bytes reached a disconnected peer. Unknown does not establish whether the command ran or what it did. Received means the command completed successfully and final checks passed; it does not establish application adoption, correctness, or durable storage.
+The result is one of `{"status":"withheld"}`, `{"status":"unknown"}`, or `{"status":"received","text":"..."}`. For received, `text` is safe UTF-8 and holds at least one approved reference, so it is never empty. For withheld or unknown, omit `text`; do not represent it as empty, null, or a guessed value. Withheld means no runner invocation. After invocation, an observed runner/authority/transformation failure yields unknown without copied text. Lost or incomplete network replies are classified UNKNOWN by the client; the server cannot know which bytes reached a disconnected peer. Unknown does not establish whether the command ran or what it did. Received means the command completed successfully and final checks passed; it does not establish application adoption, correctness, or durable storage.
 
 ## Data handling and transform
 
@@ -47,10 +47,12 @@ which check failed or which value differs.
 
 1. Every approved reference matched at least once, except those listed in the
    grant's `optional_references`. A rotated or re-encoded value of a required
-   reference therefore withholds the whole source.
+   reference therefore withholds the whole source. At least one replacement is
+   needed even when every reference is optional, so an empty or unchanged source
+   is never `received`.
 2. No selected value starts inside a match and ends after it.
-3. The keeper's known-value output guard would mask nothing in the transformed
-   text: vault credentials and the application-store values bound in the vault,
+3. The keeper's known-value output guard matches nothing in the transformed
+   text, including a known value equal to the guard's own marker: vault credentials and the application-store values bound in the vault,
    including ones this grant does not select. A version-1 vault covers its own
    credentials. If the guard cannot be captured before dispatch, the status is
    `withheld`. A known value that also occurs inside a placeholder's text
@@ -59,7 +61,9 @@ which check failed or which value differs.
 Limits that remain: a value the keeper does not know (including unbound store
 objects), an encoded or derived form, and a changed value of an optional
 reference, or of an extra occurrence of an already matched one, are returned as
-plain text. Embedding the adapter without `SetOutputGuard` skips check 3.
+plain text. ssjack cannot tell that such text relates to a selected value, so
+`received` does not mean the copy is free of secrets. Embedding the adapter
+without `SetOutputGuard` skips check 3.
 
 ## MCP response size (enforced complete-body bound)
 

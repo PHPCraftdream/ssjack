@@ -20,6 +20,7 @@ type Writer struct {
 	base     int64
 	end      int64
 	masked   int64 // end of the current run of overlapping matches
+	matched  bool
 	state    int
 	closed   bool
 	failed   bool
@@ -65,6 +66,7 @@ func (w *Writer) Write(data []byte) (int, error) {
 			if length != 0 && start >= w.base {
 				slot := int(start % int64(len(w.pending)))
 				w.matches[slot] = max(w.matches[slot], length)
+				w.matched = true
 			}
 		}
 		if w.end-w.base >= int64(len(w.pending)) {
@@ -116,6 +118,14 @@ func (w *Writer) poison() {
 	clear(w.matches)
 	clear(w.output)
 	w.output = nil
+}
+
+// Matched reports that a literal matched, even where masking left the bytes
+// unchanged. The answer covers the whole stream only after Close.
+func (w *Writer) Matched() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.matched
 }
 
 func (w *Writer) Close() error {

@@ -79,8 +79,8 @@ func TestConsumerStreamConformance(t *testing.T) {
 	if err := json.NewDecoder(grantR).Decode(&grants); err != nil {
 		t.Fatal(err)
 	}
-	if len(grants) != 4 {
-		t.Fatal("stream conformance requires four finite grants")
+	if len(grants) != 5 {
+		t.Fatal("stream conformance requires five finite grants")
 	}
 	if err := declarativeauthority.LoadSetup(); err != nil {
 		if err := declarativeauthority.Setup(); err != nil {

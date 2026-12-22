@@ -54,7 +54,7 @@ func connectedReverseStreamChild(t *testing.T) {
 		{"revoked-before-dispatch", []byte(connectedkit.ConnectedSecret), false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			// The leading selected value lets late failures follow released frames.
+			// The leading selected value leaves only the late failure to refuse the copy.
 			var head []byte
 			if !test.missing {
 				head = []byte(connectedkit.ConnectedSecret)
@@ -133,7 +133,7 @@ func connectedReverseStreamChild(t *testing.T) {
 			defer response.Body.Close()
 			var output bytes.Buffer
 			err = appstoretextstream.Decode(ctx, response.Body, &output, operation, appstoretextstream.MaxBytes)
-			if response.StatusCode != http.StatusOK || (!test.missing && response.Header.Get("Content-Type") != "application/x-ndjson") || (test.missing && (response.Header.Get("Content-Type") != "application/json" || output.Len() != 0)) || target.Reads.Load() != reads+1 {
+			if response.StatusCode != http.StatusOK || (test.success && response.Header.Get("Content-Type") != "application/x-ndjson") || (!test.success && (response.Header.Get("Content-Type") != "application/json" || output.Len() != 0)) || target.Reads.Load() != reads+1 {
 				t.Fatal("reverse request did not use actual authenticated SSH")
 			}
 			if test.success {

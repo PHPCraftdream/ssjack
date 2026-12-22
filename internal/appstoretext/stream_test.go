@@ -171,6 +171,29 @@ func TestReverseCopyRequiresEveryMandatoryMapping(t *testing.T) {
 	}
 }
 
+func TestReverseCopyNeedsOneReplacementWhenAllOptional(t *testing.T) {
+	mappings := []Mapping{{Reference: fixture(t, 1), Value: []byte("first-secret")}, {Reference: fixture(t, 9), Value: []byte("second-secret")}}
+	optional := []bool{true, true}
+	for _, input := range [][]byte{nil, []byte("x=rotated-secret"), bytes.Repeat([]byte("."), 4*streamChunk)} {
+		var output bytes.Buffer
+		err := ReverseCopyStream(context.Background(), bytes.NewReader(input), &output, mappings, optional, StreamLimits{Input: MaxText, Output: MaxText})
+		if !errors.Is(err, ErrInvalid) || output.Len() != 0 {
+			t.Fatal("a copy without any replacement was released")
+		}
+		if out, err := ReverseCopy(input, mappings, optional); !errors.Is(err, ErrInvalid) || out != nil {
+			t.Fatal("a copy without any replacement was returned")
+		}
+	}
+	input := append(bytes.Repeat([]byte("."), 4*streamChunk), []byte("second-secret")...)
+	want, err := Replace(input, mappings, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := ReverseCopy(input, mappings, optional); err != nil || !bytes.Equal(out, want) {
+		t.Fatal("one optional replacement was not enough")
+	}
+}
+
 func TestReverseCopyRefusesStraddlingValues(t *testing.T) {
 	mappings := []Mapping{{Reference: fixture(t, 1), Value: []byte("alpha-shared")}, {Reference: fixture(t, 9), Value: []byte("shared-omega")}}
 	for _, input := range []string{"alpha-shared-omega", "shared-omega alpha-shared-omega"} {

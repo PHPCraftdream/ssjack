@@ -148,3 +148,23 @@ func TestOverlappingLiteralsNeverEmitTheSecondTail(t *testing.T) {
 		t.Fatal("overlapping literals leaked a tail or merged adjacent matches")
 	}
 }
+
+func TestMatchedReportsUnchangedReplacement(t *testing.T) {
+	snapshot, err := New([][]byte{[]byte(Marker)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{Marker, "clean"} {
+		var output bytes.Buffer
+		writer, err := NewWriter(snapshot, &output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write([]byte(input)); err != nil || writer.Close() != nil {
+			t.Fatal("guarded write failed")
+		}
+		if output.String() != input || writer.Matched() != (input == Marker) {
+			t.Fatal("match event was not reported independently of the bytes")
+		}
+	}
+}

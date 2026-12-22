@@ -21,6 +21,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/appstorecrypto/connectedkit"
 	"github.com/PHPCraftdream/ssjack/internal/apptransport"
 	"github.com/PHPCraftdream/ssjack/internal/declarativeauthority"
+	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/PHPCraftdream/ssjack/internal/remote"
 )
 
@@ -226,7 +227,63 @@ func (cli consumerCLI) backupExisting(t consumerT, bootstrap *apptransport.Boots
 	}
 }
 
-func consumerServer(t *testing.T, installation *appstorecrypto.Installation, grant declarativeauthority.TextAdapterGrant, runner remote.StreamRunner) apptransport.Bootstrap {
+// consumerUnselectedKnown is a guard value that no grant selects.
+const consumerUnselectedKnown = "synthetic-unselected-known-value"
+
+type consumerGuard = func(context.Context) (*outputguard.Snapshot, error)
+
+func consumerKnownGuard(t *testing.T) consumerGuard {
+	t.Helper()
+	snapshot, err := outputguard.New([][]byte{[]byte(consumerUnselectedKnown)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(context.Context) (*outputguard.Snapshot, error) { return snapshot, nil }
+}
+
+func consumerFailingGuard(context.Context) (*outputguard.Snapshot, error) {
+	return nil, outputguard.ErrGuard
+}
+
+// consumerGuardedBackups runs the refusals a backup consumer can observe. The
+// source holds the hydrated document on entry.
+func consumerGuardedBackups(t *testing.T, cli consumerCLI, target *connectedkit.PairTarget, serve func(*testing.T, declarativeauthority.TextAdapterGrant, consumerGuard) apptransport.Bootstrap, backup, optional declarativeauthority.TextAdapterGrant, hydrated, template string, extra ...string) {
+	t.Helper()
+	known := consumerKnownGuard(t)
+	for _, test := range []struct {
+		name, source, status string
+		grant                declarativeauthority.TextAdapterGrant
+		guard                consumerGuard
+		reads                int32
+	}{
+		{"guarded-backup", hydrated, "received", backup, known, 1},
+		{"unselected-known-value", hydrated + "extra=" + consumerUnselectedKnown + "\n", "unknown", backup, known, 1},
+		{"guard-snapshot-failure", hydrated, "withheld", backup, consumerFailingGuard, 0},
+		{"all-optional-without-match", "changed consumer state\n", "unknown", optional, known, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.WriteFile(target.Path, []byte(test.source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			output := filepath.Join(cli.root, test.name+".txt")
+			bootstrap := serve(t, test.grant, test.guard)
+			before := target.Reads.Load()
+			args := append([]string{"--file", target.Path, "--output", output, "--profile", test.grant.Profile}, extra...)
+			cli.backup(t, &bootstrap, test.status, test.status == "received", args...)
+			if target.Reads.Load()-before != test.reads {
+				t.Fatal("unexpected number of source reads")
+			}
+			consumerAssertFile(t, target.Path, test.source)
+			if test.status == "received" {
+				consumerAssertFile(t, output, template)
+			} else if _, err := os.Lstat(output); !os.IsNotExist(err) {
+				t.Fatal("a refused backup published output")
+			}
+		})
+	}
+}
+
+func consumerServer(t *testing.T, installation *appstorecrypto.Installation, grant declarativeauthority.TextAdapterGrant, runner remote.StreamRunner, guards ...consumerGuard) apptransport.Bootstrap {
 	t.Helper()
 	ctx := context.Background()
 	var adapter *appstorecrypto.TextAdapter
@@ -238,6 +295,9 @@ func consumerServer(t *testing.T, installation *appstorecrypto.Installation, gra
 	}
 	if err != nil {
 		t.Fatalf("construct approved adapter: %v", err)
+	}
+	for _, guard := range guards {
+		adapter.SetOutputGuard(guard)
 	}
 	var server *apptransport.Server
 	if grant.Mode == "reverse-copy-v1" {
