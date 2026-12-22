@@ -99,7 +99,14 @@ is imported in memory and stored only inside the encrypted database; no plaintex
 file is written. A missing passphrase, a wrong passphrase (or damaged file), an
 unsupported format and an unreadable file are refused with distinct fixed
 messages. After importing an unencrypted source, ssjack warns that the source file
-remains on disk unchanged.
+remains on disk unchanged. The refusal reason and the warning come from the bytes that
+were actually imported; the file is not read a second time. A helper attached to a
+keeper of an earlier build cannot get them, so that keeper refuses a key-file import
+and nothing changes: restart the keeper with the same build.
+
+Changing `Authentication`, the MCP authentication, or the proxy type, address or
+login wipes the hidden value already entered for it. Changing the key file wipes
+the entered key passphrase. Enter those values again.
 
 ## Secret warnings
 

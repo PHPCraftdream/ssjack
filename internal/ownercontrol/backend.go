@@ -19,7 +19,11 @@ type backend struct {
 func (c *Control) Backend() ownertui.Backend       { return &backend{Backend: c.backend, control: c} }
 func (b *backend) Close(ctx context.Context) error { return b.control.Close(ctx) }
 func (b *backend) ApplyDirectory(change ownerpacket.DirectoryChange) error {
-	return owneredit.Dispatch(b.Backend, change)
+	unencrypted, err := owneredit.Dispatch(b.Backend, change)
+	if unencrypted {
+		return owneredit.ErrUnencryptedSource
+	}
+	return err
 }
 func (b *backend) AddMCPJackBinding(accountID string, binding mcpdirectory.JackBinding) error {
 	return b.Backend.(interface {

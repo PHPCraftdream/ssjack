@@ -1,6 +1,7 @@
 package ownertui
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -415,8 +416,12 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.err == nil {
+			same := bytes.Equal(m.form.fields[msg.index].value, msg.value)
 			clear(m.form.fields[msg.index].value)
 			m.form.fields[msg.index].value = msg.value
+			if !same {
+				m.form.changed(msg.index)
+			}
 		} else if errors.Is(msg.err, errSecretCancelled) {
 			clear(msg.value)
 			if m.command != nil {

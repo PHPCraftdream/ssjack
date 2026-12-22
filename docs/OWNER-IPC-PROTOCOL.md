@@ -535,7 +535,11 @@ A live helper owns the import it inspected. Another helper may read metadata or
 wait for persistence, but cannot confirm, abort or mutate that plan or its directory
 merely because it knows the PlanID. A disconnected partial plan can be reclaimed
 only after a fresh matching metadata snapshot and an explicit import/recovery
-decision. Reading a snapshot or attaching a new helper never resumes work by itself.
+decision. A snapshot is fresh only if it was read while no live helper owned the
+import and its PlanID, database revision and ownership generation are all still
+current; every ownership change starts a new generation. A snapshot read while the
+previous owner was still attached never counts, so the helper must read again.
+Reading a snapshot or attaching a new helper never resumes work by itself.
 These are concurrency/lifecycle safeguards, not multi-owner RBAC: the database
 password still owns all database contents.
 

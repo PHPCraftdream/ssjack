@@ -587,3 +587,46 @@ func TestConnectNeverResendsTheToken(t *testing.T) {
 		t.Fatalf("Connect = %v after %d token deliveries", err, len(received))
 	}
 }
+
+func TestConnectCancelWhileAwaitingAcknowledgement(t *testing.T) {
+	config, pin, err := wire.ServerTLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := tls.Listen("tcp4", "127.0.0.1:0", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	received := make(chan struct{}, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			conn.SetDeadline(time.Now().Add(20 * time.Second))
+			var auth wire.Auth
+			if wire.Read(conn, &auth) == nil {
+				received <- struct{}{}
+				cancel()
+				// Never acknowledge; wait for the client to drop the connection.
+				wire.Read(conn, &auth)
+			}
+			conn.Close()
+		}
+	}()
+	auth := wire.Auth{Version: 2, Session: strings.Repeat("3", 64), Token: strings.Repeat("4", 64)}
+	client, err := Connect(ctx, listener.Addr().String(), pin, auth)
+	listener.Close()
+	<-done
+	if client != nil {
+		client.Close()
+	}
+	if !errors.Is(err, context.Canceled) || len(received) != 1 {
+		t.Fatalf("Connect = %v after %d token deliveries", err, len(received))
+	}
+}

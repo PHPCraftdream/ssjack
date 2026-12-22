@@ -17,7 +17,9 @@ type Peer struct {
 	dispatcher           *Dispatcher
 	deadline             time.Time
 	closed               atomic.Bool
-	seenPlan             uint64
+	seenPlan             uint64 // seenPlan*: last snapshot read while the import was free.
+	seenPlanRevision     uint64
+	seenPlanLease        uint64
 	seenRotation         string
 	seenRotationPlan     uint64
 	seenRotationRevision uint64
@@ -54,12 +56,23 @@ func active(s ownerdb.ImportStatus) bool {
 	return s.PlanID != 0 && (s.Phase == ownerdb.ImportInspecting || s.Phase == ownerdb.ImportStaged || s.Phase == ownerdb.ImportApplying || s.Phase == ownerdb.ImportPartial)
 }
 
+// setOwner starts a new lease generation on every ownership change.
+func (d *Dispatcher) setOwner(p *Peer) {
+	if d.owner != p {
+		d.owner = p
+		d.lease++
+	}
+}
+
+func (d *Dispatcher) importFree() bool { return d.owner == nil || d.owner.closed.Load() }
+
 func (d *Dispatcher) observe(s ownerdb.Snapshot) {
 	if !active(s.Import) {
-		d.owner, d.plan = nil, 0
+		d.setOwner(nil)
+		d.plan = 0
 	} else {
 		if d.plan != s.Import.PlanID {
-			d.owner = nil
+			d.setOwner(nil)
 		}
 		d.plan = s.Import.PlanID
 	}
@@ -96,7 +109,10 @@ func (p *Peer) Dispatch(ctx context.Context, command *ownerpacket.Command) owner
 	d.observe(before)
 	d.observeRotation(before)
 	if command.Operation == "snapshot" {
-		p.seenPlan = before.Import.PlanID
+		p.seenPlan, p.seenPlanRevision, p.seenPlanLease = 0, 0, 0
+		if d.importFree() {
+			p.seenPlan, p.seenPlanRevision, p.seenPlanLease = before.Import.PlanID, before.Status.Database.Revision, d.lease
+		}
 		if before.Rotation != nil {
 			p.seenRotation, p.seenRotationPlan, p.seenRotationRevision = before.Rotation.ID, before.Rotation.PlanID, before.Status.Database.Revision
 		} else {
@@ -118,12 +134,13 @@ func (p *Peer) Dispatch(ctx context.Context, command *ownerpacket.Command) owner
 	if activeRotation(before.Rotation) && !rotationSaveAllowed(command) {
 		return ownerrpc.SnapshotReply(before, ownerdb.ErrPending)
 	}
-	orphan := active(before.Import) && (d.owner == nil || d.owner.closed.Load())
+	orphan := active(before.Import) && d.importFree()
 	if command.Operation != "flush" {
-		if d.owner != nil && d.owner != p && !d.owner.closed.Load() {
+		if d.owner != p && !d.importFree() {
 			return ownerrpc.SnapshotReply(before, ownerdb.ErrPending)
 		}
-		if orphan && (p.seenPlan != before.Import.PlanID || (command.Operation != "confirm-import" && command.Operation != "recovery")) {
+		seen := p.seenPlan == before.Import.PlanID && p.seenPlanRevision == before.Status.Database.Revision && p.seenPlanLease == d.lease
+		if orphan && (!seen || (command.Operation != "confirm-import" && command.Operation != "recovery")) {
 			return ownerrpc.SnapshotReply(before, ownerdb.ErrPending)
 		}
 	}
@@ -132,7 +149,8 @@ func (p *Peer) Dispatch(ctx context.Context, command *ownerpacket.Command) owner
 	}
 	err = d.route(bounded, command)
 	if err == nil && (command.Operation == "inspect-import" || (orphan && command.Operation != "flush")) {
-		d.owner, d.plan = p, before.Import.PlanID
+		d.setOwner(p)
+		d.plan = before.Import.PlanID
 	}
 	after, snapshotError := d.manager.Snapshot()
 	if snapshotError != nil {
@@ -189,6 +207,6 @@ func (p *Peer) EndLease(ctx context.Context) error {
 	if d.owner != p {
 		return nil
 	}
-	d.owner = nil
+	d.setOwner(nil)
 	return d.manager.ReleaseImportPlan(d.plan)
 }

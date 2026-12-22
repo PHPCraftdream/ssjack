@@ -35,6 +35,7 @@ type recorder struct {
 	binding   mcpdirectory.JackBinding
 	accountID string
 	token     mcpdirectory.BindingToken
+	applying  bool // resume leaves the plan active
 }
 
 func (r *recorder) AddMCPJackBinding(_ context.Context, revision uint64, accountID string, binding mcpdirectory.JackBinding) error {
@@ -87,6 +88,9 @@ func (r *recorder) ConfirmImportPlanAt(revision, plan uint64) error {
 func (r *recorder) ResumeImportPlanAt(revision, plan uint64) error {
 	if r.failure == nil {
 		r.snapshot.Import.Phase = ownerdb.ImportComplete
+		if r.applying {
+			r.snapshot.Import.Phase = ownerdb.ImportApplying
+		}
 	}
 	return r.record("resume-import", revision, plan)
 }
@@ -379,6 +383,56 @@ func TestPartialPlanNeedsFreshSnapshotAndExplicitRecoveryAfterDisconnect(t *test
 	b.Dispatch(ctx, &ownerpacket.Command{Operation: "snapshot"})
 	if reply := b.Dispatch(ctx, &resume); reply.ErrorCode != "" || r.action != "resume-import" || r.plan != 17 {
 		t.Fatal("fresh explicit recovery did not target the retained exact plan")
+	}
+}
+
+func TestPartialPlanSnapshotCountsOnlyAfterTheLatestRelease(t *testing.T) {
+	d, r, a, ctx := fixture(t)
+	peer := func() *Peer {
+		p, err := d.NewPeer(time.Now().Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	b, c := peer(), peer()
+	r.applying = true
+	revision := uint64(42)
+	snapshot := &ownerpacket.Command{Operation: "snapshot"}
+	resume := &ownerpacket.Command{Operation: "recovery", Revision: &revision, Plan: 17, Recovery: "resume-import"}
+	partial := func() {
+		r.snapshot.Import = ownerdb.ImportStatus{Phase: ownerdb.ImportPartial, PlanID: 17, DirectoryApplied: true}
+		r.action = ""
+	}
+	refused := func(p *Peer, when string) {
+		t.Helper()
+		if reply := p.Dispatch(ctx, resume); reply.ErrorCode != "pending" || r.action != "" {
+			t.Fatalf("recovery accepted a snapshot taken %s", when)
+		}
+	}
+	a.Dispatch(ctx, &ownerpacket.Command{Operation: "inspect-import", Revision: &revision, Inspect: &ownerpacket.Inspect{Path: "synthetic.zip"}})
+	partial()
+	b.Dispatch(ctx, snapshot)
+	if err := a.EndLease(ctx); !errors.Is(err, ownerdb.ErrPending) {
+		t.Fatal("disconnect discarded a partial plan")
+	}
+	refused(b, "while the previous owner was live")
+	b.Dispatch(ctx, snapshot)
+	c.Dispatch(ctx, snapshot)
+	if reply := c.Dispatch(ctx, resume); reply.ErrorCode != "" || r.action != "resume-import" {
+		t.Fatal("fresh recovery was refused")
+	}
+	partial()
+	if err := c.EndLease(ctx); !errors.Is(err, ownerdb.ErrPending) {
+		t.Fatal("disconnect discarded a partial plan")
+	}
+	refused(b, "before another owner held the same plan")
+	b.Dispatch(ctx, snapshot)
+	r.snapshot.Status.Database.Revision, revision = 43, 43
+	refused(b, "at an older revision")
+	b.Dispatch(ctx, snapshot)
+	if reply := b.Dispatch(ctx, resume); reply.ErrorCode != "" || r.action != "resume-import" || r.plan != 17 {
+		t.Fatal("fresh recovery after the latest release was refused")
 	}
 }
 

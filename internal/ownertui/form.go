@@ -67,6 +67,28 @@ func (f *form) value(label string) []byte {
 	return nil
 }
 
+// dependents lists the hidden values that belong to one value of a field.
+var dependents = map[string][]string{
+	"Authentication":     {"Credential", passphraseLabel},
+	"Credential":         {passphraseLabel},
+	"MCP authentication": {"MCP credential"},
+	"Proxy type":         {"Proxy password"},
+	"Proxy address":      {"Proxy password"},
+	"Proxy login":        {"Proxy password"},
+}
+
+// changed wipes the hidden values entered for the previous value of a field.
+func (f *form) changed(index int) {
+	for _, label := range dependents[f.fields[index].label] {
+		for i := range f.fields {
+			if f.fields[i].label == label && !f.fields[i].supplied {
+				clear(f.fields[i].value)
+				f.fields[i].value = nil
+			}
+		}
+	}
+}
+
 // hidden reports a field that does not apply to the current values.
 func (f *form) hidden(index int) bool {
 	return f.fields[index].label == passphraseLabel && len(f.keyPath()) == 0
@@ -144,6 +166,9 @@ func (f *form) insert(text string) {
 		current.value = owned
 	}
 	current.value = append(current.value, text...)
+	if text != "" {
+		f.changed(f.focus)
+	}
 }
 
 func (f *form) backspace() {
@@ -158,6 +183,7 @@ func (f *form) backspace() {
 	start := len(current.value) - size
 	clear(current.value[start:])
 	current.value = current.value[:start]
+	f.changed(f.focus)
 }
 
 func (f *form) display(index int) string {

@@ -269,3 +269,15 @@ func TestHasDuplicateKeyRefusesRepeatedObjectKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyReportRequestAndCodesAreValid(t *testing.T) {
+	change := DirectoryChange{Action: "rename-server", Fields: [][]byte{[]byte("name")}, Report: true}
+	if !change.Valid() {
+		t.Fatal("a change that asks for key codes was refused")
+	}
+	for _, code := range []string{"key-unreadable", "key-format", "key-passphrase-required", "key-passphrase", "key-unencrypted-source"} {
+		if !(Reply{ErrorCode: code}).valid() {
+			t.Fatalf("%q is not a valid reply code", code)
+		}
+	}
+}

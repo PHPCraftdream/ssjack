@@ -32,6 +32,10 @@ const (
 // UnencryptedKeyNotice is shown after importing a key file without a passphrase.
 const UnencryptedKeyNotice = "The source SSH key file is unencrypted and remains on disk unchanged; ssjack encrypted only its own copy."
 
+// ErrUnencryptedSource is not a failure: the change was applied from a key file
+// without a passphrase. It carries that fact across the owner channel.
+var ErrUnencryptedSource = errors.New("applied from an unencrypted private-key file")
+
 const maxKeyFile = 1 << 20
 
 // PassphraseField is the index of the optional key passphrase that may follow
@@ -48,16 +52,65 @@ func PassphraseField(action string) int {
 
 type Change = ownerpacket.DirectoryChange
 
+// Dispatch applies the change and reports whether it imported an unencrypted key file.
 func Dispatch(backend interface {
 	Edit(func(*vault.Vault) error) error
-}, change Change) error {
+}, change Change) (unencrypted bool, err error) {
 	if remote, ok := backend.(interface{ ApplyDirectory(Change) error }); ok {
-		return remote.ApplyDirectory(change)
+		change.Report = importsKey(change)
+		err = remote.ApplyDirectory(change)
+		if errors.Is(err, ErrUnencryptedSource) {
+			return true, nil
+		}
+		return false, err
 	}
-	return backend.Edit(func(v *vault.Vault) error { return Apply(v, change) })
+	err = backend.Edit(func(v *vault.Vault) error {
+		var failed error
+		unencrypted, failed = Import(v, change)
+		return failed
+	})
+	return unencrypted && err == nil, err
+}
+
+// Report is the keeper's outcome for one change. A peer that did not ask gets
+// only the codes it already knows.
+func Report(asked, unencrypted bool, err error) error {
+	var key KeyError
+	switch {
+	case !asked && errors.As(err, &key):
+		return ErrChange
+	case asked && unencrypted && err == nil:
+		return ErrUnencryptedSource
+	}
+	return err
+}
+
+func importsKey(f Change) bool {
+	if !f.Valid() {
+		return false
+	}
+	switch f.Action {
+	case "add-server":
+		return string(f.Fields[4]) == "key" && len(f.Fields[5]) != 0
+	case "add-account", "edit-account":
+		return string(f.Fields[2]) == "key" && len(f.Fields[3]) != 0
+	}
+	return false
 }
 
 func Apply(v *vault.Vault, f Change) error {
+	_, err := Import(v, f)
+	return err
+}
+
+// Import is Apply that also reports, from the bytes it imported, whether the key
+// file needed no passphrase.
+func Import(v *vault.Vault, f Change) (unencrypted bool, err error) {
+	err = apply(v, f, &unencrypted)
+	return unencrypted && err == nil, err
+}
+
+func apply(v *vault.Vault, f Change, unencrypted *bool) error {
 	if !f.Valid() {
 		return ErrChange
 	}
@@ -119,7 +172,7 @@ func Apply(v *vault.Vault, f Change) error {
 			if index := PassphraseField(f.Action); len(f.Fields) > index {
 				passphrase = f.Fields[index]
 			}
-			imported, err = loadPrivateKey(string(credential), passphrase)
+			imported, *unencrypted, err = loadPrivateKey(string(credential), passphrase)
 			if err != nil {
 				return err
 			}
@@ -195,45 +248,27 @@ func Server(v *vault.Vault, id, address, replacement string) error {
 	return nil
 }
 
-// CheckKey reports why a private-key file would be refused, or nil.
-func CheckKey(path string, passphrase []byte) error {
-	imported, err := loadPrivateKey(path, passphrase)
-	clear(imported)
-	return err
-}
-
-// Unencrypted reports whether the key file at path needs no passphrase.
-func Unencrypted(path string) bool {
+func loadPrivateKey(path string, passphrase []byte) (imported []byte, unencrypted bool, err error) {
 	data, err := readPrivateKey(path)
 	if err != nil {
-		return false
-	}
-	defer clear(data)
-	encrypted, err := keyfile.RequiresPassphrase(data)
-	return err == nil && !encrypted
-}
-
-func loadPrivateKey(path string, passphrase []byte) ([]byte, error) {
-	data, err := readPrivateKey(path)
-	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer clear(data)
 	encrypted, err := keyfile.RequiresPassphrase(data)
 	if err != nil {
-		return nil, ErrKeyFormat
+		return nil, false, ErrKeyFormat
 	}
 	if encrypted && len(passphrase) == 0 {
-		return nil, ErrKeyPassphraseRequired
+		return nil, false, ErrKeyPassphraseRequired
 	}
-	imported, err := keyfile.ImportSSH(data, passphrase)
+	imported, err = keyfile.ImportSSH(data, passphrase)
 	if err != nil {
 		if encrypted {
-			return nil, ErrKeyPassphrase
+			return nil, false, ErrKeyPassphrase
 		}
-		return nil, ErrKeyFormat
+		return nil, false, ErrKeyFormat
 	}
-	return imported, nil
+	return imported, !encrypted, nil
 }
 
 // readPrivateKey reads into one exactly sized buffer so no partial copies remain.

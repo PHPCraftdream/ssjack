@@ -245,7 +245,11 @@ func (m *Model) perform(f *form) error {
 		return m.backend.Link(value(0), f.fields[1].value)
 	case "add-server", "add-account", "edit-account", "rename-server", "edit-server", "edit-proxy",
 		"add-mcp-server", "edit-mcp-server", "remove-mcp-server", "add-mcp-account", "edit-mcp-account", "rename-mcp-account", "remove-mcp-account", "edit-mcp-header":
-		return owneredit.Dispatch(m.backend, directoryChange(f))
+		unencrypted, err := owneredit.Dispatch(m.backend, directoryChange(f))
+		if unencrypted {
+			m.notice = owneredit.UnencryptedKeyNotice
+		}
+		return err
 	case "pending":
 		return m.performPending(value(0))
 	case "add-secret", "edit-secret", "remove-secret":

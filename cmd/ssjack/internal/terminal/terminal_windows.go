@@ -15,3 +15,15 @@ func PrepareTerminalOutput(fd int) (func() error, error) {
 	}
 	return func() error { return windows.SetConsoleMode(handle, previous) }, nil
 }
+
+func muteEcho(fd int) (func() error, error) {
+	handle := windows.Handle(fd)
+	var previous uint32
+	if err := windows.GetConsoleMode(handle, &previous); err != nil {
+		return nil, err
+	}
+	if err := windows.SetConsoleMode(handle, previous&^windows.ENABLE_ECHO_INPUT); err != nil {
+		return nil, err
+	}
+	return func() error { return windows.SetConsoleMode(handle, previous) }, nil
+}

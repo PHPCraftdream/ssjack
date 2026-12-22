@@ -22,6 +22,20 @@ type Handler func(context.Context, wire.Request) wire.Reply
 // receives request data, replies, tokens or error text.
 type Trace func(event string, pairs ...string)
 
+// traceOperation keeps request-chosen operation names out of traces.
+func traceOperation(operation string) string {
+	switch operation {
+	case "session.describe", "confirm_config", "resource_plan", "plan_apply",
+		"targets", "start", "read", "cancel",
+		"app_list", "app_classify", "app_start", "app_read", "app_cancel",
+		"transfer_upload", "transfer_download", "transfer_status", "transfer_cancel",
+		"mcp_remote_bindings", "mcp_remote_describe", "mcp_remote_call",
+		"describe", "call":
+		return operation
+	}
+	return "unknown"
+}
+
 type Server struct {
 	listener  net.Listener
 	pin       string
@@ -241,7 +255,7 @@ func (s *Server) serve(conn net.Conn) {
 		began := time.Now()
 		reply := s.handler(s.ctx, request)
 		requests++
-		s.trace("request", "op", request.Operation, "ok", strconv.FormatBool(reply.OK), "ms", lifelog.Millis(began))
+		s.trace("request", "op", traceOperation(request.Operation), "ok", strconv.FormatBool(reply.OK), "ms", lifelog.Millis(began))
 		if err := wire.Write(conn, reply); err != nil {
 			stage, cause = "reply-write", lifelog.Cause(err)
 			return

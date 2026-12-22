@@ -44,6 +44,7 @@ type Dispatcher struct {
 	gate           chan struct{}
 	owner          *Peer
 	plan           uint64
+	lease          uint64
 	rotationOwner  *Peer
 	rotationID     string
 	rotationPlan   uint64
@@ -100,7 +101,13 @@ func (d *Dispatcher) route(ctx context.Context, c *ownerpacket.Command) error {
 		}
 		return d.manager.ReplaceMCPJackBinding(ctx, revision, change.AccountID, token, binding)
 	case "directory":
-		return d.manager.EditAt(revision, func(v *vault.Vault) error { return owneredit.Apply(v, *c.Directory) })
+		var unencrypted bool
+		err := d.manager.EditAt(revision, func(v *vault.Vault) error {
+			var failed error
+			unencrypted, failed = owneredit.Import(v, *c.Directory)
+			return failed
+		})
+		return owneredit.Report(c.Directory.Report, unencrypted, err)
 	case "secret":
 		return d.manager.SubmitAt(revision, vault.OwnerChange(*c.Secret))
 	case "link":

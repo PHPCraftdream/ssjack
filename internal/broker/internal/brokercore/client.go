@@ -42,7 +42,7 @@ func (c *Client) exchange(operation, data string, reply *wire.Reply) bool {
 		stage, err = "read", wire.Read(c.conn, reply)
 	}
 	if err != nil && c.trace != nil {
-		c.trace("call-failed", "op", operation, "stage", stage, "cause", lifelog.Cause(err))
+		c.trace("call-failed", "op", traceOperation(operation), "stage", stage, "cause", lifelog.Cause(err))
 	}
 	return err == nil
 }
@@ -63,18 +63,46 @@ func Connect(ctx context.Context, endpoint, pin string, auth wire.Auth) (*Client
 		conn.Close()
 		return nil, errors.New("keeper TCP peer is not loopback")
 	}
-	conn.SetDeadline(time.Now().Add(5 * time.Second))
-	var reply wire.Reply
-	if err := wire.Write(conn, auth); err != nil {
+	if err := authorize(ctx, conn, auth); err != nil {
 		conn.Close()
-		return nil, ErrAuth
+		return nil, err
 	}
-	if err := wire.Read(conn, &reply); err != nil || !reply.OK {
-		conn.Close()
-		return nil, ErrRejected
-	}
-	conn.SetDeadline(time.Time{})
 	return &Client{conn: conn}, nil
+}
+
+// authorize sends auth at most once: the keeper spends the admission before it
+// acknowledges, so an unknown outcome is final.
+func authorize(ctx context.Context, conn net.Conn, auth wire.Auth) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	conn.SetDeadline(deadline)
+	aborted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(aborted)
+		conn.SetDeadline(time.Unix(1, 0))
+	})
+	var reply wire.Reply
+	var failure error
+	if wire.Write(conn, auth) != nil {
+		failure = ErrAuth
+	} else if wire.Read(conn, &reply) != nil || !reply.OK {
+		failure = ErrRejected
+	}
+	if !stop() {
+		<-aborted
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if failure == nil {
+		conn.SetDeadline(time.Time{})
+	}
+	return failure
 }
 
 // dialRetryBudget and dialRetryPause bound the retries of dialKeeper.

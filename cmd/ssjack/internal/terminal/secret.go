@@ -19,16 +19,42 @@ func TerminalInput(prompt string, allowEmpty bool) ([]byte, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return nil, errors.New("an interactive terminal is required for this prompt; only existing vault unlock accepts --vault-password or SSJACK_VAULT_PASSWORD")
 	}
-	fmt.Fprint(os.Stderr, prompt)
-	secret, err := term.ReadPassword(int(os.Stdin.Fd()))
-	fmt.Fprintln(os.Stderr)
+	secret, err := secretFrom(int(os.Stdin.Fd()), prompt, os.Stderr)
 	if err != nil {
-		clear(secret)
 		return nil, errors.New("failed to read secret")
 	}
 	if (!allowEmpty && len(secret) == 0) || len(secret) > 16*1024 {
 		clear(secret)
 		return nil, errors.New("secret must contain 1 to 16384 bytes")
+	}
+	return secret, nil
+}
+
+func secretFrom(fd int, prompt string, output io.Writer) ([]byte, error) {
+	return readHidden(prompt, output,
+		func() (func() error, error) { return muteEcho(fd) },
+		func() ([]byte, error) { return term.ReadPassword(fd) })
+}
+
+// readHidden turns echo off before the prompt invites input, and restores the
+// terminal on every return.
+func readHidden(prompt string, output io.Writer, mute func() (func() error, error), read func() ([]byte, error)) (secret []byte, err error) {
+	restore, err := mute()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if failed := restore(); failed != nil && err == nil {
+			clear(secret)
+			secret, err = nil, failed
+		}
+	}()
+	fmt.Fprint(output, prompt)
+	secret, err = read()
+	fmt.Fprintln(output)
+	if err != nil {
+		clear(secret)
+		return nil, err
 	}
 	return secret, nil
 }

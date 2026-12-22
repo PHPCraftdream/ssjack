@@ -12,6 +12,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
+	"github.com/PHPCraftdream/ssjack/internal/owneredit"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpacket"
 	"github.com/PHPCraftdream/ssjack/internal/ownerrotation"
 	"github.com/PHPCraftdream/ssjack/internal/sshproxy"
@@ -352,6 +353,24 @@ func TestSnapshotSSHStatusUsesFixedMetadataShape(t *testing.T) {
 	for i, want := range wantFields {
 		if got := statusType.Field(i).Name; got != want {
 			t.Fatalf("SSH status field %d is %q, want %q", i, got, want)
+		}
+	}
+}
+
+func TestKeyOutcomesCrossTheOwnerChannelAsFixedCodes(t *testing.T) {
+	for code, want := range map[string]error{
+		"key-unreadable":          owneredit.ErrKeyUnreadable,
+		"key-format":              owneredit.ErrKeyFormat,
+		"key-passphrase-required": owneredit.ErrKeyPassphraseRequired,
+		"key-passphrase":          owneredit.ErrKeyPassphrase,
+		"key-unencrypted-source":  owneredit.ErrUnencryptedSource,
+	} {
+		reply := encodeSnapshot(ownerdb.Snapshot{}, want)
+		if reply.ErrorCode != code {
+			t.Fatalf("%v encoded as %q", want, reply.ErrorCode)
+		}
+		if _, err := decodeSnapshot(reply); err != want {
+			t.Fatalf("%q decoded as %v", code, err)
 		}
 	}
 }

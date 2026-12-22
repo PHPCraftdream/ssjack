@@ -7,6 +7,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
+	"github.com/PHPCraftdream/ssjack/internal/owneredit"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpacket"
 	"github.com/PHPCraftdream/ssjack/internal/ownerrotation"
 	"github.com/PHPCraftdream/ssjack/internal/sshstatus"
@@ -25,7 +26,20 @@ func (c *Client) Execute(ctx context.Context, command ownerpacket.Command) (owne
 var errOperation = errors.New("owner operation failed; inspect state before retrying")
 var errDatabase = errors.New("owner database persistence failed")
 
+var keyCodes = map[string]error{
+	"key-unreadable":          owneredit.ErrKeyUnreadable,
+	"key-format":              owneredit.ErrKeyFormat,
+	"key-passphrase-required": owneredit.ErrKeyPassphraseRequired,
+	"key-passphrase":          owneredit.ErrKeyPassphrase,
+	"key-unencrypted-source":  owneredit.ErrUnencryptedSource,
+}
+
 func errorCode(err error) string {
+	for code, known := range keyCodes {
+		if errors.Is(err, known) {
+			return code
+		}
+	}
 	switch {
 	case err == nil:
 		return ""
@@ -77,6 +91,9 @@ func codeError(code string) error {
 	case "operation", "archive", "unsupported":
 		return errOperation
 	default:
+		if known, ok := keyCodes[code]; ok {
+			return known
+		}
 		return ownerpacket.ErrProtocol
 	}
 }

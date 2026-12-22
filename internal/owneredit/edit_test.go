@@ -54,8 +54,11 @@ func TestPrivateKeyImportDistinguishesEveryRefusal(t *testing.T) {
 		"empty input": {keyFile(t, "empty", nil), nil, ErrKeyFormat},
 	} {
 		t.Run(name, func(t *testing.T) {
-			imported, err := loadPrivateKey(tc.path, tc.phrase)
+			imported, unencrypted, err := loadPrivateKey(tc.path, tc.phrase)
 			defer clear(imported)
+			if unencrypted != (name == "plain") {
+				t.Fatal("source encryption was misreported")
+			}
 			if err != tc.want || (err != nil && !errors.Is(err, ErrChange)) {
 				t.Fatalf("error = %v, want %v", err, tc.want)
 			}
@@ -66,11 +69,27 @@ func TestPrivateKeyImportDistinguishesEveryRefusal(t *testing.T) {
 			}
 		})
 	}
-	if !Unencrypted(plain) || Unencrypted(sealed) {
-		t.Fatal("source encryption was misreported")
-	}
 	data, err := readPrivateKey(plain)
 	if err != nil || cap(data) != len(data) {
 		t.Fatal("key was not read into an exactly sized buffer")
+	}
+}
+
+func TestReportKeepsEarlierCodesForPeersThatDidNotAsk(t *testing.T) {
+	other := errors.New("synthetic save failure")
+	for _, tc := range []struct {
+		asked, unencrypted bool
+		err, want          error
+	}{
+		{false, true, nil, nil},
+		{true, true, nil, ErrUnencryptedSource},
+		{true, false, nil, nil},
+		{true, true, other, other},
+		{false, false, ErrKeyFormat, ErrChange},
+		{true, false, ErrKeyFormat, ErrKeyFormat},
+	} {
+		if got := Report(tc.asked, tc.unencrypted, tc.err); got != tc.want {
+			t.Fatalf("Report(%t, %t, %v) = %v, want %v", tc.asked, tc.unencrypted, tc.err, got, tc.want)
+		}
 	}
 }

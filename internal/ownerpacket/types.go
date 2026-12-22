@@ -34,6 +34,8 @@ type DirectoryChange struct {
 	ServerID string   `json:"server_id"`
 	Account  string   `json:"account"`
 	Fields   [][]byte `json:"fields"`
+	// Report asks for key result codes, which older peers do not know.
+	Report bool `json:"report,omitempty"`
 }
 type JackBindingChange struct {
 	Action      string `json:"action"`

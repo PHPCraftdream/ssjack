@@ -1,7 +1,6 @@
 package ownertui
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -294,32 +293,14 @@ func (m *Model) applyForm() tea.Cmd {
 	}
 	m.epoch++
 	operation := *m
+	operation.notice = ""
 	m.form = nil
 	m.back()
 	m.working = true
 	operation.backend = scopeBackend(m.backend, f.revision, f.planID)
 	return func() tea.Msg {
 		defer f.clear()
-		var path, passphrase []byte
-		switch f.action {
-		case "add-server", "add-account", "edit-account":
-			// Copies: a backend may wipe the dispatched fields.
-			path, passphrase = bytes.Clone(f.keyPath()), bytes.Clone(f.value(passphraseLabel))
-			defer clear(path)
-			defer clear(passphrase)
-		}
 		err := operation.perform(f)
-		notice := ""
-		if len(path) != 0 {
-			// Only the key reason survives every backend, so it is checked here.
-			if err != nil {
-				if keyErr := owneredit.CheckKey(string(path), passphrase); keyErr != nil {
-					err = keyErr
-				}
-			} else if owneredit.Unencrypted(string(path)) {
-				notice = owneredit.UnencryptedKeyNotice
-			}
-		}
 		kid := ""
 		if operation.jackController != nil {
 			kid = operation.jackController.KID()
@@ -327,7 +308,7 @@ func (m *Model) applyForm() tea.Cmd {
 		if kid == "" {
 			kid = ownerjackflow.Kid(err)
 		}
-		return operationMsg{err: err, action: f.action, kid: kid, notice: notice}
+		return operationMsg{err: err, action: f.action, kid: kid, notice: operation.notice}
 	}
 }
 

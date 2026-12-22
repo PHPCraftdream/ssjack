@@ -2,8 +2,10 @@ package ownercommands
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -60,7 +62,24 @@ func menu(t *testing.T, b *backend, server, account string, path ...string) *own
 	return m
 }
 
-func secretEntry(t *testing.T, m *ownertui.Model, value string) {
+// secretReads closes read once the model has applied a hidden read, so that a
+// field that was already filled cannot satisfy the wait for the new value.
+type secretReads struct {
+	tea.Model
+	read chan struct{}
+	once sync.Once
+}
+
+func (s *secretReads) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	_, command := s.Model.Update(message)
+	if fmt.Sprintf("%T", message) == "ownertui.secretReadMsg" {
+		s.once.Do(func() { close(s.read) })
+	}
+	return s, command
+}
+
+// secretEntry returns the buffer handed to the form, to check that it is wiped.
+func secretEntry(t *testing.T, m *ownertui.Model, value string) []byte {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -69,11 +88,13 @@ func secretEntry(t *testing.T, m *ownertui.Model, value string) {
 	entered := "> " + label + ": <hidden; entered>"
 	output := &terminalmodel.Output{}
 	release := make(chan struct{})
+	held := []byte(value)
 	m.SetSecretReader(func(int) ([]byte, error) {
 		<-release
-		return append([]byte(nil), value...), nil
+		return held, nil
 	})
-	p := tea.NewProgram(terminalmodel.Capture(m, output), tea.WithContext(ctx), tea.WithInput(nil), tea.WithOutput(output), tea.WithWindowSize(120, 40), tea.WithEnvironment([]string{"TERM=dumb"}), tea.WithoutSignalHandler())
+	observed := &secretReads{Model: m, read: make(chan struct{})}
+	p := tea.NewProgram(terminalmodel.Capture(observed, output), tea.WithContext(ctx), tea.WithInput(nil), tea.WithOutput(output), tea.WithWindowSize(120, 40), tea.WithEnvironment([]string{"TERM=dumb"}), tea.WithoutSignalHandler())
 	done := make(chan error, 1)
 	go func() { _, err := p.Run(); done <- err }()
 	stop := func() {
@@ -106,6 +127,11 @@ func secretEntry(t *testing.T, m *ownertui.Model, value string) {
 	}
 	close(release)
 	if flakediag.WaitFor(t, "secret-entry form to render its masked completion", 3*time.Second, func() (string, bool) {
+		select {
+		case <-observed.read:
+		default:
+			return "masked=false", false
+		}
 		matched := strings.Contains(output.String(), entered)
 		return "masked=" + strconv.FormatBool(matched), matched
 	}) != "masked=true" {
@@ -113,6 +139,7 @@ func secretEntry(t *testing.T, m *ownertui.Model, value string) {
 		t.Fatal("temporary secret-entry Program did not render masked completion")
 	}
 	stop()
+	return held
 }
 
 // apply fills only editable fields; command-prefilled fields must remain immutable.

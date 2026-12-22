@@ -375,7 +375,7 @@ func TestTraceExplainsWhyTheChannelEnded(t *testing.T) {
 	auth := wire.Auth{Version: 2, Session: strings.Repeat("7", 64), Token: strings.Repeat("8", 64)}
 	recorder := &traceRecorder{}
 	keeper, err := ListenTraced(context.Background(), auth.Session, auth.Token, time.Minute, func(_ context.Context, req wire.Request) wire.Reply {
-		return wire.Reply{OK: req.Operation == "good", Data: req.Data}
+		return wire.Reply{OK: req.Operation == "app_list", Data: req.Data}
 	}, recorder.record)
 	if err != nil {
 		t.Fatal(err)
@@ -390,10 +390,10 @@ func TestTraceExplainsWhyTheChannelEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.CallRaw(context.Background(), "good", map[string]string{"secret": "request-data"}); err != nil {
+	if _, err := client.CallRaw(context.Background(), "app_list", map[string]string{"secret": "request-data"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.CallRaw(context.Background(), "bad", nil); err == nil {
+	if _, err := client.CallRaw(context.Background(), "app_read", nil); err == nil {
 		t.Fatal("refused operation succeeded")
 	}
 	var failures traceRecorder
@@ -405,10 +405,10 @@ func TestTraceExplainsWhyTheChannelEnded(t *testing.T) {
 		t.Fatal("keeper outlived its attached connection")
 	}
 	keeper.Close()
-	if _, err := client.CallRaw(context.Background(), "good", nil); err == nil {
+	if _, err := client.CallRaw(context.Background(), "app_list", nil); err == nil {
 		t.Fatal("call on a closed client succeeded")
 	}
-	if got := failures.find("call-failed "); !strings.HasPrefix(got, "call-failed op good stage write cause ") {
+	if got := failures.find("call-failed "); !strings.HasPrefix(got, "call-failed op app_list stage write cause ") {
 		t.Fatalf("client failure trace = %q", got)
 	}
 	if _, err := Connect(context.Background(), keeper.Endpoint(), keeper.Pin(), auth); !errors.Is(err, ErrDial) {
@@ -418,8 +418,8 @@ func TestTraceExplainsWhyTheChannelEnded(t *testing.T) {
 		"listen ttl_ms 60000",
 		"connection-end attached false stage claim cause credentials requests 0 ",
 		"attached ",
-		"request op good ok true ",
-		"request op bad ok false ",
+		"request op app_list ok true ",
+		"request op app_read ok false ",
 		"connection-end attached true stage request-read cause eof requests 2 ",
 		"shutdown reason attached-connection-ended",
 	} {
@@ -440,5 +440,52 @@ func TestTraceExplainsWhyTheChannelEnded(t *testing.T) {
 	}
 	if shutdowns != 1 {
 		t.Fatalf("shutdown was traced %d times", shutdowns)
+	}
+}
+
+func TestTraceNeverCarriesAnUnknownOperationName(t *testing.T) {
+	const marker = "synthetic-operation-marker"
+	auth := wire.Auth{Version: 2, Session: strings.Repeat("7", 64), Token: strings.Repeat("8", 64)}
+	var served, failed traceRecorder
+	keeper, err := ListenTraced(context.Background(), auth.Session, auth.Token, time.Minute, func(context.Context, wire.Request) wire.Reply {
+		return wire.Reply{Error: "operation is not allowed"}
+	}, served.record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keeper.Close()
+	client, err := Connect(context.Background(), keeper.Endpoint(), keeper.Pin(), auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.SetTrace(failed.record)
+	if _, err := client.CallRaw(context.Background(), marker, nil); err == nil {
+		t.Fatal("unknown operation succeeded")
+	}
+	client.Close()
+	if _, err := client.CallRaw(context.Background(), marker, nil); !errors.Is(err, ErrSessionClosed) {
+		t.Fatalf("call on a closed client = %v", err)
+	}
+	select {
+	case <-keeper.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("keeper outlived its attached connection")
+	}
+	keeper.Close()
+	for side, check := range map[string]struct {
+		recorder *traceRecorder
+		want     string
+	}{
+		"keeper": {&served, "request op unknown ok false "},
+		"client": {&failed, "call-failed op unknown stage write cause "},
+	} {
+		if check.recorder.find(check.want) == "" {
+			t.Errorf("%s trace lacks %q in %q", side, check.want, check.recorder.events)
+		}
+		for _, event := range check.recorder.events {
+			if strings.Contains(event, marker) {
+				t.Errorf("%s trace carried the operation name: %q", side, event)
+			}
+		}
 	}
 }

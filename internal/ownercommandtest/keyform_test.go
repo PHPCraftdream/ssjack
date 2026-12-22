@@ -1,6 +1,7 @@
 package ownercommands
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -17,6 +18,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/ownercommand"
 	"github.com/PHPCraftdream/ssjack/internal/owneredit"
 	"github.com/PHPCraftdream/ssjack/internal/ownertui"
+	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
 
 const keyPhrase = "synthetic-input-secret"
@@ -116,6 +118,188 @@ func TestKeyPassphraseFieldAppearsOnlyForAKeyFile(t *testing.T) {
 	drain(m, key(m, 13))
 	if view := m.View().Content; !strings.Contains(view, "cannot read the SSH private-key file") || strings.Contains(view, "synthetic") {
 		t.Fatal("refused key file did not report a fixed reason")
+	}
+}
+
+func focusOn(t *testing.T, m *ownertui.Model, label string) {
+	t.Helper()
+	for range 24 {
+		if strings.HasPrefix(selected(m), label+": ") {
+			return
+		}
+		key(m, tea.KeyTab)
+	}
+	t.Fatalf("form field is unreachable: %s", label)
+}
+
+func retype(t *testing.T, m *ownertui.Model, value string) {
+	t.Helper()
+	focusOn(t, m, "Authentication")
+	for range len("password") {
+		key(m, tea.KeyBackspace)
+	}
+	m.Update(tea.PasteMsg{Content: value})
+}
+
+func wiped(value []byte) bool { return bytes.Equal(value, make([]byte, len(value))) }
+
+func TestChangingTheKeyFileOrAuthenticationWipesDependentHiddenValues(t *testing.T) {
+	entered := func(t *testing.T, m *ownertui.Model, label, value string) []byte {
+		t.Helper()
+		focusOn(t, m, label)
+		return secretEntry(t, m, value)
+	}
+	form := func(t *testing.T) (*backend, *ownertui.Model, []byte, []byte) {
+		b := fixture(t)
+		m := menu(t, b, "production", "", "[Add SSH account]")
+		m.Update(tea.PasteMsg{Content: "second"})
+		focusOn(t, m, "SSH login")
+		m.Update(tea.PasteMsg{Content: "second"})
+		path := entered(t, m, "Credential", writeKey(t, keyPhrase))
+		return b, m, path, entered(t, m, "Key passphrase", keyPhrase)
+	}
+	submit := func(t *testing.T, m *ownertui.Model) string {
+		t.Helper()
+		focusOn(t, m, "Usage")
+		for selected(m) != "[Apply]" {
+			key(m, tea.KeyTab)
+		}
+		drain(m, key(m, 13))
+		return m.View().Content
+	}
+	added := func(b *backend) bool {
+		_, ok := b.state.Servers[strings.Repeat("01", 16)].Accounts["second"]
+		return ok
+	}
+
+	t.Run("another key file", func(t *testing.T) {
+		b, m, _, phrase := form(t)
+		entered(t, m, "Credential", writeKey(t, keyPhrase))
+		if !wiped(phrase) {
+			t.Fatal("the passphrase of the previous file was kept")
+		}
+		if view := submit(t, m); !strings.Contains(view, owneredit.ErrKeyPassphraseRequired.Error()) || added(b) {
+			t.Fatal("the previous passphrase was submitted with another file")
+		}
+	})
+	t.Run("key path is not a password", func(t *testing.T) {
+		b, m, path, phrase := form(t)
+		retype(t, m, "password")
+		if !wiped(path) || !wiped(phrase) {
+			t.Fatal("hidden values of the previous authentication type were kept")
+		}
+		submit(t, m)
+		if added(b) {
+			t.Fatal("a key path was saved as a password")
+		}
+	})
+	t.Run("password is not a key path", func(t *testing.T) {
+		m := menu(t, fixture(t), "production", "", "[Add SSH account]")
+		retype(t, m, "password")
+		password := entered(t, m, "Credential", keyPhrase)
+		retype(t, m, "key")
+		if !wiped(password) || strings.Contains(m.View().Content, "Key passphrase") {
+			t.Fatal("a password was kept as a key path")
+		}
+	})
+}
+
+func TestChangingTheProxyRouteOrMCPAuthenticationWipesTheHiddenValue(t *testing.T) {
+	for _, tc := range []struct {
+		path           []string
+		server, secret string
+		changed        string
+	}{
+		{[]string{"[Edit SSH proxy]"}, "production", "Proxy password", "Proxy address"},
+		{[]string{"Remote MCP servers", "docs", "[Add MCP account]"}, "", "MCP credential", "MCP authentication"},
+	} {
+		m := menu(t, fixture(t), tc.server, "", tc.path...)
+		focusOn(t, m, tc.secret)
+		value := secretEntry(t, m, "synthetic-input-secret")
+		focusOn(t, m, tc.changed)
+		m.Update(tea.PasteMsg{Content: "x"})
+		if !wiped(value) {
+			t.Fatalf("%s was kept after %s changed", tc.secret, tc.changed)
+		}
+	}
+}
+
+// afterImport runs a step once the real import has finished.
+type afterImport struct {
+	*backend
+	then func() error
+}
+
+func (b afterImport) Edit(edit func(*vault.Vault) error) error {
+	err := b.backend.Edit(edit)
+	if after := b.then(); err == nil {
+		err = after
+	}
+	return err
+}
+
+func TestKeyWarningAndRefusalComeFromTheImportNotFromASecondRead(t *testing.T) {
+	sealed := func(t *testing.T) []byte {
+		data, err := os.ReadFile(writeKey(t, keyPhrase))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	for name, tc := range map[string]struct {
+		content []byte // replaces the generated unencrypted key
+		save    error
+		want    error // key reason expected in the result
+		replace bool  // otherwise the source disappears
+	}{
+		"warning survives a removed source":  {},
+		"warning survives a replaced source": {replace: true},
+		"save error survives":                {save: syntheticFailure},
+		"refusal survives":                   {content: []byte("synthetic-not-a-key"), want: owneredit.ErrKeyFormat},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeKey(t, "")
+			if tc.content != nil {
+				if err := os.WriteFile(path, tc.content, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var replacement []byte
+			if tc.replace {
+				replacement = sealed(t)
+			}
+			b := afterImport{fixture(t), func() error {
+				if replacement != nil {
+					return errors.Join(os.WriteFile(path, replacement, 0600), tc.save)
+				}
+				return errors.Join(os.Remove(path), tc.save)
+			}}
+			request, err := ownercommand.Parse([]string{"add-account", "--server", "production", "--account", "second", "--login", "second", "--key-file", path}, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := ownertui.New(context.Background(), b)
+			if err := m.ConfigureCommand(request); err != nil {
+				t.Fatal(err)
+			}
+			apply(t, m, nil)
+			result := m.CommandResult()
+			var reason owneredit.KeyError
+			switch {
+			case tc.want != nil:
+				if !errors.Is(result, tc.want) || m.Notice() != "" {
+					t.Fatalf("refusal = %v", result)
+				}
+			case tc.save != nil:
+				if !errors.Is(result, ownercommand.ErrOperation) || errors.As(result, &reason) || m.Notice() != "" {
+					t.Fatalf("save failure = %v", result)
+				}
+			default:
+				if result != nil || m.Notice() != owneredit.UnencryptedKeyNotice {
+					t.Fatalf("result = %v, notice = %q", result, m.Notice())
+				}
+			}
+		})
 	}
 }
 
