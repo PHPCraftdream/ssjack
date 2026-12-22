@@ -107,6 +107,9 @@ def main():
         expect("Secret (hidden; Enter submits, Esc/Ctrl+C cancels):")
         paste(b"synthetic-cancelled-private")
         keys("Escape")
+        expect("Input interrupted and discarded. Press Enter to continue:")
+        paste(b"synthetic-interrupted-rest")
+        keys("Enter")
         expect("Secret entry cancelled; the value was not changed. Press Enter to retry.")
         expect("> Credential: <hidden; empty>")
         keys("Escape")
@@ -121,7 +124,7 @@ def main():
         status = tmux("display-message", "-p", "-t", "owner", "#{pane_dead_status}").strip()
         if status != b"0" or b"PASS" not in screen():
             raise RuntimeError("synthetic terminal child failed")
-        if password in transcript or b"synthetic-cancelled-private" in transcript:
+        if any(value in transcript for value in (password, b"synthetic-cancelled-private", b"synthetic-interrupted-rest")):
             raise RuntimeError("synthetic terminal exposed private input")
         print("Synthetic owner terminal interaction accepted.")
     finally:
