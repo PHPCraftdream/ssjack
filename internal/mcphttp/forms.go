@@ -13,8 +13,10 @@ import (
 var percentEscape = regexp.MustCompile(`%[0-9A-F]{2}`)
 
 // echoForms returns fresh, distinct copies of literals, the URL, base64 and hex
-// forms of secrets, and the JSON-escaped spellings of all of them.
-func echoForms(literals, secrets [][]byte) [][]byte {
+// forms of secrets, the base64 forms of wrapped values (a scheme prefix plus a
+// secret: their URL and hex forms already contain the secret's own), and the
+// JSON-escaped spellings of all of them.
+func echoForms(literals, secrets, wrapped [][]byte) [][]byte {
 	seen := make(map[string]bool)
 	var forms []string
 	add := func(value string) {
@@ -23,13 +25,19 @@ func echoForms(literals, secrets [][]byte) [][]byte {
 			forms = append(forms, value)
 		}
 	}
+	addBase64 := func(value []byte) {
+		for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+			add(encoding.EncodeToString(value))
+		}
+	}
 	for _, literal := range literals {
 		add(string(literal))
 	}
+	for _, value := range wrapped {
+		addBase64(value)
+	}
 	for _, secret := range secrets {
-		for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
-			add(encoding.EncodeToString(secret))
-		}
+		addBase64(secret)
 		add(hex.EncodeToString(secret))
 		add(strings.ToUpper(hex.EncodeToString(secret)))
 		query := url.QueryEscape(string(secret))

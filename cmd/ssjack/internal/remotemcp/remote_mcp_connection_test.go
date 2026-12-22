@@ -6,6 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/PHPCraftdream/ssjack/internal/mcpbridge"
+	"github.com/PHPCraftdream/ssjack/internal/mcpchannel"
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
+	"github.com/PHPCraftdream/ssjack/internal/mcpfixturetest"
+	"github.com/PHPCraftdream/ssjack/internal/outputguard"
+	"github.com/PHPCraftdream/ssjack/internal/wire"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"io"
@@ -528,5 +534,163 @@ func TestBridgeDeclaresExactSDKProtocolVersionSurface(t *testing.T) {
 	}
 	if negotiatedMCPVersion(mcpProtocol20260728) != mcpProtocol20251125 || negotiatedMCPVersion("") != mcpProtocol20251125 || negotiatedMCPVersion("2020-01-01") != mcpProtocol20251125 {
 		t.Error("stateless, empty, or unknown version did not negotiate to the latest initialize-era version")
+	}
+}
+
+// runtimeChannel serves one channel from a real keeper runtime.
+type runtimeChannel struct{ runtime *mcpbridge.Runtime }
+
+func (h runtimeChannel) Describe(ctx context.Context) ([]byte, error) {
+	request, err := wire.Encode(struct {
+		Ordinal int `json:"ordinal"`
+	}{})
+	if err != nil {
+		return nil, err
+	}
+	reply, handled := h.runtime.Handle(ctx, wire.Request{Operation: mcpbridge.OpDescribe, Data: request})
+	var envelope mcpbridge.InventoryEnvelope
+	if !handled || !reply.OK || wire.Decode(reply.Data, &envelope) != nil {
+		return nil, mcpchannel.ErrSetup
+	}
+	return []byte(envelope.Inventory), nil
+}
+
+func (runtimeChannel) Call(context.Context, string, []byte) ([]byte, error) {
+	return nil, mcpchannel.ErrSetup
+}
+
+type pairHandle struct{ transport mcp.Transport }
+
+func (h pairHandle) TakeTransport() (mcp.Transport, error) { return h.transport, nil }
+
+func TestEveryToolListReflectsTheCurrentSnapshot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	upstream := mcp.NewServer(&mcp.Implementation{Name: "upstream", Version: "1"}, nil)
+	add := func(name, description string) {
+		upstream.AddTool(&mcp.Tool{Name: name, Description: description, InputSchema: map[string]any{"type": "object", "title": "synthetic-schema-title"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{}, nil
+		})
+	}
+	add("echo", "synthetic-later-value")
+	serverSide, clientSide := mcpfixturetest.NewPair()
+	upstreamSession, err := upstream.Connect(ctx, serverSide, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, err := outputguard.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := mcpbridge.Open(ctx, []mcpbridge.UpstreamHandle{pairHandle{clientSide}}, guard, func(context.Context) error { return nil },
+		[]mcpdirectory.Binding{{ServerID: "s", AccountID: "a", ServerRevision: 1, AccountRevision: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var current atomic.Pointer[outputguard.Snapshot]
+	current.Store(guard)
+	if err := runtime.BindOutputSource(func(context.Context) (*outputguard.Snapshot, error) {
+		if snapshot := current.Load(); snapshot != nil {
+			return snapshot, nil
+		}
+		return nil, outputguard.ErrGuard
+	}); err != nil {
+		t.Fatal(err)
+	}
+	channels, err := mcpchannel.Open(ctx, 1, time.Minute, func(int) mcpchannel.Handler { return runtimeChannel{runtime} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := mcp.NewServer(&mcp.Implementation{Name: "bridge", Version: "1"}, nil)
+	server.AddTool(&mcp.Tool{Name: "local_tool", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{}, nil
+	})
+	configureMCPStdioServer(server, ctx)
+	registration := startRemoteMCPRegistration(ctx, channels.Descriptors(), server)
+	serverIn, clientIn := io.Pipe()
+	clientOut, serverOut := io.Pipe()
+	runDone, serving := make(chan struct{}), false
+	t.Cleanup(func() {
+		cancel()
+		_ = clientIn.Close()
+		_ = clientOut.Close()
+		_ = serverIn.Close()
+		_ = serverOut.Close()
+		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		_ = registration.Close(cleanup)
+		_ = channels.Close(cleanup)
+		_ = upstreamSession.Close()
+		_ = runtime.Close(cleanup)
+		if serving {
+			select {
+			case <-runDone:
+			case <-cleanup.Done():
+				t.Error("bridge server did not join")
+			}
+		}
+	})
+	select {
+	case <-registration.done:
+	case <-ctx.Done():
+		t.Fatal("registration did not finish")
+	}
+	// Served after registration, so no list-changed notification interleaves.
+	serving = true
+	go func() {
+		defer close(runDone)
+		_ = server.Run(ctx, newMCPStdioTransport(serverIn, serverOut))
+	}()
+	id := int64(0)
+	list := func() string {
+		t.Helper()
+		id++
+		writeMCPFrame(t, clientIn, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/list","params":{%s}}`, id, remoteMCPSubscriptionsTestMeta))
+		line := readMCPLine(t, clientOut)
+		sdkCallResults(t, line, false, id)
+		if !strings.Contains(line, "local_tool") {
+			t.Fatal("local tool is missing from the list")
+		}
+		return line
+	}
+	remote := mcpbridge.ToolNamespace(mcpdirectory.Binding{ServerID: "s", AccountID: "a", ServerRevision: 1, AccountRevision: 1})
+	known := func(literal string) *outputguard.Snapshot {
+		t.Helper()
+		snapshot, err := outputguard.New([][]byte{[]byte(literal)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	first := list()
+	if !strings.Contains(first, remote+"echo") || !strings.Contains(first, "synthetic-later-value") || !strings.Contains(first, "synthetic-schema-title") {
+		t.Fatal("remote tool is missing its metadata")
+	}
+	add("late", "added upstream")
+	current.Store(known("synthetic-later-value"))
+	second := list()
+	if !strings.Contains(second, remote+"echo") || !strings.Contains(second, outputguard.Marker) || strings.Contains(second, "synthetic-later-value") {
+		t.Fatal("repeated list did not apply the current snapshot")
+	}
+	if strings.Contains(second, remote+"late") {
+		t.Fatal("upstream added a tool mid-session")
+	}
+	current.Store(known("synthetic-schema-title"))
+	if third := list(); strings.Contains(third, remote) || strings.Contains(third, "synthetic-schema-title") {
+		t.Fatal("refused schema was served from a stored copy")
+	}
+	current.Store(nil)
+	if unavailable := list(); strings.Contains(unavailable, remote) {
+		t.Fatal("remote tools were listed without a snapshot")
+	}
+	current.Store(guard)
+	if restored := list(); !strings.Contains(restored, remote+"echo") {
+		t.Fatal("remote tool did not return with the snapshot")
+	}
+	registration.mu.Lock()
+	registration.messages = maxRemoteMCPCalls
+	registration.mu.Unlock()
+	if exhausted := list(); strings.Contains(exhausted, remote) {
+		t.Fatal("remote tools were listed past the request budget")
 	}
 }

@@ -332,3 +332,79 @@ func TestToolDescriptionsCarryOwnerOrigin(t *testing.T) {
 		}
 	}
 }
+
+// The upstream listing handler changes the snapshot, so the change lands inside
+// the first ListTools exchange.
+func TestSnapshotChangeDuringFirstListingIsApplied(t *testing.T) {
+	ctx := testContext(t)
+	f := newFixture(t, ctx, 0, false, false)
+	var current atomic.Pointer[outputguard.Snapshot]
+	current.Store(mustGuard(t))
+	if err := f.runtime.BindOutputSource(func(context.Context) (*outputguard.Snapshot, error) {
+		if snapshot := current.Load(); snapshot != nil {
+			return snapshot, nil
+		}
+		return nil, outputguard.ErrGuard
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var during atomic.Pointer[outputguard.Snapshot]
+	f.server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+			if method == "tools/list" {
+				current.Store(during.Load())
+			}
+			return next(ctx, method, request)
+		}
+	})
+	// First exchange: the snapshot becomes unavailable.
+	if result := reply(t, f, ctx, mcpbridge.OpDescribe, ordinalInput{}); result.OK {
+		t.Fatal("inventory was delivered without a snapshot current at delivery")
+	}
+	// Second exchange: a known value appears.
+	current.Store(mustGuard(t))
+	during.Store(mustGuard(t, "plain echo"))
+	for _, tool := range inventory(t, f, ctx).Tools {
+		if strings.Contains(tool.Description, "plain echo") {
+			t.Fatal("value added during the listing was not masked")
+		}
+	}
+	if f.listingCount() != 2 {
+		t.Fatalf("unexpected upstream listings: %d", f.listingCount())
+	}
+}
+
+func TestSchemaNumbersAreMatchedAgainstKnownValues(t *testing.T) {
+	ctx := testContext(t)
+	for name, test := range map[string]struct {
+		number  any
+		literal string
+		refused bool
+	}{
+		"integer":  {4815162342, "4815162342", true},
+		"inside":   {104815162342, "4815162342", true},
+		"exponent": {1e21, "1000000000000000000000", true},
+		"ordinary": {4096, "4815162342", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := mcp.NewServer(&mcp.Implementation{Name: "numbers", Version: "1"}, nil)
+			schema := map[string]any{"type": "object", "properties": map[string]any{"value": map[string]any{"type": "number", "maximum": test.number, "minimum": -1.5}}}
+			server.AddTool(&mcp.Tool{Name: "bounded", InputSchema: schema}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{}, nil
+			})
+			f := newFixtureWithServer(t, ctx, server, &atomic.Int32{}, &atomic.Int32{}, mustGuard(t, test.literal))
+			result := reply(t, f, ctx, mcpbridge.OpDescribe, ordinalInput{})
+			if result.OK == test.refused {
+				t.Fatalf("unexpected admission of a schema number: ok=%v", result.OK)
+			}
+			if test.refused {
+				return
+			}
+			var envelope mcpbridge.InventoryEnvelope
+			decode(t, result, &envelope)
+			if !strings.Contains(envelope.Inventory, `"maximum":4096`) || !strings.Contains(envelope.Inventory, `"minimum":-1.5`) {
+				t.Fatal("ordinary schema numbers changed")
+			}
+		})
+	}
+}

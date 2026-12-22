@@ -70,7 +70,9 @@ numbers, and inventory prose; a matching number becomes a masked JSON string.
 that guards SSH jobs. Each describe and call unions it with the configured
 startup snapshot, and refuses when it is unavailable (a call then has no upstream
 effect; if it fails only after the call, the result is withheld). The frozen
-inventory is re-masked on every delivery. `Runtime.ConfigureOrigins` names each
+inventory is re-masked on every delivery, with a snapshot taken after any wait for
+the upstream; the child bridge asks for it again on every `tools/list` and omits
+entries it cannot refresh. `Runtime.ConfigureOrigins` names each
 binding from the owner database; every tool description starts with that fixed
 prefix (control characters, brackets and quotes removed, each name at most 64
 bytes), and the server's text follows it. In full mode, `main` passes
@@ -82,7 +84,7 @@ component) and channel-output snapshot, then configures the bridge before the
 first keeper message. The wrapped job guard provider fails closed until setup
 succeeds; the bridge's parsed-result guard is configured separately before child access. `--no-output-filter` disables only the known-output guard; both the
 keeper-token and channel guards remain mandatory. Non-text content is replaced
-by a fixed placeholder. It refuses — never rewrites — schema strings and object
+by a fixed placeholder. It refuses — never rewrites — schema strings, numbers and object
 keys whose masked form would differ, because rewriting either could change
 control semantics; this is a bounded control-string refusal, not a generic DLP
 layer. Parsed-result diagnostics exposed by the bridge remain fixed and do not

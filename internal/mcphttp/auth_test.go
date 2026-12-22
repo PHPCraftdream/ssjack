@@ -327,3 +327,56 @@ func TestAuthMaterialMasksEncodedEchoes(t *testing.T) {
 		assertAuthMasked(t, snapshot, echo)
 	}
 }
+
+func TestAuthMaterialMasksEncodedAuthorizationValues(t *testing.T) {
+	const secret = "synthetic?>~private>?auth"
+	component := base64.StdEncoding.EncodeToString([]byte("owner:" + secret))
+	encodings := []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding}
+	for kind, test := range map[string]struct{ value, sensitive string }{
+		"bearer": {"Bearer " + secret, secret},
+		"basic":  {"Basic " + component, component},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			account := authAccount(t, kind, false)
+			account.Auth.Secret = []byte(secret)
+			material, err := newHeaderMaterial(account)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer material.close()
+			snapshot, err := material.outputGuard()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, encoding := range encodings {
+				echo := encoding.EncodeToString([]byte(test.value))
+				var output bytes.Buffer
+				writer, err := outputguard.NewWriter(snapshot, &output)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, writeErr := writer.Write([]byte(echo))
+				if writer.Close() != nil || writeErr != nil {
+					t.Fatal("masking failed")
+				}
+				// A Basic echo may keep the encoded scheme before the marker.
+				rest := strings.TrimSuffix(output.String(), outputguard.Marker)
+				if rest == output.String() || !strings.HasPrefix(base64.StdEncoding.EncodeToString([]byte("Basic ")), rest) {
+					t.Fatal("base64 form of the Authorization value passed")
+				}
+			}
+			for _, echo := range []string{hex.EncodeToString([]byte(test.sensitive)), url.QueryEscape(test.sensitive), url.PathEscape(test.sensitive)} {
+				assertAuthMasked(t, snapshot, echo)
+			}
+		})
+	}
+}
+
+// Forms that outgrow the guard bounds refuse the upstream instead of being cut.
+func TestAuthMaterialRefusesFormsBeyondGuardBounds(t *testing.T) {
+	account := authAccount(t, "basic", false)
+	account.Auth.Secret = []byte(strings.Repeat("?>~", 2730))
+	if material, err := newHeaderMaterial(account); material != nil || err != ErrTransport {
+		t.Fatal("oversized form set was admitted")
+	}
+}

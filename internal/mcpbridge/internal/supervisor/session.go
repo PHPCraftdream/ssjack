@@ -94,12 +94,12 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 	if failed {
 		return InventoryOutput{}, errInventory
 	}
-	guard, guardErr := r.currentGuard(opCtx)
-	if guardErr != nil {
-		return InventoryOutput{}, errInventory
-	}
 	if ready {
-		return presentInventory(guard, s, ordinal, cached)
+		return r.present(opCtx, s, ordinal, cached)
+	}
+	// No upstream contact without a current snapshot.
+	if _, err := r.currentGuard(opCtx); err != nil {
+		return InventoryOutput{}, errInventory
 	}
 	if err := r.ensureSession(opCtx, s); err != nil {
 		return InventoryOutput{}, errInventory
@@ -112,7 +112,7 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 	if s.inventoryReady {
 		cached = s.tools
 		s.mu.Unlock()
-		return presentInventory(guard, s, ordinal, cached)
+		return r.present(opCtx, s, ordinal, cached)
 	}
 	session := s.session
 	s.mu.Unlock()
@@ -160,6 +160,11 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 		tools = append(tools, InventoryTool{Name: name, Description: tool.Description, Schema: schemaMap})
 		names = append(names, tool.Name)
 	}
+	// Taken again so values added while waiting for the upstream are masked.
+	guard, err := r.currentGuard(opCtx)
+	if err != nil {
+		return InventoryOutput{}, errInventory
+	}
 	// A refusal here (secret in a name or schema, size) retires the binding.
 	out, err := presentInventory(guard, s, ordinal, tools)
 	if err != nil {
@@ -176,6 +181,15 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 	s.inventoryReady = true
 	s.mu.Unlock()
 	return out, nil
+}
+
+// present masks with a snapshot taken after every wait.
+func (r *Runtime) present(ctx context.Context, s *slot, ordinal int, tools []InventoryTool) (InventoryOutput, error) {
+	guard, err := r.currentGuard(ctx)
+	if err != nil {
+		return InventoryOutput{}, errInventory
+	}
+	return presentInventory(guard, s, ordinal, tools)
 }
 
 // presentInventory masks a frozen inventory with the given snapshot. Descriptions

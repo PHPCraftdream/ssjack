@@ -287,10 +287,17 @@ be matched. Every describe and call takes the current output snapshot of the
 session, the same provider that guards SSH jobs, so credentials added or changed
 after startup are masked too. If that snapshot is unavailable (for example during
 a pending owner edit), the operation is refused; a call is not sent upstream. The
-cached inventory is masked again on each delivery.
+cached inventory is masked again on each delivery, with a snapshot taken after any
+wait for the upstream. The child bridge stores only tool names and their handlers:
+every `tools/list` fetches the masked metadata again and leaves out the tools of a
+connection it cannot refresh. A schema number that would be masked refuses the
+inventory, like a schema string. Listing refreshes and calls share the launch's
+budget of 4096 requests.
 
 For each selected connection, the literals are the credential, the transmitted
-header values and their JSON-escaped, URL, base64 and hex spellings. Outgrowing
+header values and their JSON-escaped, URL, base64 and hex spellings. In a URL or
+hex echo of a whole `Authorization` value the secret part is masked and the
+encoded scheme name may remain. Outgrowing
 any guard bound refuses the launch; no form is silently dropped. These are still
 known literals only: split, re-encoded or otherwise transformed values pass.
 

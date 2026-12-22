@@ -113,6 +113,7 @@ func newHeaderMaterial(account mcpdirectory.Account) (*headerMaterial, error) {
 		secrets = append(secrets, account.Auth.Secret)
 	}
 	var authorization []byte
+	var wrapped [][]byte
 	switch account.Auth.Kind {
 	case "bearer":
 		authorization = append([]byte("Bearer "), account.Auth.Secret...)
@@ -125,7 +126,11 @@ func newHeaderMaterial(account mcpdirectory.Account) (*headerMaterial, error) {
 		material.headers = append(material.headers, credentialHeader{"Authorization", authorization})
 		literals = append(literals, authorization)
 		if account.Auth.Kind == "basic" {
+			// "Basic " is 6 bytes, so the component's forms cover the whole value's.
 			literals = append(literals, authorization[len("Basic "):])
+			secrets = append(secrets, authorization[len("Basic "):])
+		} else {
+			wrapped = append(wrapped, authorization)
 		}
 	}
 	for _, header := range account.Headers {
@@ -135,7 +140,7 @@ func newHeaderMaterial(account mcpdirectory.Account) (*headerMaterial, error) {
 		secrets = append(secrets, value)
 	}
 	// Exceeding any guard bound refuses the upstream; forms are never dropped.
-	patterns := echoForms(literals, secrets)
+	patterns := echoForms(literals, secrets, wrapped)
 	guard, err := outputguard.New(patterns)
 	for _, pattern := range patterns {
 		clear(pattern)

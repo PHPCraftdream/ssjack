@@ -230,6 +230,13 @@ func schemaWalk(snapshot *outputguard.Snapshot, value any, budget *int, depth in
 			return nil, errInventory
 		}
 		return v, nil
+	case json.Number:
+		// A number that would be masked refuses the schema.
+		masked, err := maskNumber(snapshot, v)
+		if err != nil || masked != any(v) {
+			return nil, errInventory
+		}
+		return v, nil
 	default:
 		return v, nil
 	}

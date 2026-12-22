@@ -212,7 +212,7 @@ func configureMCPStdioServer(server *mcp.Server, shutdown context.Context) {
 	})
 }
 
-func remoteMCPTool(registration *remoteMCPRegistration, client *mcpchannel.Client, name string) mcp.ToolHandler {
+func remoteMCPTool(registration *remoteMCPRegistration, channel *remoteChannel, name string) mcp.ToolHandler {
 	return func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if !registration.beginCall() {
 			return remoteMCPFailure(), nil
@@ -228,10 +228,19 @@ func remoteMCPTool(registration *remoteMCPRegistration, client *mcpchannel.Clien
 		if len(raw) > mcpchannel.MaxClientInputBytes {
 			return remoteMCPFailure(), nil
 		}
+		if !channel.calling.CompareAndSwap(false, true) {
+			return remoteMCPFailure(), nil
+		}
+		defer channel.calling.Store(false)
 		callCtx, cancel := context.WithCancel(ctx)
 		stop := context.AfterFunc(registration.ctx, cancel)
 		defer func() { stop(); cancel() }()
-		result, err := client.Call(callCtx, name, raw)
+		release, ok := registration.reserve(callCtx, channel)
+		if !ok {
+			return remoteMCPFailure(), nil
+		}
+		result, err := channel.client.Call(callCtx, name, raw)
+		release()
 		if err != nil {
 			return remoteMCPFailure(), nil
 		}
