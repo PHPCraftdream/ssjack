@@ -57,16 +57,17 @@ func serveMCP(ctx context.Context, life *lifelog.Log) (int, string, error) {
 	client, err := broker.ConnectBootstrap(ctx, bootstrap)
 	bootstrap.Token = ""
 	if err != nil {
-		stage := "attach-parameters"
+		stage, message := "attach-parameters", "MCP session attachment failed"
 		switch {
 		case errors.Is(err, broker.ErrDial):
 			stage = "attach-dial"
+			message += ": the keeper is unreachable or another local process holds its connection slots; restart the session"
 		case errors.Is(err, broker.ErrAuth):
 			stage = "attach-send"
 		case errors.Is(err, broker.ErrRejected):
 			stage = "attach-rejected"
 		}
-		return 1, stage, errors.New("MCP session attachment failed")
+		return 1, stage, errors.New(message)
 	}
 	defer client.Close()
 	client.SetTrace(life.Event)

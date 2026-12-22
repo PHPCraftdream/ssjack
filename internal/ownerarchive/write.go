@@ -2,7 +2,6 @@ package ownerarchive
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -51,8 +50,8 @@ func (a *Archive) write(ctx context.Context, destination string, seal func([]byt
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	var output bytes.Buffer
-	defer func() { clear(output.Bytes()) }()
+	var output wipingBuffer
+	defer func() { clear(output) }()
 	writer := zip.NewWriter(&output)
 	defer writer.Close()
 	index := manifest{Format: formatName, Secrets: make(map[string]fileRecord)}
@@ -129,7 +128,21 @@ func (a *Archive) write(ctx context.Context, destination string, seal func([]byt
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return publish(ctx, destination, output.Bytes())
+	return publish(ctx, destination, output)
+}
+
+// wipingBuffer clears each outgrown array, which may hold plaintext.
+type wipingBuffer []byte
+
+func (b *wipingBuffer) Write(p []byte) (int, error) {
+	if need := len(*b) + len(p); need > cap(*b) {
+		grown := make([]byte, len(*b), max(need, 2*cap(*b)))
+		copy(grown, *b)
+		clear(*b)
+		*b = grown
+	}
+	*b = append(*b, p...)
+	return len(p), nil
 }
 
 func publish(ctx context.Context, destination string, encoded []byte) error {

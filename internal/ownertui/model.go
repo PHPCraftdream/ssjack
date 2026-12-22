@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/internal/ownercommand"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
+	"github.com/PHPCraftdream/ssjack/internal/owneredit"
 	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
 	"github.com/PHPCraftdream/ssjack/internal/ownerjackflow"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpacket"
@@ -61,6 +63,7 @@ type operationMsg struct {
 	err    error
 	action string
 	kid    string
+	notice string
 }
 type closeMsg struct{ err error }
 type tickMsg time.Time
@@ -98,7 +101,12 @@ type Model struct {
 	jackEnroll     func(context.Context, ownerjack.SSHProvider, ownerjack.EnrollmentConfig) (ownerjack.Result, error)
 	jackController *ownerjackflow.Controller
 	orphanKID      string
+	// notice is a fixed warning about the applied change, for after the program ends.
+	notice string
 }
+
+// Notice returns the warning of the last applied change, or "".
+func (m *Model) Notice() string { return m.notice }
 
 func New(ctx context.Context, manager backend) *Model {
 	return &Model{ctx: ctx, backend: manager, at: location{screen: databaseScreen}}
@@ -350,8 +358,15 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err != nil {
 			m.message = "Operation failed; changes may still need saving or reconciliation."
+			var keyErr owneredit.KeyError
+			if errors.As(msg.err, &keyErr) {
+				m.message = "Change not applied: " + keyErr.Error() + "."
+			}
 		} else {
 			m.message = "Change applied. Check persistence status below."
+			if msg.notice != "" {
+				m.message += " " + msg.notice
+			}
 		}
 		return m, nil
 	case closeMsg:
@@ -400,7 +415,11 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.PasteMsg:
-		m.note("paste")
+		if m.working || m.hiddenFocus() {
+			m.note(ownercommand.HiddenInput)
+		} else {
+			m.note("paste")
+		}
 		if m.working {
 			return m, nil
 		}
@@ -562,14 +581,49 @@ func keyEvent(name string) string {
 	return "key"
 }
 
+var traceTextClasses atomic.Bool
+
+// TraceTextClasses adds the character class of text typed into visible fields to
+// the failure trace. Only tests call it.
+func TraceTextClasses(on bool) { traceTextClasses.Store(on) }
+
+// traceKey records a key press. On a hidden field and while working only
+// navigation keys keep a name.
+func (m *Model) traceKey(key tea.KeyPressMsg) {
+	if (m.working || m.hiddenFocus()) && !navigationKey(key) {
+		m.note(ownercommand.HiddenInput)
+		return
+	}
+	event := keyTrace(key)
+	if m.working {
+		event += "!"
+	}
+	m.note(event)
+}
+
+func navigationKey(key tea.KeyPressMsg) bool {
+	switch keyEvent(key.String()) {
+	case "tab", "shift+tab", "enter", "esc", "escape", "ctrl+c", "left", "right", "up", "down":
+		return key.Text == ""
+	}
+	return false
+}
+
+func (m *Model) hiddenFocus() bool {
+	return m.form != nil && m.form.focus < len(m.form.fields) && m.form.fields[m.form.focus].secret
+}
+
 // keyTrace is keyEvent for a key press, with two additions for the failure
-// trace: text-bearing keys are "rune" plus the character class of their text
-// (see textClass), and a special key that keyEvent only classes as "key" (a lone
+// trace: text-bearing keys are "rune", plus the character class of their text
+// only under TraceTextClasses, and a special key that keyEvent only classes as "key" (a lone
 // modifier or function key a terminal reported) keeps its fixed table name, for
 // example "key-leftshift". Printable keys with modifiers stay the bare class
 // "key" so no typed character reaches the trace.
 func keyTrace(key tea.KeyPressMsg) string {
 	if key.Text != "" && key.Text != " " {
+		if !traceTextClasses.Load() {
+			return "rune"
+		}
 		return "rune-" + textClass(key.Text)
 	}
 	event := keyEvent(key.String())
@@ -639,7 +693,7 @@ func (m *Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	name := key.String()
 	if m.jackController != nil && m.jackController.Status() == ownerjackflow.StatePendingSave {
 		if m.working {
-			m.note(keyTrace(key) + "!")
+			m.traceKey(key)
 			return m, nil
 		}
 		switch name {
@@ -668,11 +722,10 @@ func (m *Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
+	m.traceKey(key)
 	if m.working {
-		m.note(keyTrace(key) + "!")
 		return m, nil
 	}
-	m.note(keyTrace(key))
 	if m.command != nil && (name == "ctrl+c" || name == "esc" || name == "escape" || (name == "left" && m.form == nil) || (name == "enter" && m.form != nil && m.form.focus == len(m.form.fields)+1)) {
 		kid := m.abandonJack()
 		trigger := "ctrl-c"
@@ -794,9 +847,15 @@ func (m *Model) View() tea.View {
 			if m.form.focus == i {
 				marker = "> "
 			}
+			if m.form.hidden(i) {
+				continue
+			}
 			out.WriteString(marker + current.label + ": " + m.form.display(i) + "\n")
 			if m.form.focus == i {
 				out.WriteString("  " + current.help + "\n")
+			}
+			if m.form.weakSecret(i) {
+				out.WriteString("  " + weakSecretWarning + "\n")
 			}
 		}
 		for i, label := range []string{"[Apply]", "[Cancel]"} {

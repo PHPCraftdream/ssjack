@@ -25,6 +25,14 @@ composition in every CI tier.
 - Unknown bytes remain unchanged. As with the existing engine, completeness of
   mappings and literal representation is the operator's responsibility.
 
+## Reverse copy
+
+The adapters use `ReverseCopyStream`, not the lenient `ReplaceStream`. It holds
+the transformed output in memory, bounded by the output quota, until every
+mapping not marked optional has matched; fails if one never does; and refuses a
+value that starts inside a match and ends after it. Its lookahead is twice the
+longest token.
+
 ## Tentative output and cancellation
 
 The writer is a trusted tentative sink. A late invalid placeholder, read error,

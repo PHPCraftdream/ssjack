@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,6 +40,9 @@ type TextAdapterGrant struct {
 	Mode               string   `json:"mode"`
 	ExpiresAt          string   `json:"expires_at"`
 	Revoked            bool     `json:"revoked"`
+	// Optional additions; omitted fields keep earlier grants byte-compatible.
+	TemplateSHA256     string   `json:"template_sha256,omitempty"`
+	OptionalReferences []string `json:"optional_references,omitempty"`
 }
 
 type textAdapterDisk struct {
@@ -92,6 +96,18 @@ func validateTextAdapter(g TextAdapterGrant, active bool, now time.Time) error {
 			if prior == ref {
 				return ErrAuthority
 			}
+		}
+	}
+
+	if g.TemplateSHA256 != "" && (g.Mode != "hydrate-v1" || !digestPattern.MatchString(g.TemplateSHA256)) {
+		return ErrAuthority
+	}
+	if len(g.OptionalReferences) != 0 && g.Mode != "reverse-copy-v1" {
+		return ErrAuthority
+	}
+	for i, ref := range g.OptionalReferences {
+		if !slices.Contains(g.References, ref) || slices.Contains(g.OptionalReferences[:i], ref) {
+			return ErrAuthority
 		}
 	}
 

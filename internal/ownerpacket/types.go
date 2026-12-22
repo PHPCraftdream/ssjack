@@ -224,6 +224,13 @@ func (c Command) valid() bool {
 			"add-mcp-account": 6, "edit-mcp-account": 6, "rename-mcp-account": 1, "remove-mcp-account": 1, "edit-mcp-header": 3,
 		}
 		count, ok := counts[c.Directory.Action]
+		// SSH identity actions may append one non-empty key passphrase.
+		switch c.Directory.Action {
+		case "add-server", "add-account", "edit-account":
+			if n := len(c.Directory.Fields); n == count+1 && len(c.Directory.Fields[n-1]) != 0 {
+				count++
+			}
+		}
 		if !ok || len(c.Directory.Fields) != count || len(c.Directory.ServerID) > 32 || len(c.Directory.Account) > 64 {
 			return false
 		}

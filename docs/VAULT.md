@@ -86,13 +86,17 @@ ssjack -p home remove
 ssjack vault passwd
 ```
 
-Separate credential CLI invocations request the secret interactively; the owner menu retains one authenticated RAM session instead of prompting on every edit or connection. No database password is accepted from arguments, environment variables or stdin pipes. Initialization and password changes require confirmation. Invalid syntax, help and build-version output do not unlock the database.
+Separate credential CLI invocations request the secret interactively; the owner menu retains one authenticated RAM session instead of prompting on every edit or connection. Secrets are otherwise not accepted from arguments, environment variables or stdin pipes; the one exception is unlocking an existing database with `--vault-password` or `SSJACK_VAULT_PASSWORD`, described with its exposure in [STARTUP-PASSWORD.md](STARTUP-PASSWORD.md). Initialization and password changes require terminal input and confirmation. A weak new secret (database or export passphrase) is warned about, not refused. Invalid syntax, help and build-version output do not unlock the database.
 
 `add` prompts without echo for SSH address (`host:port`, numeric port 1–65535), user, private-key source, verified server public-key file, and intended usage. Standard OpenSSH/PEM private keys and ssjack containers can be imported. Encrypted sources require their own passphrase. Plaintext sources are accepted only as explicitly selected inputs; the source remains plaintext until separately retired. The database copy is encrypted, never written through a plaintext editor or staging file.
 
 `edit` uses the same hidden prompts; Enter preserves existing values. `show` intentionally displays connection metadata, usage, and server fingerprints, never private bytes. `list` prints sorted labels only. `remove` requires typing the record name again and does not remove remote authorized keys or old backups.
 
 Labels use 1–64 ASCII letters, digits, dots, underscores, or hyphens, beginning with a letter or digit. The database supports up to 64 records within a 64 KiB plaintext payload limit. Private files use Unix mode `0600`; Windows users must protect the directory/file DACL separately.
+
+## Inside a Git project
+
+The default database lives under the current directory, so it is often inside a project. Never commit the database or its recovery copies: history keeps them, and anyone who obtains them can guess the secret offline; changing the secret later does not protect committed copies. When `vault init` creates a database inside a Git working tree, it warns and prints `.gitignore` lines. It does not run Git, check ignore rules or edit your files. `.gitignore` does not stop `git add -f` or remove already committed files.
 
 ## Generate a key while creating a profile
 
@@ -177,6 +181,16 @@ Restore validates the source and, when present, the current database with their 
 
 The restored database uses the **backup's secret**, not necessarily the previous current secret. Old copies keep their old protection. Deletion is not guaranteed secure erasure from storage, snapshots, or external backups.
 
+### Copies after a secret change
+
+ssjack also creates encrypted copies beside the database: before application approvals, a first MCP-JACK binding, `rotate`, restore, upgrade, migration and rotation archiving. Earlier secrets still open them. After `vault passwd` succeeds, the command lists the copies it recognizes by name and deletes them only if you type `DELETE`; by default, and without a terminal, nothing is removed. Copies referenced by the rotation journal and `new-key` recovery files (protected by their own recovery secret) are never offered. Manual backups, exports and copies elsewhere are not listed.
+
+If the previous secret may be compromised, changing it or deleting copies is not enough: replace the SSH keys and passwords, proxy and remote MCP credentials, and the application-store passphrase (which requires a new store and re-encryption).
+
+### Rollback is not detected
+
+Authentication proves that a file was written with the secret, not that it is the latest one. Anyone who can write to the database directory can put back an older copy made under the same secret (or the database entry of an encrypted owner export), and ssjack will open it without a warning: revoked application approvals and replaced server pins become effective again. The database carries no save number or time. Keep the directory private and outside shared or synchronized folders; after suspected tampering, review approvals and server pins and change the database secret.
+
 Writers cooperate through an exclusive `.lock` and a ciphertext revision hash. An abandoned lock is not removed automatically. These mechanisms do not isolate against a targeted same-user process ignoring the protocol. Filesystem power-loss and rename semantics remain OS-dependent, especially on Windows. Cancellation is checked after expensive KDF work and before publication; an Argon2id invocation itself is not interruptible.
 
 ## Server identity pins
@@ -204,7 +218,7 @@ Automatic rotation is intentionally narrow: a POSIX account using an existing re
 6. Verify new SSH authentication and session opening without an exec/PTY request.
 7. Only then switch the encrypted record using the original revision and atomic writer.
 
-If addition, verification, cancellation, or local commit fails, old access is retained and recovery files remain. A journal that can never be verified is closed locally with `rotate-key --recover --abandon` (exact ABANDON confirmation); the new public key may stay authorized on the server until you remove it. A new public key may already be installed even if the local switch fails; the diagnostic states that recovery path. Concurrent local edits cause a conflict rather than a lost update. Recovery filenames are printed, and the new-key container uses the separately entered recovery secret.
+If addition, verification, cancellation, or local commit fails, old access is retained and recovery files remain. A journal that can never be verified is closed locally with `rotate-key --recover --abandon` (exact ABANDON confirmation); the new public key may stay authorized on the server until you remove it. A new public key may already be installed even if the local switch fails; the diagnostic states that recovery path. Concurrent local edits cause a conflict rather than a lost update. Recovery filenames are printed, and the new-key container uses the separately entered recovery secret. Its name is random (`<database>.new-key-<time>-<id>.ssjack.ktav`); the terminal shows which credential it belongs to. Older files that include the profile name remain recognized.
 
 Even after success, **old remote keys are not retired automatically**. Verify every intended client, then retire the old key explicitly with `rotate-key --retire-old` (exact RETIRE-OLD-KEY confirmation, before `--archive-completed`) or remove obsolete authorized keys yourself through a trusted session. Rotation does not grant privileges or bypass forced-command restrictions.
 

@@ -297,6 +297,9 @@ func (d *Directory) setJackBinding(accountID string, binding JackBinding, sshSer
 	if _, ok := accounts[binding.SSHAccount]; !ok {
 		return ErrInvalid
 	}
+	if err := d.advanceAccountRevision(accountID); err != nil {
+		return err
+	}
 	owned := ownJackBinding(binding)
 	if previous != nil {
 		previous.Clear()
@@ -319,8 +322,25 @@ func (d *Directory) RemoveJackBinding(accountID string, expected BindingToken) e
 	if expected.revision == 0 || bindingToken(accountID, previous) != expected {
 		return ErrChanged
 	}
+	if err := d.advanceAccountRevision(accountID); err != nil {
+		return err
+	}
 	previous.Clear()
 	delete(d.JackBindings, accountID)
+	return nil
+}
+
+// advanceAccountRevision drops remembered selections: the route or identity changes.
+func (d *Directory) advanceAccountRevision(accountID string) error {
+	account, ok := d.Accounts[accountID]
+	if !ok {
+		return ErrMissing
+	}
+	if account.Revision == math.MaxUint64 {
+		return ErrInvalid
+	}
+	account.Revision++
+	d.Accounts[accountID] = account
 	return nil
 }
 

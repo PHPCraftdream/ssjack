@@ -21,6 +21,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/ownercommand"
 	"github.com/PHPCraftdream/ssjack/internal/ownercontrol"
 	"github.com/PHPCraftdream/ssjack/internal/ownerterminal"
+	"github.com/PHPCraftdream/ssjack/internal/ownertui"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
 
@@ -55,6 +56,7 @@ func ownerCommandPTYChild(t *testing.T) {
 			break
 		}
 	}
+	ownertui.TraceTextClasses(true)
 	ctx, cancel := context.WithTimeout(context.Background(), 170*time.Second)
 	defer cancel()
 	code, err := cli.Run(ctx, args)

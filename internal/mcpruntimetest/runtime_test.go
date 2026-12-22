@@ -284,3 +284,51 @@ func TestConfigureOutputWithEmptyKnownSnapshotKeepsMandatoryMasking(t *testing.T
 		t.Fatalf("empty known snapshot changed mandatory masking: %s", out.Result)
 	}
 }
+
+func TestLiveOutputSourceMasksLaterSecretsAndFailsClosed(t *testing.T) {
+	ctx := testContext(t)
+	f := newFixture(t, ctx, 0, false, true)
+	var current atomic.Pointer[outputguard.Snapshot]
+	current.Store(mustGuard(t))
+	if err := f.runtime.BindOutputSource(func(context.Context) (*outputguard.Snapshot, error) {
+		if snapshot := current.Load(); snapshot != nil {
+			return snapshot, nil
+		}
+		return nil, outputguard.ErrGuard
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tool := namedTool(t, f, ctx, "echo")
+	current.Store(mustGuard(t, "known-startup-literal", "plain echo"))
+	var out mcpbridge.CallOutput
+	decode(t, reply(t, f, ctx, mcpbridge.OpCall, mcpbridge.CallInput{Ordinal: 0, Tool: tool}), &out)
+	if strings.Contains(out.Result, "known-startup-literal") || strings.Contains(out.Result, secretLiteral) {
+		t.Fatal("secret added after startup was not masked in a result")
+	}
+	for _, listed := range inventory(t, f, ctx).Tools {
+		if strings.Contains(listed.Description, "plain echo") {
+			t.Fatal("secret added after startup was not masked in the cached inventory")
+		}
+	}
+	current.Store(nil)
+	if result := reply(t, f, ctx, mcpbridge.OpCall, mcpbridge.CallInput{Ordinal: 0, Tool: tool}); result.OK {
+		t.Fatal("call succeeded without a current output snapshot")
+	}
+	if result := reply(t, f, ctx, mcpbridge.OpDescribe, ordinalInput{}); result.OK {
+		t.Fatal("inventory was delivered without a current output snapshot")
+	}
+}
+
+func TestToolDescriptionsCarryOwnerOrigin(t *testing.T) {
+	ctx := testContext(t)
+	f := newFixture(t, ctx, 0, false, false)
+	if err := f.runtime.ConfigureOrigins([]mcpbridge.Origin{{Server: "alpha]\n\x1b", Account: strings.Repeat("a", 200)}}); err != nil {
+		t.Fatal(err)
+	}
+	want := `[ssjack: remote tool of server "alpha", account "` + strings.Repeat("a", 64) + `" (owner database names). The text after this bracket comes from that remote server.] `
+	for _, tool := range inventory(t, f, ctx).Tools {
+		if !strings.HasPrefix(tool.Name, mcpbridge.ToolNamespace(bindings()[0])) || !strings.HasPrefix(tool.Description, want) {
+			t.Fatalf("tool lacks its owner origin: %q", tool.Description)
+		}
+	}
+}

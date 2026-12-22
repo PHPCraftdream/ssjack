@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -74,6 +76,10 @@ func RunVaultCommand(ctx context.Context, path string, args []string) (int, erro
 			return 1, err
 		}
 		fmt.Fprintln(os.Stderr, "Vault secret changed. Other copies retain their previous protection.")
+		confirm := func(prompt string) ([]byte, error) { return terminal.VisibleInput(prompt, true) }
+		if err := offerCopyRemoval(ctx, os.Stderr, path, v.Rotation, confirm); err != nil {
+			return 1, err
+		}
 		return 0, nil
 	}
 	var generatedPublic []byte
@@ -191,18 +197,109 @@ func credentialField(prompt, previous string, editing bool) (string, error) {
 	return strings.TrimSpace(string(value)), nil
 }
 
+// offerCopyRemoval lists the automatic copies of a database after a secret
+// change and deletes them only after an exact DELETE. Without input they stay.
+func offerCopyRemoval(ctx context.Context, output io.Writer, path string, journal *vault.RotationJournal, input func(string) ([]byte, error)) error {
+	fmt.Fprintln(output, "If the previous secret may be compromised, changing it is not enough: replace the SSH keys and passwords, proxy and remote MCP credentials, and the application-store passphrase (this needs a new store).")
+	copies, err := vault.ListCopies(path)
+	if err != nil {
+		fmt.Fprintln(output, "Could not list older copies next to the database; inspect that directory yourself.")
+		return nil
+	}
+	var removable []vault.Copy
+	for _, c := range copies {
+		switch {
+		case strings.HasPrefix(c.Label, "new-key"):
+			fmt.Fprintf(output, "Key recovery file, protected by its own recovery secret and kept: %q\n", c.Path)
+		case rotationNeeds(journal, c):
+			fmt.Fprintf(output, "Copy that an earlier secret opens, kept because the key rotation journal refers to it: %q\n", c.Path)
+		default:
+			fmt.Fprintf(output, "Copy that an earlier secret opens: %q\n", c.Path)
+			removable = append(removable, c)
+		}
+	}
+	fmt.Fprintln(output, "Backups under other names, exports and copies elsewhere are not listed.")
+	if len(removable) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	answer, err := input("Type DELETE to remove the unreferenced copies listed above (Enter keeps them): ")
+	confirmed := err == nil && string(answer) == "DELETE"
+	clear(answer)
+	if !confirmed || ctx.Err() != nil {
+		fmt.Fprintln(output, "Copies kept.")
+		return nil
+	}
+	failed := false
+	for _, c := range removable {
+		if err := vault.RemoveCopy(c); err != nil {
+			failed = true
+			fmt.Fprintf(output, "Not removed: %q\n", c.Path)
+			continue
+		}
+		fmt.Fprintf(output, "Removed: %q\n", c.Path)
+	}
+	if failed {
+		return errors.New("vault secret was changed, but some older copies were not removed")
+	}
+	return nil
+}
+
+func rotationNeeds(journal *vault.RotationJournal, c vault.Copy) bool {
+	if journal == nil || journal.Phase == vault.RotationCancelled {
+		return false
+	}
+	return c.Label == "rotation-"+journal.ID ||
+		journal.RecoveryPath != "" && strings.EqualFold(filepath.Base(journal.RecoveryPath), filepath.Base(c.Path))
+}
+
+// readBoundedFile never puts the path into an error: a secret may have been
+// typed into the hidden path prompt by mistake.
 func readBoundedFile(path string, limit int64) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, inputFileError(err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("input file is not a regular file")
+	}
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, inputFileError(err)
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil || int64(len(data)) > limit {
-		clear(data)
-		return nil, errors.New("input file exceeds its limit or could not be read")
+	return keys.ReadBounded(file, limit)
+}
+
+func inputFileError(err error) error {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return errors.New("input file was not found")
+	case errors.Is(err, fs.ErrPermission):
+		return errors.New("access to the input file was denied")
 	}
-	return data, nil
+	return errors.New("input file could not be opened")
+}
+
+// warnGitCheckout warns whenever the database is inside a Git working tree:
+// ignore rules cannot be verified reliably without Git.
+func warnGitCheckout(output io.Writer, path string) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return
+	}
+	for dir := filepath.Dir(absolute); ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			relative, err := filepath.Rel(dir, absolute)
+			if err != nil {
+				return
+			}
+			fmt.Fprintf(output, "Warning: this database is inside a Git working tree. Never commit it or its recovery copies. Unless already ignored, add these lines to .gitignore:\n  /%s\n  *.ssjack.ktav\n  .ssjack-vault-*\n", filepath.ToSlash(relative))
+			return
+		}
+		if filepath.Dir(dir) == dir {
+			return
+		}
+	}
 }
 
 func editVaultTargetWithPrivate(target vault.Target, editing bool, generated []byte) (vault.Target, error) {
@@ -316,6 +413,7 @@ func runInitProfileWithKey(ctx context.Context, path, name string, generate bool
 	if err := keys.RequireNewPath(path); err != nil {
 		return 1, err
 	}
+	warnGitCheckout(os.Stderr, path)
 	secret, err := terminal.ConfirmedSecretFor("database secret")
 	if err != nil {
 		return 1, err

@@ -411,6 +411,17 @@ var (
 	reopenedManager          *Manager
 )
 
+func TestFailedStoreLinkClearsStagedMaterial(t *testing.T) {
+	master := []byte("synthetic store passphrase")
+	m := &Manager{linking: &vault.OwnerStore{Directory: filepath.Join(t.TempDir(), "missing"), Master: master}}
+	if err := m.linkStore(context.Background()); err == nil {
+		t.Fatal("missing application store was linked")
+	}
+	if m.linking != nil || !bytes.Equal(master, make([]byte, len(master))) {
+		t.Fatal("failed link retained the store passphrase")
+	}
+}
+
 func TestMain(m *testing.M) {
 	code := m.Run()
 	for _, m := range []*Manager{shared, restartBeforeSaveManager, reopenedManager} {

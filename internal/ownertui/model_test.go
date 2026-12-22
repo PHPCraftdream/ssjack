@@ -975,6 +975,8 @@ func TestInitMarksFormStartAsTheTraceZero(t *testing.T) {
 }
 
 func TestKeyTraceNamesSpecialKeysAndNeverTypedText(t *testing.T) {
+	TraceTextClasses(true)
+	defer TraceTextClasses(false)
 	for name, tc := range map[string]struct {
 		key  tea.KeyPressMsg
 		want string

@@ -31,7 +31,7 @@ func (e SafeKIDError) Error() string {
 	if e.Cancelled {
 		return "owner command cancelled after enrollment (KID " + kid + "); no automatic retry"
 	}
-	return "owner command failed or remains incomplete (KID " + kid + "); inspect persistence and pending recovery before retrying"
+	return "owner command failed or remains incomplete (KID " + kid + "); inspect persistence and pending recovery before retrying; if enrollment was attempted, revoke the invite and check which key redeemed it"
 }
 
 func (e SafeKIDError) Is(target error) bool {
@@ -56,6 +56,10 @@ func safeKID(kid string) string {
 // traceLimit bounds the event trace so a failure line stays short enough to
 // survive terminal wrapping.
 const traceLimit = 16
+
+// HiddenInput stands for any run of input to a hidden field or a busy form. It
+// is recorded without a count or a time.
+const HiddenInput = "hidden-input"
 
 // CancelError is ErrCancelled plus the fixed trigger that ended the command,
 // the number of focus moves before it and the recent event trace, so a failure
@@ -106,6 +110,9 @@ func (s *State) Note(event string) {
 	}
 	at := now.Sub(s.started).Milliseconds()
 	if n := len(s.trace); n > 0 && s.trace[n-1].event == event {
+		if event == HiddenInput {
+			return
+		}
 		s.trace[n-1].count++
 		s.trace[n-1].last = at
 		return
@@ -122,6 +129,10 @@ func (s *State) events() string {
 	parts := make([]string, len(s.trace))
 	for i, entry := range s.trace {
 		part := entry.event
+		if part == HiddenInput {
+			parts[i] = part
+			continue
+		}
 		if entry.count > 1 {
 			part += "-x" + strconv.Itoa(entry.count)
 		}

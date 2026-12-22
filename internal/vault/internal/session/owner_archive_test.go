@@ -542,6 +542,7 @@ func TestOwnerMCPArchiveRefusesJackBoundAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal("fixture binding was rejected")
 	}
+	bound.AccountRevision = fx.session.state.RemoteMCP.Accounts[bound.AccountID].Revision
 	const refusal = "owner export cannot include Jack-bound remote MCP accounts"
 	status := fx.session.Status()
 	for name, selection := range map[string]ExportSelection{

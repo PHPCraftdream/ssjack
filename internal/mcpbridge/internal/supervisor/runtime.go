@@ -43,6 +43,7 @@ type Runtime struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
 	guard           *outputguard.Snapshot
+	outputSource    OutputSource
 	closeLaunch     func(context.Context) error
 	mu              sync.Mutex
 	slots           []*slot
@@ -78,7 +79,7 @@ func Open(parent context.Context, handles []UpstreamHandle, guard *outputguard.S
 		namespaces[bindingNamespace(b)] = struct{}{}
 		accounts[b.AccountID] = struct{}{}
 		slotCtx, slotCancel := context.WithCancel(rctx)
-		r.slots = append(r.slots, &slot{binding: b, handle: handle, ctx: slotCtx, cancel: slotCancel, ioGate: make(chan struct{}, 1), initDone: make(chan struct{}), closeDone: make(chan struct{}), closeStarted: make(chan struct{})})
+		r.slots = append(r.slots, &slot{binding: b, handle: handle, ctx: slotCtx, cancel: slotCancel, ioGate: make(chan struct{}, 1), initDone: make(chan struct{}), closeDone: make(chan struct{}), closeStarted: make(chan struct{}), origin: originPrefix(Origin{})})
 	}
 	context.AfterFunc(rctx, func() { r.startShutdown() })
 	return r, nil
@@ -202,6 +203,50 @@ func (r *Runtime) ConfigureOutput(known, mandatory *outputguard.Snapshot) error 
 		return ErrBridge
 	}
 	r.guard = union
+	return nil
+}
+
+// OutputSource returns the current output snapshot of the session.
+type OutputSource = func(context.Context) (*outputguard.Snapshot, error)
+
+// BindOutputSource adds a live snapshot to every later describe and call.
+// It is only available before the first keeper message.
+func (r *Runtime) BindOutputSource(source OutputSource) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if source == nil || r.closing || r.messages != 0 {
+		return ErrBridge
+	}
+	r.outputSource = source
+	return nil
+}
+
+// currentGuard unions the configured snapshot with the live one, failing closed.
+func (r *Runtime) currentGuard(ctx context.Context) (*outputguard.Snapshot, error) {
+	r.mu.Lock()
+	guard, source := r.guard, r.outputSource
+	r.mu.Unlock()
+	if source == nil {
+		return guard, nil
+	}
+	live, err := source(ctx)
+	if err != nil {
+		return nil, ErrBridge
+	}
+	return outputguard.Union(guard, live)
+}
+
+// ConfigureOrigins names each binding, in order, in its tool descriptions.
+// It is only available before the first keeper message.
+func (r *Runtime) ConfigureOrigins(origins []Origin) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closing || r.messages != 0 || len(origins) != len(r.slots) {
+		return ErrBridge
+	}
+	for i, origin := range origins {
+		r.slots[i].origin = originPrefix(origin)
+	}
 	return nil
 }
 

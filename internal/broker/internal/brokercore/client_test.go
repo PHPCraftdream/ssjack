@@ -2,10 +2,12 @@ package broker
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -504,4 +506,84 @@ func TestCallDetachedBoundsWaitAndPreservesConnection(t *testing.T) {
 			t.Fatalf("Application = %q, want app", out.Application)
 		}
 	})
+}
+
+func TestConnectRetriesWhileHandshakeSlotsAreFull(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	auth := wire.Auth{Version: 2, Session: strings.Repeat("1", 64), Token: strings.Repeat("2", 64)}
+	refused := make(chan struct{}, 1)
+	keeper, err := ListenTraced(ctx, auth.Session, auth.Token, time.Minute, func(context.Context, wire.Request) wire.Reply { return wire.Reply{OK: true} }, func(event string, pairs ...string) {
+		if event == "accept-refused" && len(pairs) == 2 && pairs[1] == "handshake-slots-full" {
+			select {
+			case refused <- struct{}{}:
+			default:
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keeper.Close()
+	var idle []net.Conn
+	release := func() {
+		for _, conn := range idle {
+			conn.Close()
+		}
+	}
+	defer release()
+	for range 4 {
+		conn, err := net.Dial("tcp4", keeper.Endpoint())
+		if err != nil {
+			t.Fatal(err)
+		}
+		idle = append(idle, conn)
+	}
+	go func() {
+		select {
+		case <-refused:
+			release()
+		case <-ctx.Done():
+		}
+	}()
+	client, err := Connect(ctx, keeper.Endpoint(), keeper.Pin(), auth)
+	if err != nil {
+		t.Fatalf("Connect with occupied handshake slots = %v", err)
+	}
+	client.Close()
+}
+
+func TestConnectNeverResendsTheToken(t *testing.T) {
+	config, pin, err := wire.ServerTLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := tls.Listen("tcp4", "127.0.0.1:0", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	received := make(chan struct{}, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			conn.SetDeadline(time.Now().Add(5 * time.Second))
+			var auth wire.Auth
+			if wire.Read(conn, &auth) == nil {
+				received <- struct{}{}
+			}
+			conn.Close()
+		}
+	}()
+	auth := wire.Auth{Version: 2, Session: strings.Repeat("3", 64), Token: strings.Repeat("4", 64)}
+	_, err = Connect(context.Background(), listener.Addr().String(), pin, auth)
+	listener.Close()
+	<-done
+	if !errors.Is(err, ErrRejected) || len(received) != 1 {
+		t.Fatalf("Connect = %v after %d token deliveries", err, len(received))
+	}
 }

@@ -24,6 +24,9 @@ type item struct {
 	binding                   mcpdirectory.Binding
 	server, account, endpoint string
 	enabled, checked          bool
+	// Set only for a signed mcp-jack account.
+	sshServer, sshAccount string
+	port                  int
 }
 
 type Model struct {
@@ -99,6 +102,15 @@ func (m *Model) toggle() {
 	m.message = ""
 }
 
+// NameSSHServers replaces SSH server IDs on signed rows with owner-visible names.
+func (m *Model) NameSSHServers(names map[string]string) {
+	for index := range m.items {
+		if name := names[m.items[index].sshServer]; m.items[index].port != 0 && name != "" {
+			m.items[index].sshServer = name
+		}
+	}
+}
+
 // Result is owned metadata. The caller must revalidate before persistence/grants.
 func (m *Model) Result() (Choice, bool) {
 	if !m.valid || !m.done || !m.confirmed {
@@ -138,7 +150,11 @@ func (m *Model) View() tea.View {
 		if !entry.enabled {
 			state = " (disabled)"
 		}
-		fmt.Fprintf(&out, "%s [%s] %s / %s / %s%s\n", focus(m.cursor == index), mark, strconv.Quote(entry.server), strconv.Quote(entry.account), strconv.Quote(entry.endpoint), state)
+		route := strconv.Quote(entry.endpoint)
+		if entry.port != 0 {
+			route = fmt.Sprintf("signed mcp-jack via SSH server %s account %s, gateway port %d (endpoint %s is not contacted)", strconv.Quote(entry.sshServer), strconv.Quote(entry.sshAccount), entry.port, route)
+		}
+		fmt.Fprintf(&out, "%s [%s] %s / %s / %s%s\n", focus(m.cursor == index), mark, strconv.Quote(entry.server), strconv.Quote(entry.account), route, state)
 	}
 	if len(m.items) == 0 {
 		out.WriteString("(No remote MCP accounts configured.)\n")

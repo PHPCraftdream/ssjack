@@ -4,7 +4,9 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 )
@@ -50,5 +52,21 @@ func ConfirmedSecretFor(label string) ([]byte, error) {
 		clear(secret)
 		return nil, errors.New("secrets do not match")
 	}
+	warnWeakSecret(os.Stderr, secret)
 	return secret, nil
+}
+
+// warnWeakSecret never blocks, and its fixed text reveals nothing about the value.
+func warnWeakSecret(output io.Writer, secret []byte) {
+	distinct := make(map[rune]struct{})
+	defer clear(distinct)
+	count := 0
+	for rest := secret; len(rest) > 0; count++ {
+		r, size := utf8.DecodeRune(rest)
+		distinct[r] = struct{}{}
+		rest = rest[size:]
+	}
+	if count < 12 || len(distinct) < 5 {
+		fmt.Fprintln(output, "Warning: this new secret looks easy to guess. Anyone holding the encrypted file can try guesses offline; a long random passphrase is safer. ssjack does not block it.")
+	}
 }

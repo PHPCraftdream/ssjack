@@ -75,6 +75,9 @@ func Run(ctx context.Context, flags *flag.FlagSet, path, server, account string,
 	if err == nil {
 		_, runErr := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run()
 		model.ClearInput()
+		if notice := model.Notice(); notice != "" {
+			fmt.Fprintln(os.Stderr, notice)
+		}
 		kid := model.TakeOrphanKID()
 		commandErr := model.CommandResult()
 		if kid != "" {

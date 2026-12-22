@@ -17,6 +17,8 @@ var ErrConsumer = errors.New("protected text consumer is unavailable")
 type TextRequest struct {
 	Mode, GrantID, Profile, CredentialDigest string
 	Runner                                   remote.StreamRunner
+	// Guard, when set, refuses reverse copies that still hold a known value.
+	Guard remote.GuardProvider
 }
 
 // Consumer owns only its transport and adapter, never the installation handles.

@@ -174,7 +174,7 @@ func TestPublishDirOverwriteFailureRestores(t *testing.T) {
 
 func TestNewStagingRefusals(t *testing.T) {
 	_, dir := testRoot(t)
-	for _, rel := range []string{"a\\b", "a:b", "x.", "/abs", "", "missing/x", ".git/x", "CON"} {
+	for _, rel := range []string{"a\\b", "a:b", "x.", "/abs", "", "missing/x", ".git/x", "CON", ".git./x", ".git /x", ".git::$INDEX_ALLOCATION/x", ".mcp.json", ".envrc", ".\u017fsh", ".\u00dfh"} {
 		if _, err := NewStaging(rel, dir, false); err == nil {
 			t.Fatalf("destRel %q accepted", rel)
 		} else {

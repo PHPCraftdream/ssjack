@@ -88,7 +88,10 @@ paste events are ignored, so those events cannot populate or alter the field.
 Editing an account with a blank
 credential keeps its current credential only when the selected authentication
 kind matches. New key authentication imports a bounded existing private-key file;
-it does not create plaintext staging. Server creation requires independently
+it does not create plaintext staging. An encrypted file needs its passphrase in the
+hidden `Key passphrase` field, shown once a key file is entered; see
+[private-key files](../OWNER-CLI.md#private-key-files). Weak passwords and values
+draw a non-blocking warning. Server creation requires independently
 verified bare OpenSSH host keys separated by `|`. No scan or SSH connection is
 performed by these forms. Server connection edits update every account together;
 blank replacement host keys retain the verified pins, and public fingerprints
@@ -217,7 +220,9 @@ metadata snapshot; the form lists stable IDs, names, authentication types,
 endpoints and enabled flags, and blank leaves MCP unselected. The MCP-only scope
 requires an explicit account selection and does not add SSH accounts or values.
 Plaintext requires a separate format choice and the exact `EXPORT PLAINTEXT`
-confirmation after its disclosure warning. Output is exclusive; Cancel does not
+confirmation after its disclosure warning. The form also warns that an encrypted
+archive opens with the database password, so handing the archive to another person
+means handing them that password. Output is exclusive; Cancel does not
 queue export. See [owner export format](OWNER-EXPORT-FORMAT.md). Windows credential
 export uses a protected owner-only ACL checked before writing. Linked value
 collection retains the Linux-only backend boundary; selected values are never

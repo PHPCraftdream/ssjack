@@ -351,3 +351,35 @@ func TestJackBindingTokensRejectStaleReadd(t *testing.T) {
 		t.Fatal("replace did not advance binding generation")
 	}
 }
+
+func TestJackBindingChangesInvalidateRememberedSelection(t *testing.T) {
+	d, id, binding, routes := jackFixture(t)
+	defer d.Clear()
+	token := func() BindingToken {
+		value, err := d.JackBindingToken(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	for _, step := range []struct {
+		name   string
+		change func() error
+	}{
+		{"add", func() error { return d.AddJackBinding(id, binding, routes) }},
+		{"replace", func() error { return d.ReplaceJackBinding(id, token(), binding, routes) }},
+		{"remove", func() error { return d.RemoveJackBinding(id, token()) }},
+	} {
+		before, err := d.CurrentBinding(id)
+		if err != nil || d.Remember("deploy", []Binding{before}) != nil {
+			t.Fatal(step.name, "selection setup failed")
+		}
+		if err := step.change(); err != nil {
+			t.Fatal(step.name, err)
+		}
+		after, err := d.CurrentBinding(id)
+		if err != nil || after.AccountRevision != before.AccountRevision+1 || len(d.Suggested("deploy")) != 0 {
+			t.Fatal(step.name, "kept the previous selection confirmed")
+		}
+	}
+}

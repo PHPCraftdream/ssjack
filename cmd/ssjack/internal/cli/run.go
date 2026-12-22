@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	project "github.com/PHPCraftdream/ssjack"
@@ -27,6 +28,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/hooks"
 	"github.com/PHPCraftdream/ssjack/internal/launch"
 	"github.com/PHPCraftdream/ssjack/internal/startupsecret"
+	"github.com/PHPCraftdream/ssjack/internal/teaenv"
 	"github.com/PHPCraftdream/ssjack/internal/transfercore"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
@@ -40,9 +42,15 @@ var cliLaunchRun = launch.Run
 func Run(ctx context.Context, args []string) (int, error) {
 	value, present := os.LookupEnv(startupsecret.Environment)
 	if present {
+		if err := launchguard.HideStartupEnvironment(); err != nil {
+			return 1, errors.New("cannot protect startup vault password from other processes")
+		}
 		if err := os.Unsetenv(startupsecret.Environment); err != nil {
 			return 1, errors.New("cannot remove startup vault password from child environment")
 		}
+	}
+	if err := teaenv.Scrub(); err != nil {
+		return 1, errors.New("cannot remove terminal debugging switches from the environment")
 	}
 	input := startupsecret.New(value, present)
 	value = ""
@@ -56,12 +64,31 @@ func readVaultPassword(ctx context.Context, prompt string) ([]byte, error) {
 	return startup.ReadVaultPassword(ctx, prompt, terminal.Secret)
 }
 
+// refuseLatePasswordOption keeps a misplaced password out of child argv.
+func refuseLatePasswordOption(args []string) error {
+	for _, arg := range args {
+		name, _, _ := strings.Cut(arg, "=")
+		if name == "--vault-password" || name == "-vault-password" {
+			return errors.New("--vault-password must precede the command; nothing was started")
+		}
+	}
+	return nil
+}
+
 func runWithStartupPassword(ctx context.Context, args []string) (code int, result error) {
 	if handled, err := help.Handle(args, os.Stdout); handled {
 		if err != nil {
 			return 1, err
 		}
 		return 0, nil
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "declarative", "appstore", "hook", "mcp", "install-hooks":
+			if err := refuseLatePasswordOption(args[1:]); err != nil {
+				return 1, err
+			}
+		}
 	}
 	if len(args) > 0 && args[0] == "declarative" {
 		return declarative.Run(ctx, args[1:])
@@ -146,6 +173,12 @@ func runWithStartupPassword(ctx context.Context, args []string) (code int, resul
 		}
 	})
 	command := flags.Args()
+	// "help --vault-password" is a help topic and forwards nothing.
+	if len(command) > 0 && command[0] != "help" {
+		if err := refuseLatePasswordOption(command); err != nil {
+			return 1, err
+		}
+	}
 	if *noOutputFilter {
 		if *modeFlag != string(broker.ModeFull) || len(command) < 2 || command[0] != "run" || *interactive || *version || *licenses || *generatePath != "" || *protectPath != "" || *keyOutput != "" {
 			return 1, errors.New("--no-output-filter is only available for an explicit full-mode run HARNESS")

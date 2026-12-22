@@ -139,3 +139,51 @@ func TestStreamExactQuotas(t *testing.T) {
 		t.Fatal("empty reverse stream changed")
 	}
 }
+
+func TestReverseCopyRequiresEveryMandatoryMapping(t *testing.T) {
+	a, b := fixture(t, 1), fixture(t, 9)
+	mappings := []Mapping{{Reference: a, Value: []byte("first-secret")}, {Reference: b, Value: []byte("second-secret")}}
+	input := append([]byte("x=first-secret y=rotated-secret\n"), bytes.Repeat([]byte("."), 4*streamChunk)...)
+	if out, err := ReverseCopy(input, mappings, nil); !errors.Is(err, ErrInvalid) || out != nil {
+		t.Fatal("a missing mandatory value returned text")
+	}
+	limits := StreamLimits{Input: MaxText, Output: MaxText}
+	var output bytes.Buffer
+	if err := ReverseCopyStream(context.Background(), bytes.NewReader(input), &output, mappings, nil, limits); !errors.Is(err, ErrInvalid) || output.Len() != 0 {
+		t.Fatal("output was released before every mandatory value matched")
+	}
+	want, err := Replace(input, mappings, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := ReverseCopy(input, mappings, []bool{false, true})
+	if err != nil || !bytes.Equal(out, want) {
+		t.Fatal("an optional mapping was still required")
+	}
+	late := append(append([]byte(nil), input...), []byte("second-secret")...)
+	want, err = Replace(late, mappings, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if err := ReverseCopyStream(context.Background(), &chunkReader{data: late, step: 7}, &output, mappings, nil, limits); err != nil || !bytes.Equal(output.Bytes(), want) {
+		t.Fatal("held output was lost or reordered")
+	}
+}
+
+func TestReverseCopyRefusesStraddlingValues(t *testing.T) {
+	mappings := []Mapping{{Reference: fixture(t, 1), Value: []byte("alpha-shared")}, {Reference: fixture(t, 9), Value: []byte("shared-omega")}}
+	for _, input := range []string{"alpha-shared-omega", "shared-omega alpha-shared-omega"} {
+		for _, step := range []int{1, 7, streamChunk} {
+			var output bytes.Buffer
+			err := ReverseCopyStream(context.Background(), &chunkReader{data: []byte(input), step: step}, &output, mappings, []bool{true, true}, StreamLimits{Input: MaxText, Output: MaxText})
+			if !errors.Is(err, ErrInvalid) || bytes.Contains(output.Bytes(), []byte("-omega")) {
+				t.Fatal("an overlapping value left its tail in the copy")
+			}
+		}
+	}
+	mappings = []Mapping{{Reference: fixture(t, 1), Value: []byte("token-long")}, {Reference: fixture(t, 9), Value: []byte("token")}}
+	if _, err := ReverseCopy([]byte("token-long token"), mappings, nil); err != nil {
+		t.Fatal("a contained value was treated as straddling")
+	}
+}

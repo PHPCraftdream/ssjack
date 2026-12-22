@@ -3,12 +3,14 @@
 package textadapter
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"hash"
 	"io"
 	"sync/atomic"
@@ -21,6 +23,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/appstoretext"
 	"github.com/PHPCraftdream/ssjack/internal/appstoretextstream"
 	"github.com/PHPCraftdream/ssjack/internal/declarativeauthority"
+	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 )
 
 type TextStreamAdapter struct {
@@ -62,6 +65,27 @@ func validTextAdapterMode(mode string) bool {
 	default:
 		return false
 	}
+}
+
+// SetOutputGuard is TextAdapter.SetOutputGuard for the streaming adapter.
+func (c *TextStreamAdapter) SetOutputGuard(provider func(context.Context) (*outputguard.Snapshot, error)) {
+	c.adapter.SetOutputGuard(provider)
+}
+
+// pinnedTemplate buffers the reference-only template so that its digest is
+// verified before any secret value can leave.
+func pinnedTemplate(ctx context.Context, input io.ReadCloser, size uint64, pin string) (io.ReadCloser, error) {
+	if size > appstoretextstream.MaxBytes {
+		return nil, delivery.ErrDelivery
+	}
+	stop := context.AfterFunc(ctx, func() { input.Close() })
+	defer stop()
+	buffer := bytes.NewBuffer(make([]byte, 0, int(size)+bytes.MinRead))
+	n, err := buffer.ReadFrom(io.LimitReader(input, int64(size)+1))
+	if err != nil || uint64(n) != size || ctx.Err() != nil || !templateMatches(pin, buffer.Bytes()) {
+		return nil, delivery.ErrDelivery
+	}
+	return io.NopCloser(bytes.NewReader(buffer.Bytes())), nil
 }
 
 func (c *TextStreamAdapter) MatchScope(profile, file string, references []string) error {
@@ -149,6 +173,11 @@ func (c *TextStreamAdapter) Execute(ctx context.Context, ticketID, operationID, 
 	base.cancel = cancel
 	base.mu.Unlock()
 	defer func() { base.mu.Lock(); base.cancel = nil; base.mu.Unlock(); cancel() }()
+	if pin := base.grant.TemplateSHA256; pin != "" {
+		if input, err = pinnedTemplate(opctx, input, prepared.bytes, pin); err != nil {
+			return withheld
+		}
+	}
 	selection, err := base.captureTextStream(opctx)
 	if err != nil {
 		return withheld
@@ -349,7 +378,11 @@ func (c *TextStreamAdapter) Prepare(ctx context.Context, operationID, file strin
 			return TextStreamPreparation{}, delivery.ErrDelivery
 		}
 	}
-	digest, count, err := streamTemplateBinding(opctx, &base.binding, operation, input, references)
+	pinned := sha256.New()
+	digest, count, err := streamTemplateBinding(opctx, &base.binding, operation, io.TeeReader(input, pinned), references)
+	if pin := base.grant.TemplateSHA256; err == nil && pin != "" && hex.EncodeToString(pinned.Sum(nil)) != pin {
+		err = delivery.ErrDelivery
+	}
 	if err != nil || opctx.Err() != nil || base.check(opctx) != nil {
 		clear(digest[:])
 		return TextStreamPreparation{}, delivery.ErrDelivery

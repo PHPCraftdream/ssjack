@@ -1,6 +1,7 @@
 package help
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -126,7 +127,7 @@ func Handle(args []string, w io.Writer) (bool, error) {
 		}
 		entry := findHelp(strings.Join(args[1:], " "))
 		if entry == nil {
-			return true, fmt.Errorf("unknown help topic %q; use ssjack help", strings.Join(args[1:], " "))
+			return true, errors.New("unknown help topic; use ssjack help")
 		}
 		printCommandHelp(w, entry)
 		return true, nil

@@ -3,8 +3,12 @@
 package pathsafe
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/PHPCraftdream/ssjack/internal/transfercore"
 	"github.com/PHPCraftdream/ssjack/internal/transferlocal/localtest"
@@ -74,6 +78,45 @@ func TestValidateLocalComponentWindows(t *testing.T) {
 	}
 	if err := validateLocalComponent(".."); err == nil {
 		t.Fatal(`validateLocalComponent("..") = nil, want error`)
+	}
+}
+
+func TestShortNameForm(t *testing.T) {
+	for _, name := range []string{"GIT~1", "git~1", "SSH~1", "CLAUDE~1", "MCP~1.JSO", "ENVRC~1", "GI1A2B~1", "a~12"} {
+		if !isShortName(name) {
+			t.Errorf("isShortName(%q) = false", name)
+		}
+		localtest.RequireClass(t, VerifyNoAlias("C:\\nowhere", "dir/"+name, nil), transfercore.ClassRefusedPath)
+	}
+	for _, name := range []string{"file~", "~1", "~$doc.docx", "a~b", "report~2024", "a~1.json", "a~1.b.c", "my ~1", "PROGRA~1x"} {
+		if isShortName(name) {
+			t.Errorf("isShortName(%q) = true", name)
+		}
+	}
+}
+
+func TestShortNameIsControlAlias(t *testing.T) {
+	dir := localtest.TempDir(t)
+	long := filepath.Join(dir, ".claude")
+	if err := os.Mkdir(long, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wide, err := windows.UTF16PtrFromString(long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]uint16, 1024)
+	n, err := windows.GetShortPathName(wide, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || int(n) >= len(buf) {
+		t.Skipf("short path is unavailable: %v", err)
+	}
+	short := filepath.Base(windows.UTF16ToString(buf[:n]))
+	if strings.EqualFold(short, ".claude") {
+		t.Skip("volume does not generate 8.3 names")
+	}
+	alias, _, err := isControlAlias(dir, filepath.Join(dir, short), []string{".claude"})
+	if err != nil || !alias {
+		t.Fatalf("isControlAlias(%q) = %v, %v", short, alias, err)
 	}
 }
 

@@ -149,3 +149,15 @@ func TestPublishDirOverwrite(t *testing.T) {
 		expectCode(t, err, c.code)
 	}
 }
+
+func TestPublishFileOverwriteNarrowsModeBeforeRename(t *testing.T) {
+	f := &fakeRunner{}
+	if err := New(f.Run, "t", sampleLimits()).PublishFile(context.Background(), testStaging, testDest, true); err != nil {
+		t.Fatalf("PublishFile overwrite = %v, want nil", err)
+	}
+	cmd := f.Recorded()[0]
+	narrow, rename := strings.Index(cmd, `chmod "g-$g" "$src"`), strings.Index(cmd, "mv -T -f")
+	if narrow < 0 || rename < narrow {
+		t.Errorf("overwrite publish must narrow the mode before the rename:\n%s", cmd)
+	}
+}

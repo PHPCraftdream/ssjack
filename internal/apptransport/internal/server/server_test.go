@@ -149,7 +149,7 @@ func TestScopedEnvironmentDoesNotForwardMainBootstrap(t *testing.T) {
 		"PATH=original", "SSJACK_ENV_TOKEN=main-secret", "ssjack_session=old", "SSJACK_ENDPOINT=old",
 		"SSJACK_CERTIFICATE_SHA256=old", "SSJACK_BOOTSTRAP_FILE=old", "SSJACK_APP_TOKEN=old-child",
 		"SSJACK_APP_ENDPOINT=old", "ssjack_app_certificate_sha256=old", "SSJACK_REMOTE_MCP_CHANNELS=stale",
-		"ssjack_remote_mcp_channels=inherited", "UNRELATED=value",
+		"ssjack_remote_mcp_channels=inherited", "ssjack_vault_password=inherited", "UNRELATED=value",
 	}
 	parent := append([]string(nil), base...)
 	out := Environment(base, bootstrap)

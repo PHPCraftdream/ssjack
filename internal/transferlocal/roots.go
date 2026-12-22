@@ -1,11 +1,14 @@
 package transferlocal
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
+	"github.com/PHPCraftdream/ssjack/internal/transferlocal/osfs"
 	"github.com/PHPCraftdream/ssjack/internal/transferlocal/pathsafe"
 )
 
@@ -79,7 +82,9 @@ func validRootName(name string) error {
 	return nil
 }
 
-// checkVaultOutside refuses a vault path inside the root (or equal to it).
+// checkVaultOutside refuses a vault path inside the root (or equal to it),
+// by text and by the identity of every directory above the real vault path.
+// The vault file may not exist yet. Any inspection failure refuses.
 func checkVaultOutside(root, vault string) error {
 	if !filepath.IsAbs(vault) {
 		return pathsafe.Refused("vault path must be absolute")
@@ -88,7 +93,51 @@ func checkVaultOutside(root, vault string) error {
 	if vault == root || strings.HasPrefix(vault, root+string(os.PathSeparator)) {
 		return pathsafe.Refused("transfer root must not contain the vault")
 	}
-	return nil
+	unverified := pathsafe.Refused("vault location cannot be verified against the transfer root")
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		return unverified
+	}
+	current, err := existingRealPath(vault)
+	if err != nil {
+		return unverified
+	}
+	for {
+		info, err := os.Stat(current)
+		if err != nil {
+			return unverified
+		}
+		if os.SameFile(rootInfo, info) {
+			return pathsafe.Refused("transfer root must not contain the vault")
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return nil
+		}
+		current = parent
+	}
+}
+
+// existingRealPath resolves the longest existing prefix of path. A link with a
+// missing target is an error.
+func existingRealPath(path string) (string, error) {
+	for {
+		final, err := osfs.FinalPath(path)
+		if err == nil {
+			return final, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if _, statErr := os.Lstat(path); !errors.Is(statErr, fs.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return "", err
+		}
+		path = parent
+	}
 }
 
 // Roots is a collection of registered roots; the zero value is usable but

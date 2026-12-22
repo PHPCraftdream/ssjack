@@ -8,7 +8,7 @@ import (
 
 // New owns a display snapshot. It neither persists a choice nor mints a grant.
 func New(profile string, revision uint64, metadata mcpdirectory.Metadata) (*Model, error) {
-	if len(profile) == 0 || len(profile) > 64 || len(metadata.Servers) > mcpdirectory.MaxServers || len(metadata.Accounts) > mcpdirectory.MaxAccounts || len(metadata.Last[profile]) > mcpdirectory.MaxSelections {
+	if len(profile) == 0 || len(profile) > 64 || len(metadata.Servers) > mcpdirectory.MaxServers || len(metadata.Accounts) > mcpdirectory.MaxAccounts || len(metadata.JackBindings) > mcpdirectory.MaxAccounts || len(metadata.Last[profile]) > mcpdirectory.MaxSelections {
 		return nil, ErrSelection
 	}
 	servers := make(map[string]mcpdirectory.ServerMetadata, len(metadata.Servers))
@@ -21,6 +21,13 @@ func New(profile string, revision uint64, metadata mcpdirectory.Metadata) (*Mode
 		}
 		servers[server.ID] = server
 	}
+	signed := make(map[string]mcpdirectory.JackBindingMetadata, len(metadata.JackBindings))
+	for _, binding := range metadata.JackBindings {
+		if binding.SSHServerID == "" || len(binding.SSHServerID) > 64 || binding.SSHAccount == "" || len(binding.SSHAccount) > 64 || binding.Port < 1 || binding.Port > 65535 {
+			return nil, ErrSelection
+		}
+		signed[binding.AccountID] = binding
+	}
 	seen := make(map[string]bool, len(metadata.Accounts))
 	model := &Model{profile: profile, revision: revision}
 	for _, account := range metadata.Accounts {
@@ -31,6 +38,9 @@ func New(profile string, revision uint64, metadata mcpdirectory.Metadata) (*Mode
 		seen[account.ID] = true
 		binding := mcpdirectory.Binding{ServerID: server.ID, AccountID: account.ID, ServerRevision: server.Revision, AccountRevision: account.Revision}
 		entry := item{binding: binding, server: server.Name, account: account.Name, endpoint: server.URL, enabled: server.Enabled && account.Enabled}
+		if route, ok := signed[account.ID]; ok {
+			entry.sshServer, entry.sshAccount, entry.port = route.SSHServerID, route.SSHAccount, route.Port
+		}
 		for _, previous := range metadata.Last[profile] {
 			if previous == binding && entry.enabled {
 				entry.checked = true

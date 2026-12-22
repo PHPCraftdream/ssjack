@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -119,5 +120,15 @@ func TestLegacyKeyConversionPreservesIdentity(t *testing.T) {
 	}
 	if _, err := keyfile.ImportSSH(encoded, []byte("wrong")); err == nil {
 		t.Fatal("wrong legacy password was accepted")
+	}
+}
+
+func TestReadBoundedNeverGrowsItsBuffer(t *testing.T) {
+	data, err := keys.ReadBounded(strings.NewReader("12345678"), 8)
+	if err != nil || string(data) != "12345678" || cap(data) != 9 {
+		t.Fatalf("bounded read: %q cap=%d %v", data, cap(data), err)
+	}
+	if _, err := keys.ReadBounded(strings.NewReader("123456789"), 8); err == nil {
+		t.Fatal("oversized input accepted")
 	}
 }

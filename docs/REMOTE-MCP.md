@@ -136,6 +136,13 @@ transport uses explicit bounded HTTP exchange, no cookie jar, redirect refusal a
 negative `MaxRetries`. The lease is at most 10 minutes without automatic renewal;
 listening-stream resumption refuses rather than silently reconnecting.
 
+An upstream that carries credentials is refused with the fixed transport error
+while `GODEBUG` contains `http2debug=1` or `http2debug=2`, because Go's HTTP/2
+client would then log request headers, credentials included, to stderr. Go
+matches these values anywhere in the variable, so a later `http2debug=0` does not
+lift the refusal. The owner sees only the generic launch failure; unset the
+setting and start again. HTTP/2 itself stays enabled.
+
 Request/response/header/active/message limits and cancel/join ownership live in
 `mcpflow`. Close only clears credential material after owned I/O joins; failed or
 incomplete cleanup reports failure and retains it. Responses cannot expose injected
@@ -264,15 +271,33 @@ Inventory is still discovered once per binding and frozen for the launch; child
 stdio behavior is unchanged.
 
 Bounds: at most 16 bindings and 64 tools per binding; upstream tool names at
-most 48 bytes, descriptions at most 4096 bytes and schemas at most 16 KiB;
+most 48 bytes, upstream descriptions at most 4096 bytes (plus at most 384 bytes
+of origin prefix) and schemas at most 16 KiB;
 child arguments at most 48 KiB raw (canonical re-encode at most 56 KiB); masked
 results at most 64 KiB; a 20 s per-operation budget below the 30 s broker
 client deadline; and an 18 s bound on first-use initialization. Pagination
 cursors, empty, partial, oversized or invalid-name inventories permanently
 refuse that binding with fixed diagnostics; nothing is silently truncated.
 
-The parsed-result guard masks text content, structured-content string leaves
-and inventory prose with the runtime's configured output snapshot. Full-mode
+The parsed-result guard masks text content, structured-content string leaves,
+structured-content numbers and inventory prose. A number whose written or plain
+decimal form holds a known literal is delivered as a masked JSON string; booleans
+and nulls are unchanged, and a number already rounded by upstream decoding cannot
+be matched. Every describe and call takes the current output snapshot of the
+session, the same provider that guards SSH jobs, so credentials added or changed
+after startup are masked too. If that snapshot is unavailable (for example during
+a pending owner edit), the operation is refused; a call is not sent upstream. The
+cached inventory is masked again on each delivery.
+
+For each selected connection, the literals are the credential, the transmitted
+header values and their JSON-escaped, URL, base64 and hex spellings. Outgrowing
+any guard bound refuses the launch; no form is silently dropped. These are still
+known literals only: split, re-encoded or otherwise transformed values pass.
+
+Each tool description starts with a fixed ssjack prefix naming the server and
+account as the owner database records them, followed by the text from the remote
+server. At startup the owner sees one line per connection on stderr mapping the
+tool name prefix to that server and account. Full-mode
 CLI startup installs `launch.Options.PrepareOutput`; `launch.Run` creates an
 opaque snapshot for its per-launch keeper token and invokes this callback before
 `EnsureMCP` and `broker.Listen`. The callback combines that snapshot with the

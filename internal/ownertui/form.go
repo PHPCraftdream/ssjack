@@ -1,8 +1,10 @@
 package ownertui
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -50,10 +52,79 @@ func (f *form) move(delta int) {
 	count := len(f.fields) + 2
 	for {
 		f.focus = (f.focus + delta + count) % count
-		if f.focus >= len(f.fields) || !f.fields[f.focus].supplied {
+		if f.focus >= len(f.fields) || (!f.fields[f.focus].supplied && !f.hidden(f.focus)) {
 			break
 		}
 	}
+}
+
+func (f *form) value(label string) []byte {
+	for i := range f.fields {
+		if f.fields[i].label == label {
+			return f.fields[i].value
+		}
+	}
+	return nil
+}
+
+// hidden reports a field that does not apply to the current values.
+func (f *form) hidden(index int) bool {
+	return f.fields[index].label == passphraseLabel && len(f.keyPath()) == 0
+}
+
+// keyPath is the private-key file the form would import, or nil.
+func (f *form) keyPath() []byte {
+	if string(f.value("Authentication")) != "key" {
+		return nil
+	}
+	return f.value("Credential")
+}
+
+const weakSecretWarning = "WARNING: short or easily guessed. Output masking can confirm a correct guess; prefer a long random one. You can still save."
+
+// weakSecret reports a hidden value that is stored as a masked literal and is easy to guess.
+func (f *form) weakSecret(index int) bool {
+	current := &f.fields[index]
+	if !current.secret || len(current.value) == 0 {
+		return false
+	}
+	switch current.label {
+	case "Proxy password", "MCP credential", "Header credential", "Value":
+	case "Credential":
+		if string(f.value("Authentication")) != "password" {
+			return false
+		}
+	default:
+		return false
+	}
+	return weakValue(current.value)
+}
+
+func weakValue(value []byte) bool {
+	const minRunes, minDistinct, minDigits = 12, 5, 20
+	var seen [minDistinct]rune
+	defer clear(seen[:])
+	runes, distinct, digits := 0, 0, true
+	for rest := value; len(rest) != 0; runes++ {
+		r, size := utf8.DecodeRune(rest)
+		rest = rest[size:]
+		digits = digits && r >= '0' && r <= '9'
+		if distinct < minDistinct && !slices.Contains(seen[:distinct], r) {
+			seen[distinct] = r
+			distinct++
+		}
+	}
+	if runes < minRunes || distinct < minDistinct || (digits && runes < minDigits) {
+		return true
+	}
+	lower := bytes.ToLower(value)
+	defer clear(lower)
+	for _, common := range []string{"password", "qwerty", "123456"} {
+		if bytes.Contains(lower, []byte(common)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *form) insert(text string) {

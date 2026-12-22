@@ -37,6 +37,7 @@ const (
 	OpBudget             = supervisor.OpBudget
 	ConnectWait          = supervisor.ConnectWait
 	DisconnectBudget     = supervisor.DisconnectBudget
+	MaxListedDescription = supervisor.MaxListedDescription
 )
 
 var ErrBridge = supervisor.ErrBridge
@@ -51,6 +52,8 @@ type (
 	InventoryEnvelope = supervisor.InventoryEnvelope
 	CallInput         = supervisor.CallInput
 	CallOutput        = supervisor.CallOutput
+	Origin            = supervisor.Origin
+	OutputSource      = supervisor.OutputSource
 )
 
 // SignedLaunchUpstream transfers signed transports directly, without the
@@ -77,6 +80,9 @@ func NewSignedMintedUpstream(adapter SignedAdapter, literals [][]byte, closer Si
 func NewJackSignedMintedUpstream(adapter SignedAdapter, binding mcpdirectory.JackBinding, closer SignedCloser) (mcpgrant.MintedUpstream, error) {
 	return signedkind.NewJackMintedUpstream(adapter, binding, closer)
 }
+
+// ToolNamespace is the tool name prefix of one binding.
+func ToolNamespace(binding mcpdirectory.Binding) string { return supervisor.ToolNamespace(binding) }
 
 func Open(parent context.Context, handles []UpstreamHandle, guard *outputguard.Snapshot, closeLaunch func(context.Context) error, bindings []mcpdirectory.Binding) (*Runtime, error) {
 	return supervisor.Open(parent, handles, guard, closeLaunch, bindings)

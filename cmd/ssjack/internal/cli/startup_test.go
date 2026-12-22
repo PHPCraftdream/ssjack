@@ -244,6 +244,39 @@ func TestInvalidStartupPasswordRefusesBeforeCredentialLoader(t *testing.T) {
 	}
 }
 
+func TestStartupPasswordAfterCommandIsRefused(t *testing.T) {
+	const value = "synthetic-misplaced"
+	setStartupPasswordEnvironment(t, "", false)
+	oldLoad, oldLaunch := cliLoadAgentCredentials, cliLaunchRun
+	t.Cleanup(func() { cliLoadAgentCredentials, cliLaunchRun = oldLoad, oldLaunch })
+	reached := false
+	cliLoadAgentCredentials = func(context.Context, string, string) (keeperCredentials, error) {
+		reached = true
+		return &stubKeeperCredentials{}, nil
+	}
+	cliLaunchRun = func(context.Context, launch.Options) (int, error) {
+		reached = true
+		return 0, nil
+	}
+	for _, args := range [][]string{
+		{"run", "fixture", "--vault-password", value},
+		{"run", "fixture", "--vault-password=" + value},
+		{"fixture", "-vault-password", value},
+		{"--", "--vault-password=" + value},
+		{"declarative", "run", "fixture", "--vault-password=" + value},
+	} {
+		code, runErr, output := captureStartupRun(t, func() (int, error) {
+			return Run(context.Background(), args)
+		})
+		if code != 1 || runErr == nil || reached || !strings.Contains(runErr.Error(), "must precede the command") {
+			t.Fatalf("misplaced password option was not refused: %d", code)
+		}
+		if strings.Contains(output, value) || strings.Contains(runErr.Error(), value) {
+			t.Fatal("misplaced password was echoed")
+		}
+	}
+}
+
 func TestStartupPasswordAbsentSourceUsesHiddenTerminalFallback(t *testing.T) {
 	setStartupPasswordEnvironment(t, "", false)
 	oldLoad, oldLaunch := cliLoadAgentCredentials, cliLaunchRun

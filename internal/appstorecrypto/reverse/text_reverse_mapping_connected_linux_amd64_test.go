@@ -20,6 +20,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/appstorecrypto/testkit"
 	"github.com/PHPCraftdream/ssjack/internal/apptransport"
 	"github.com/PHPCraftdream/ssjack/internal/declarativeauthority"
+	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/PHPCraftdream/ssjack/internal/remote"
 	"github.com/PHPCraftdream/ssjack/internal/wire"
 )
@@ -27,10 +28,12 @@ import (
 const reverseMappingChild = "SSJACK_TEXT_REVERSE_MAPPING_CHILD"
 
 type reverseMappingCase struct {
-	Name   string
-	Values [][]byte
-	Text   string
-	Status string
+	Name     string
+	Values   [][]byte
+	Text     string
+	Status   string
+	Optional bool // every reference after the first
+	Known    string
 }
 
 func TestTextReverseMappingsConnected(t *testing.T) {
@@ -89,7 +92,7 @@ func TestTextReverseMappingsConnected(t *testing.T) {
 		stop()
 		t.Fatalf("read grants: %v", err)
 	}
-	if len(grants) != 4 {
+	if len(grants) != 7 {
 		stop()
 		t.Fatalf("grant count=%d", len(grants))
 	}
@@ -152,6 +155,26 @@ func reverseMappingChildRun(t *testing.T) {
 			Text:   "control-first control-second",
 			Status: "received",
 		},
+		{
+			Name:   "missing",
+			Values: [][]byte{[]byte("control-first"), []byte("control-second")},
+			Text:   "control-first rotated-second",
+			Status: "unknown",
+		},
+		{
+			Name:     "optional",
+			Values:   [][]byte{[]byte("control-first"), []byte("control-second")},
+			Text:     "control-first only",
+			Status:   "received",
+			Optional: true,
+		},
+		{
+			Name:   "known-value",
+			Values: [][]byte{[]byte("control-first")},
+			Text:   "control-first unselected-known",
+			Status: "unknown",
+			Known:  "unselected-known",
+		},
 	}
 	installations := make([]*appstorecrypto.Installation, 0, len(cases))
 	grants := make([]declarativeauthority.TextAdapterGrant, 0, len(cases))
@@ -159,6 +182,9 @@ func reverseMappingChildRun(t *testing.T) {
 	for _, scenario := range cases {
 		installation, grant, refs := testkit.TextAdapterFixtureValues(t, scenario.Values)
 		grant.Mode = "reverse-copy-v1"
+		if scenario.Optional {
+			grant.OptionalReferences = refs[1:]
+		}
 		installations = append(installations, installation)
 		grants = append(grants, grant)
 		refsByCase = append(refsByCase, refs)
@@ -177,6 +203,9 @@ func reverseMappingChildRun(t *testing.T) {
 			want := scenario.Text
 			if scenario.Name == "overlap" {
 				want = "\xef\xbb\xbfπ " + refs[0] + " / " + refs[1] + " / " + refs[2] + " / " + refs[0]
+			}
+			if scenario.Name == "optional" {
+				want = refs[0] + " only"
 			}
 			if scenario.Name == "under-limit" {
 				want = refs[0] + " " + refs[1]
@@ -209,6 +238,13 @@ func reverseMappingChildRun(t *testing.T) {
 				t.Fatalf("construct adapter: %v", err)
 			}
 			defer adapter.Close()
+			if scenario.Known != "" {
+				guard, err := outputguard.New([][]byte{[]byte(scenario.Known)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				adapter.SetOutputGuard(func(context.Context) (*outputguard.Snapshot, error) { return guard, nil })
+			}
 			server, err := apptransport.ListenWithReverseTextAdapter(context.Background(), grant.Profile, runner, adapter)
 			if err != nil {
 				t.Fatalf("listen: %v", err)
@@ -317,7 +353,7 @@ func reverseMappingChildRun(t *testing.T) {
 				t.Fatal("replay was not withheld")
 			}
 			expectedCalls := int32(0)
-			if scenario.Status == "received" {
+			if scenario.Status != "withheld" {
 				expectedCalls = 1
 			}
 			if calls.Load() != before || before != expectedCalls {

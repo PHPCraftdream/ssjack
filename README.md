@@ -48,6 +48,10 @@ Run from the application working directory. The default database is
 `.ssh/credentials.ssjack.ktav` **relative to that directory**, not automatically
 relative to your home or the executable. `--vault FILE` selects another file.
 
+If that directory is inside a Git project, never commit the database or its recovery
+copies (`*.ssjack.ktav`). `vault init` warns about this but does not edit
+`.gitignore`; see [Inside a Git project](docs/VAULT.md#inside-a-git-project).
+
 For a new installation, create the parent directory and initialize the directory
 database directly with verified server pins:
 

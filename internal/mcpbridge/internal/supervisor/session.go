@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 )
 
 var toolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,48}$`)
@@ -91,8 +94,12 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 	if failed {
 		return InventoryOutput{}, errInventory
 	}
+	guard, guardErr := r.currentGuard(opCtx)
+	if guardErr != nil {
+		return InventoryOutput{}, errInventory
+	}
 	if ready {
-		return cloneInventory(ordinal, cached)
+		return presentInventory(guard, s, ordinal, cached)
 	}
 	if err := r.ensureSession(opCtx, s); err != nil {
 		return InventoryOutput{}, errInventory
@@ -105,7 +112,7 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 	if s.inventoryReady {
 		cached = s.tools
 		s.mu.Unlock()
-		return cloneInventory(ordinal, cached)
+		return presentInventory(guard, s, ordinal, cached)
 	}
 	session := s.session
 	s.mu.Unlock()
@@ -121,7 +128,6 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 		r.failBinding(s)
 		return InventoryOutput{}, errInventory
 	}
-	budget := MaxMaskNodes
 	namespace := bindingNamespace(s.binding)
 	tools := make([]InventoryTool, 0, len(listing.Tools))
 	names := make([]string, 0, len(listing.Tools))
@@ -131,20 +137,11 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 			r.failBinding(s)
 			return InventoryOutput{}, errInventory
 		}
-		if maskedName, nameErr := guarded(r.guard, tool.Name); nameErr != nil || maskedName != tool.Name {
-			r.failBinding(s)
-			return InventoryOutput{}, errInventory
-		}
 		if _, exists := seen[tool.Name]; exists {
 			r.failBinding(s)
 			return InventoryOutput{}, errInventory
 		}
 		seen[tool.Name] = struct{}{}
-		maskedDescription, maskErr := maskString(r.guard, tool.Description, &budget)
-		if maskErr != nil {
-			r.failBinding(s)
-			return InventoryOutput{}, errInventory
-		}
 		schema, decodeErr := normalizeJSON(tool.InputSchema, MaxSchemaBytes)
 		if decodeErr != nil {
 			r.failBinding(s)
@@ -155,21 +152,17 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 			r.failBinding(s)
 			return InventoryOutput{}, errInventory
 		}
-		maskedSchema, schemaErr := maskSchema(r.guard, schemaMap)
-		if schemaErr != nil {
-			r.failBinding(s)
-			return InventoryOutput{}, errInventory
-		}
 		name := namespace + tool.Name
 		if len(name) > 64 {
 			r.failBinding(s)
 			return InventoryOutput{}, errInventory
 		}
-		tools = append(tools, InventoryTool{Name: name, Description: maskedDescription, Schema: maskedSchema})
+		tools = append(tools, InventoryTool{Name: name, Description: tool.Description, Schema: schemaMap})
 		names = append(names, tool.Name)
 	}
-	out := InventoryOutput{Ordinal: ordinal, Tools: tools}
-	if _, err = marshalBounded(out, MaxInventoryBytes); err != nil {
+	// A refusal here (secret in a name or schema, size) retires the binding.
+	out, err := presentInventory(guard, s, ordinal, tools)
+	if err != nil {
 		r.failBinding(s)
 		return InventoryOutput{}, errInventory
 	}
@@ -182,7 +175,35 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 	s.upstreamNames = names
 	s.inventoryReady = true
 	s.mu.Unlock()
-	return cloneInventory(ordinal, tools)
+	return out, nil
+}
+
+// presentInventory masks a frozen inventory with the given snapshot. Descriptions
+// are rewritten; a secret in a tool name or schema refuses the whole inventory.
+func presentInventory(guard *outputguard.Snapshot, s *slot, ordinal int, tools []InventoryTool) (InventoryOutput, error) {
+	out, err := cloneInventory(ordinal, tools)
+	if err != nil {
+		return InventoryOutput{}, errInventory
+	}
+	namespace := bindingNamespace(s.binding)
+	budget := MaxMaskNodes
+	for i := range out.Tools {
+		tool := &out.Tools[i]
+		name := strings.TrimPrefix(tool.Name, namespace)
+		if masked, err := guarded(guard, name); err != nil || masked != name {
+			return InventoryOutput{}, errInventory
+		}
+		if tool.Description, err = maskString(guard, s.origin+tool.Description, &budget); err != nil {
+			return InventoryOutput{}, errInventory
+		}
+		if tool.Schema, err = maskSchema(guard, tool.Schema); err != nil {
+			return InventoryOutput{}, errInventory
+		}
+	}
+	if _, err := marshalBounded(out, MaxInventoryBytes); err != nil {
+		return InventoryOutput{}, errInventory
+	}
+	return out, nil
 }
 
 func cloneInventory(ordinal int, tools []InventoryTool) (InventoryOutput, error) {
@@ -263,12 +284,21 @@ func (r *Runtime) call(ctx context.Context, input CallInput) (CallOutput, error)
 	if opCtx.Err() != nil || r.ctx.Err() != nil {
 		return CallOutput{}, errCallFailed
 	}
+	// Refuse before any upstream effect when no current snapshot exists.
+	if _, err := r.currentGuard(opCtx); err != nil {
+		return CallOutput{}, errCallFailed
+	}
 	result, err := session.CallTool(opCtx, &mcp.CallToolParams{Name: names[index], Arguments: args})
 	if err != nil {
 		r.failBinding(s)
 		return CallOutput{}, errCallFailed
 	}
-	masked, err := maskResult(r.guard, result)
+	// Taken again so values added during the call are masked too.
+	guard, err := r.currentGuard(opCtx)
+	if err != nil {
+		return CallOutput{}, errCallFailed
+	}
+	masked, err := maskResult(guard, result)
 	if err != nil {
 		return CallOutput{}, errResultSize
 	}

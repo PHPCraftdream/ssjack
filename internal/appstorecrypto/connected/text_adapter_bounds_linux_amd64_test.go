@@ -5,7 +5,9 @@ package connected
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -34,7 +36,7 @@ func TestTextAdapterBounds(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Fatal("bounds parent requires root")
 	}
-	for _, name := range []string{"multi", "aggregate", "aggregatecontrol", "output", "outputcontrol", "deadline60", "deadlinegrant", "deadlinecaller"} {
+	for _, name := range []string{"multi", "aggregate", "aggregatecontrol", "output", "outputcontrol", "deadline60", "deadlinegrant", "deadlinecaller", "unresolved", "pinmatch", "pinmismatch"} {
 		t.Run(name, func(t *testing.T) {
 			runTextAdapterBoundsChild(t, name)
 		})
@@ -132,6 +134,12 @@ func textAdapterBoundsChild(t *testing.T, name string) {
 	}
 	installation, grant, refs := testkit.TextAdapterFixtureValues(t, values)
 	grant.RecipientUID = os.Geteuid()
+	switch name {
+	case "pinmatch":
+		grant.TemplateSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(refs[0])))
+	case "pinmismatch":
+		grant.TemplateSHA256 = strings.Repeat("0", 64)
+	}
 	if err := json.NewEncoder(grantFD).Encode(grant); err != nil {
 		t.Fatal(err)
 	}
@@ -198,6 +206,8 @@ func textAdapterBoundsChild(t *testing.T, name string) {
 	case "outputcontrol":
 		selected = []byte(refs[0])
 		want = values[0]
+	case "unresolved":
+		selected = []byte(refs[0] + " $ssjack")
 	}
 	ctx := context.Background()
 	var cancel context.CancelFunc = func() {}
@@ -214,7 +224,7 @@ func textAdapterBoundsChild(t *testing.T, name string) {
 		}
 		return
 	}
-	if name == "aggregate" || name == "output" {
+	if name == "aggregate" || name == "output" || name == "unresolved" || name == "pinmismatch" {
 		if outcome.Status != appstorecrypto.DeliveryWithheld || calls != 0 {
 			t.Fatalf("%s outcome=%v calls=%d", name, outcome.Status, calls)
 		}

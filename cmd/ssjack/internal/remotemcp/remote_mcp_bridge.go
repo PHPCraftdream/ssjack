@@ -243,7 +243,7 @@ func decodeRemoteInventory(data []byte, ordinal int) ([]mcp.Tool, error) {
 	seen := map[string]bool{}
 	for _, item := range inventory.Tools {
 		encoded, err := json.Marshal(item.Schema)
-		if err != nil || len(encoded) > mcpbridge.MaxSchemaBytes || item.Name == "" || len(item.Name) > 64 || len(item.Description) > mcpbridge.MaxToolDescription || !remoteMCPToolName(item.Name) || item.Schema == nil || item.Schema["type"] != "object" || seen[item.Name] {
+		if err != nil || len(encoded) > mcpbridge.MaxSchemaBytes || item.Name == "" || len(item.Name) > 64 || len(item.Description) > mcpbridge.MaxListedDescription || !remoteMCPToolName(item.Name) || item.Schema == nil || item.Schema["type"] != "object" || seen[item.Name] {
 			return nil, mcpchannel.ErrClient
 		}
 		seen[item.Name] = true

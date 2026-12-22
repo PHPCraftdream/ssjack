@@ -413,14 +413,14 @@ func runRotation(ctx context.Context, path, name string) (int, error) {
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "Previous encrypted database: %q\n", previous)
-			recovery, err := vault.RecoveryPath(path, "new-key-"+name)
+			recovery, err := vault.RecoveryPath(path, "new-key")
 			if err != nil {
 				return err
 			}
 			if err := keys.WriteNewFile(recovery, encoded, 0600); err != nil {
 				return err
 			}
-			fmt.Fprintf(os.Stderr, "New encrypted key recovery file: %q\n", recovery)
+			fmt.Fprintf(os.Stderr, "New encrypted key recovery file for credential %q: %q\n", name, recovery)
 			return nil
 		},
 		Confirm: func() error {

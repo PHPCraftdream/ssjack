@@ -64,8 +64,16 @@ frozen for the launch; partial, empty or oversized inventory permanently
 refuses the binding instead of silently hiding tools. Child stdio behavior is
 unchanged.
 
-The parsed-result guard masks text content, structured-content string leaves
-and inventory prose. In full mode, `main` passes
+The parsed-result guard masks text content, structured-content string leaves and
+numbers, and inventory prose; a matching number becomes a masked JSON string.
+`Runtime.BindOutputSource` installs the session's live output provider, the one
+that guards SSH jobs. Each describe and call unions it with the configured
+startup snapshot, and refuses when it is unavailable (a call then has no upstream
+effect; if it fails only after the call, the result is withheld). The frozen
+inventory is re-masked on every delivery. `Runtime.ConfigureOrigins` names each
+binding from the owner database; every tool description starts with that fixed
+prefix (control characters, brackets and quotes removed, each name at most 64
+bytes), and the server's text follows it. In full mode, `main` passes
 `prepareMCPBootstrapOutput` as `launch.Run`'s `PrepareOutput` callback;
 `launch.Run` supplies the opaque keeper-token snapshot before `EnsureMCP` and
 `broker.Listen`. The callback unions it with the known-output snapshot

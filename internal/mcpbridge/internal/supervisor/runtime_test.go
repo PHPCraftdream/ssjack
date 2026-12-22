@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -647,5 +648,24 @@ func TestSessionWonAfterShutdownIsJoinedCleanly(t *testing.T) {
 	}
 	if !conn.once.Load() {
 		t.Fatal("late session connection did not close")
+	}
+}
+
+func TestMaskResultMasksSecretNumbers(t *testing.T) {
+	guard, err := outputguard.New([][]byte{[]byte("12345678"), []byte("9007199254740993")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := maskResult(guard, &mcp.CallToolResult{StructuredContent: map[string]any{
+		"float": float64(12345678), "exact": json.Number("9007199254740993"), "inside": json.Number("-123456789"),
+		"kept": json.Number("9007199254740995"), "flag": true, "none": nil,
+	}})
+	if err != nil || !json.Valid(encoded) {
+		t.Fatalf("masked result is not valid JSON: %v", err)
+	}
+	want := `{"content":[],"structuredContent":{"exact":"[REDACTED]","flag":true,"float":"[REDACTED]","inside":"-[REDACTED]9","kept":9007199254740995,"none":null}}`
+	var got, expected any
+	if json.Unmarshal(encoded, &got) != nil || json.Unmarshal([]byte(want), &expected) != nil || !reflect.DeepEqual(got, expected) || !strings.Contains(string(encoded), "9007199254740995") {
+		t.Fatalf("unexpected masked numbers: %s", encoded)
 	}
 }

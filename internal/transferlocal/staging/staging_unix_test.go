@@ -127,3 +127,33 @@ func TestExtractPermissionNormalizationUnix(t *testing.T) {
 		t.Fatalf("Abort: %v", err)
 	}
 }
+
+func TestControlAliasRefusedUnix(t *testing.T) {
+	_, dir := testRoot(t)
+	if err := os.Mkdir(filepath.Join(dir, "cfg"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	early, err := NewStaging("cfg/early", dir, false)
+	if err != nil {
+		t.Fatalf("NewStaging before the alias: %v", err)
+	}
+	payload, err := early.CreatePayload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := payload.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("cfg", filepath.Join(dir, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	requireClass(t, early.Publish(KindFile), transfercore.ClassRefusedPath, dir)
+	requireNoPath(t, filepath.Join(dir, "cfg", "early"))
+	if err := early.Abort(); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"cfg", "cfg/late"} {
+		_, err := NewStaging(rel, dir, true)
+		requireClass(t, err, transfercore.ClassRefusedPath, dir)
+	}
+}

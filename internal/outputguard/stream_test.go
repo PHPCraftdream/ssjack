@@ -5,27 +5,32 @@ import (
 	"testing"
 )
 
+// reference masks the union of every occurrence, one marker per overlapping run.
 func reference(patterns [][]byte, data []byte) []byte {
 	var result []byte
-	for len(data) != 0 {
+	masked := 0
+	for i := range data {
 		longest := 0
 		for _, pattern := range patterns {
-			if len(pattern) > longest && bytes.HasPrefix(data, pattern) {
+			if len(pattern) > longest && bytes.HasPrefix(data[i:], pattern) {
 				longest = len(pattern)
 			}
 		}
-		if longest == 0 {
-			result = append(result, data[0])
-			data = data[1:]
-		} else {
-			result = append(result, Marker...)
-			data = data[longest:]
+		if i >= masked {
+			if longest == 0 {
+				result = append(result, data[i])
+			} else {
+				result = append(result, Marker...)
+			}
+		}
+		if longest != 0 {
+			masked = max(masked, i+longest)
 		}
 	}
 	return result
 }
 
-func TestEveryChunkSplitPreservesByteExactLeftmostLongest(t *testing.T) {
+func TestEveryChunkSplitPreservesByteExactMergedMasking(t *testing.T) {
 	cases := []struct {
 		patterns [][]byte
 		data     []byte
@@ -121,5 +126,25 @@ func TestAllSmallStreamsAgreeWithIndependentReference(t *testing.T) {
 		if writer.Close() != nil || !bytes.Equal(output.Bytes(), reference(patterns, data)) {
 			t.Fatal("failure links, overlapping suffixes or ring reuse changed masking")
 		}
+	}
+}
+
+func TestOverlappingLiteralsNeverEmitTheSecondTail(t *testing.T) {
+	snapshot, err := New([][]byte{[]byte("abcd"), []byte("cdef"), []byte("gh")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	writer, err := NewWriter(snapshot, &output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []byte("<abcdefgh>") {
+		if _, err := writer.Write([]byte{b}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if writer.Close() != nil || output.String() != "<"+Marker+Marker+">" {
+		t.Fatal("overlapping literals leaked a tail or merged adjacent matches")
 	}
 }

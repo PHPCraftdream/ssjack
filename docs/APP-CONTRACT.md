@@ -100,13 +100,15 @@ Each application operation launches the process with a fresh child transport and
 - `SSJACK_APP_CERTIFICATE_SHA256`: the SHA-256 of this child's ephemeral DER certificate;
 - `SSJACK_APP_TOKEN`: a random 256-bit bearer lease.
 
-The environment builder removes inherited primary and child bootstrap names, case-insensitively, without changing the parent environment. No password, database master, SSH private key, or bootstrap file is provided. RAM-only transport credentials are still subject to same-user inspection, swap and dumps.
+The environment builder removes inherited primary and child bootstrap names and `SSJACK_VAULT_PASSWORD`, case-insensitively, without changing the parent environment. No password, database master, SSH private key, or bootstrap file is provided. RAM-only transport credentials are still subject to same-user inspection, swap and dumps.
 
 The child lease is reusable for requests during one application operation; it is not a second claim on the primary one-use capability. Possession of the whole child context permits access to that profile while the lease lives. It is not cryptographic proof of a process ID. The operation reuses the unlocked credential runner, not the primary bootstrap token. Closing the application scope (the application finishes, times out, is cancelled or loses its parent session) closes the listener and active HTTP connections and cancels its transport jobs. Applications must never persist this context in a deployment, MCP settings, lockfile, archive or log.
 
 An application selects this transport for an automatic target only when the complete child context is present. Explicit standalone targets stay explicit. A supplied invalid, incomplete, incompatible or disconnected context fails closed and never falls back to ordinary SSH. Absence of a context preserves standalone operation and the application's existing transports.
 
 The API is for finite CLI operations, not for starting a nested stdio MCP server.
+
+Cancellation (`app_cancel`), timeout and session loss stop the application process that ssjack started. They do not guarantee that local processes started by that application stop: no process group or job object is applied. Such descendants may keep running, but the SSH access of that operation is already closed. An application that needs its descendants stopped must arrange this itself.
 
 ## Trust and lifetime
 

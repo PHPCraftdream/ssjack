@@ -135,7 +135,7 @@ func TestChunkStagingCreateReuseAndRemove(t *testing.T) {
 func TestChunkStagingRefusesBadDestinations(t *testing.T) {
 	root, dir := testRoot(t)
 	key := chunkKey(2)
-	for _, rel := range []string{".git/out.bin", "a/.ssh/out.bin", "nul.bin", "bad:name", "../out.bin", "/abs.bin", "missing-parent/out.bin"} {
+	for _, rel := range []string{".git/out.bin", "a/.ssh/out.bin", ".envrc", ".mcp.json", "nul.bin", "bad:name", "../out.bin", "/abs.bin", "missing-parent/out.bin"} {
 		s, _, err := root.OpenChunkStaging(rel, key, chunkSum(1), false, true)
 		if s != nil {
 			t.Fatalf("%q: a staging was opened", rel)

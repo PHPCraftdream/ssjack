@@ -1,6 +1,7 @@
 package ownertui
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -86,6 +87,7 @@ func (m *Model) prepareExportForm(f *form) error {
 		f.scopeLabel += "\nSelect at least one SSH account, global-secret scope or MCP account."
 	}
 	f.scopeLabel += "\nWARNING: plaintext exposes selected private keys, passwords and application values."
+	f.scopeLabel += "\n" + archivePasswordWarning
 	f.fields = []field{
 		input("Destination", "A new private ZIP file; no overwrite or plaintext staging.", 4096, false, ""),
 		input("Format", "encrypted (default), or plaintext after the disclosure warning.", 16, false, "encrypted"),
@@ -94,6 +96,8 @@ func (m *Model) prepareExportForm(f *form) error {
 	}
 	return nil
 }
+
+const archivePasswordWarning = "WARNING: an encrypted archive opens with this whole database's current password; giving the archive to another person means giving them that password."
 
 func cloneExportMCPMetadata(metadata mcpdirectory.Metadata) mcpdirectory.Metadata {
 	out := mcpdirectory.Metadata{}
@@ -197,7 +201,11 @@ func (m *Model) performPending(action string) error {
 
 func directoryChange(f *form) owneredit.Change {
 	change := owneredit.Change{Action: f.action, ServerID: f.origin.server, Account: f.origin.account}
-	for _, field := range f.fields {
+	for i, field := range f.fields {
+		// An unused key passphrase stays off the wire.
+		if field.label == passphraseLabel && (len(field.value) == 0 || f.hidden(i)) {
+			continue
+		}
 		change.Fields = append(change.Fields, field.value)
 	}
 	return change
@@ -292,7 +300,26 @@ func (m *Model) applyForm() tea.Cmd {
 	operation.backend = scopeBackend(m.backend, f.revision, f.planID)
 	return func() tea.Msg {
 		defer f.clear()
+		var path, passphrase []byte
+		switch f.action {
+		case "add-server", "add-account", "edit-account":
+			// Copies: a backend may wipe the dispatched fields.
+			path, passphrase = bytes.Clone(f.keyPath()), bytes.Clone(f.value(passphraseLabel))
+			defer clear(path)
+			defer clear(passphrase)
+		}
 		err := operation.perform(f)
+		notice := ""
+		if len(path) != 0 {
+			// Only the key reason survives every backend, so it is checked here.
+			if err != nil {
+				if keyErr := owneredit.CheckKey(string(path), passphrase); keyErr != nil {
+					err = keyErr
+				}
+			} else if owneredit.Unencrypted(string(path)) {
+				notice = owneredit.UnencryptedKeyNotice
+			}
+		}
 		kid := ""
 		if operation.jackController != nil {
 			kid = operation.jackController.KID()
@@ -300,7 +327,7 @@ func (m *Model) applyForm() tea.Cmd {
 		if kid == "" {
 			kid = ownerjackflow.Kid(err)
 		}
-		return operationMsg{err: err, action: f.action, kid: kid}
+		return operationMsg{err: err, action: f.action, kid: kid, notice: notice}
 	}
 }
 

@@ -9,6 +9,8 @@ connection picker afterward. Use `--interactive` for a retained multi-action ses
 Only metadata belongs in parameters. Passwords, application values, raw private
 keys, store unlock secrets and exact confirmations have no argv or environment
 option. A private-key **file path** is metadata, not inline private-key content.
+The passphrase of an encrypted key file has no option either (see
+[private-key files](#private-key-files)).
 Missing fields remain editable in the form; supplied fields are read-only and
 skipped by Tab/Shift+Tab. Apply is still explicit. Escape, Ctrl+C and Cancel abandon
 an unsubmitted form. A failure after submission may follow effects: inspect
@@ -88,9 +90,27 @@ key authentication and conflicts with `--auth password`. Blank credentials on
 edit retain the existing matching credential kind, as in the menu. Proxy-password
 retention likewise requires unchanged type/address/login. See [proxy limits](PROXY.md).
 
+## Private-key files
+
+A new key file may be an unencrypted or passphrase-protected OpenSSH/PEM key or a
+ssjack key container, at most 1 MiB. When `auth` is `key` and the credential field
+names a file, the form offers an optional hidden `Key passphrase` field. The file
+is imported in memory and stored only inside the encrypted database; no plaintext
+file is written. A missing passphrase, a wrong passphrase (or damaged file), an
+unsupported format and an unreadable file are refused with distinct fixed
+messages. After importing an unencrypted source, ssjack warns that the source file
+remains on disk unchanged.
+
+## Secret warnings
+
+The form warns, without blocking Apply, when an SSH, proxy or MCP password or an
+application value is short or easily guessed: output masking replaces the exact
+stored value, so a correct guess printed by a remote command can be confirmed. The
+export form also warns that an encrypted archive opens with the database password.
+
 ## MCP-JACK binding enrollment
 
-Binding enrollment runs only from the trusted owner terminal. Select a remote MCP account, an agent-eligible SSH route, audience and gateway port, then manually pin the server's Ed25519 public key. The hidden invite is used for one enrollment attempt; the owner generates a fresh signing seed locally and verifies the returned KID, name and asserted admin status before binding data can be saved. Confirm the displayed account, audience, server-key fingerprint and trust warning before continuing. If saving fails, press R to retry the save only: it reuses the RAM-only binding, first reads the current binding back to learn whether the earlier attempt was applied, and never reruns enrollment or repeats an applied change. While a verified enrollment is unsaved, only R (retry save) and A (abandon) are accepted; abandoning, cancelling or exiting clears the secrets and reports the KID. The gateway administrator may need to remove an orphan key. Uncertain outcomes are not retried automatically. Replacement and removal capture the binding token shown when their trusted-terminal confirmation opens, require typing REPLACE or REMOVE respectively, and refuse if the binding changed since the token was captured. These actions share the owner-menu lifecycle and are available through both menu and command; a command never supplies confirmation or binding data. Success requires a flush and a confirmed saved revision.
+Binding enrollment runs only from the trusted owner terminal. Select a remote MCP account, an agent-eligible SSH route, audience and gateway port, then manually pin the server's Ed25519 public key. The hidden invite is used for one enrollment attempt; the owner generates a fresh signing seed locally and verifies the returned KID, name and asserted admin status before binding data can be saved. Confirm the displayed account, audience, server-key fingerprint and trust warning before continuing. If saving fails, press R to retry the save only: it reuses the RAM-only binding, first reads the current binding back to learn whether the earlier attempt was applied, and never reruns enrollment or repeats an applied change. While a verified enrollment is unsaved, only R (retry save) and A (abandon) are accepted; abandoning, cancelling or exiting clears the secrets and reports the KID. The gateway administrator may need to remove an orphan key. Uncertain outcomes are not retried automatically. The invite is sent before the gateway has proved its identity, so after an uncertain outcome ask the gateway administrator to revoke the invite and check which key redeemed it. Replacement and removal capture the binding token shown when their trusted-terminal confirmation opens, require typing REPLACE or REMOVE respectively, and refuse if the binding changed since the token was captured. These actions share the owner-menu lifecycle and are available through both menu and command; a command never supplies confirmation or binding data. Success requires a flush and a confirmed saved revision.
 
 | Action | Selection | Optional metadata parameters |
 | --- | --- | --- |

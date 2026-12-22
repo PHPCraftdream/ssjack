@@ -298,3 +298,14 @@ func TestReadFileRejectsUnsafePathsAndOversize(t *testing.T) {
 		}
 	}
 }
+
+func TestArchiveBufferClearsOutgrownArrays(t *testing.T) {
+	var buffer wipingBuffer
+	_, err := buffer.Write([]byte("synthetic plaintext"))
+	noErr(t, err)
+	old := []byte(buffer)
+	_, err = buffer.Write(make([]byte, 2*cap(old)))
+	noErr(t, err)
+	fatalIf(t, !bytes.Equal(old, make([]byte, len(old))), "outgrown buffer kept plaintext")
+	fatalIf(t, !bytes.HasPrefix(buffer, []byte("synthetic plaintext")), "growth lost written bytes")
+}

@@ -4,6 +4,7 @@ package declarativeauthority
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -171,6 +172,43 @@ func TestTextStreamDiskRejectsDuplicatesWrongFormatAndLegacyModes(t *testing.T) 
 	} {
 		if err := validateTextStreamDisk(disk); err == nil {
 			t.Fatal("stream registry accepted an ambiguous or wrong-profile record")
+		}
+	}
+}
+
+func TestTextAdapterOptionalGrantFields(t *testing.T) {
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	forward := validTextAdapterGrant(t, now)
+	encoded, err := json.Marshal(forward)
+	if err != nil || strings.Contains(string(encoded), "template_sha256") || strings.Contains(string(encoded), "optional_references") {
+		t.Fatal("an earlier grant changed its encoding")
+	}
+	forward.TemplateSHA256 = strings.Repeat("b", 64)
+	if err := ValidateTextAdapterGrant(forward, now); err != nil {
+		t.Fatalf("pinned forward grant rejected: %v", err)
+	}
+	stream := forward
+	stream.Mode = "hydrate-stream-v2"
+	if err := ValidateTextStreamGrant(stream, now); err != nil {
+		t.Fatalf("pinned stream grant rejected: %v", err)
+	}
+	reverse := validTextAdapterGrant(t, now)
+	reverse.Mode = "reverse-copy-v1"
+	reverse.OptionalReferences = []string{reverse.References[1]}
+	if err := ValidateTextAdapterGrant(reverse, now); err != nil {
+		t.Fatalf("optional reference rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(*TextAdapterGrant){
+		"bad digest":      func(g *TextAdapterGrant) { g.Mode, g.OptionalReferences, g.TemplateSHA256 = "hydrate-v1", nil, "abc" },
+		"reverse pin":     func(g *TextAdapterGrant) { g.TemplateSHA256 = strings.Repeat("b", 64) },
+		"forward option":  func(g *TextAdapterGrant) { g.Mode = "hydrate-v1" },
+		"unknown option":  func(g *TextAdapterGrant) { g.OptionalReferences = []string{textAdapterTestRef(t, 1, 9, 9, 7)} },
+		"repeated option": func(g *TextAdapterGrant) { g.OptionalReferences = []string{g.References[0], g.References[0]} },
+	} {
+		grant := reverse
+		mutate(&grant)
+		if ValidateTextAdapterGrant(grant, now) == nil {
+			t.Fatalf("%s accepted", name)
 		}
 	}
 }

@@ -20,6 +20,9 @@ func serveText(ctx context.Context, r *Resources, request TextRequest) (*apptran
 		if createErr != nil {
 			return nil, nil, createErr
 		}
+		if request.Guard != nil {
+			base.SetOutputGuard(request.Guard)
+		}
 		adapter = base
 		if request.Mode == "hydrate-v1" {
 			server, err = apptransport.ListenWithTextAdapter(ctx, request.Profile, request.Runner, base)
@@ -30,6 +33,9 @@ func serveText(ctx context.Context, r *Resources, request TextRequest) (*apptran
 		stream, createErr := appstorecrypto.NewBorrowedTextStreamAdapter(ctx, r.installation, r.store, r.directory, request.GrantID, request.Profile, request.CredentialDigest, request.Runner, request.Mode)
 		if createErr != nil {
 			return nil, nil, createErr
+		}
+		if request.Guard != nil {
+			stream.SetOutputGuard(request.Guard)
 		}
 		adapter = stream
 		if request.Mode == "hydrate-stream-v2" {

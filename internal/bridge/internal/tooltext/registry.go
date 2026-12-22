@@ -107,11 +107,12 @@ func NewRegistryForDescriptorWithConfirm(client *broker.Client, descriptor broke
 }
 
 // brokerClassifyDeadline bounds the pre-acceptance classification keeper call;
-// the gate holds no keeper connection while the human decides.
-const brokerClassifyDeadline = 3 * time.Second
+// the gate holds no keeper connection while the human decides. It outlasts one
+// full waiting call, so an ordinary long read does not force a prompt.
+const brokerClassifyDeadline = (jobwait.MaxSeconds + 5) * time.Second
 
 // brokerClassifier asks the keeper's side-effect-free app_classify operation.
-// Any failure means "not eligible": app_exec then keeps today's flow.
+// Any failure is returned: the gate then requires confirmation.
 type brokerClassifier struct{ client *broker.Client }
 
 func (c brokerClassifier) IsNonObservational(tool string, canonicalArgs []byte) (bool, error) {

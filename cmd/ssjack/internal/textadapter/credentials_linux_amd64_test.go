@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/startup"
+	"github.com/PHPCraftdream/ssjack/internal/declarativeauthority"
 	"github.com/PHPCraftdream/ssjack/internal/startupsecret"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
@@ -37,7 +38,7 @@ func TestStreamingServeRequiresHarnessBeforeUnlock(t *testing.T) {
 	if code != 1 || err == nil || !strings.Contains(err.Error(), "serve-stream") {
 		t.Fatal("streaming serve reached unlock without a harness")
 	}
-	code, err = runTextStreamHarness(context.Background(), nil, "hydrate-stream-v2", "grant", "profile", "binding", nil, nil)
+	code, err = runTextStreamHarness(context.Background(), nil, "hydrate-stream-v2", "grant", "profile", "binding", nil, nil, nil)
 	if code != 1 || err == nil || !strings.Contains(err.Error(), "explicit harness") {
 		t.Fatal("streaming harness construction accepted missing command")
 	}
@@ -98,5 +99,28 @@ func TestStartupPasswordDoesNotBypassTextAdapterTerminal(t *testing.T) {
 	defer clear(password)
 	if err != nil || string(password) != "synthetic-password" {
 		t.Fatal("refused text adapter consumed the startup password")
+	}
+}
+
+func TestApprovalNamesRecipientControlledBehaviour(t *testing.T) {
+	grant := declarativeauthority.TextAdapterGrant{Mode: "hydrate-v1"}
+	if text := strings.Join(approvalWarnings(grant), "\n"); !strings.Contains(text, "no template is pinned") || !strings.Contains(text, "umask 077") {
+		t.Fatal("unpinned forward approval did not warn")
+	}
+	grant.TemplateSHA256 = strings.Repeat("a", 64)
+	if text := strings.Join(approvalWarnings(grant), "\n"); strings.Contains(text, "no template is pinned") || !strings.Contains(text, grant.TemplateSHA256) {
+		t.Fatal("pinned template digest was not shown")
+	}
+	references := []string{"first", "second"}
+	if selected, err := selectReferences(references, " 2"); err != nil || len(selected) != 1 || selected[0] != "second" {
+		t.Fatal("optional reference selection failed")
+	}
+	if selected, err := selectReferences(references, ""); err != nil || selected != nil {
+		t.Fatal("references were optional by default")
+	}
+	for _, bad := range []string{"0", "3", "1,1", "x"} {
+		if _, err := selectReferences(references, bad); err == nil {
+			t.Fatal("invalid optional reference number accepted")
+		}
 	}
 }

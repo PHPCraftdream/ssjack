@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -113,10 +114,11 @@ func (m *Model) openForm(action string) {
 			input("Account name", "Named SSH identity on this server.", 64, false, "main"),
 		}
 		f.fields = append(f.fields, accountFields()...)
-		f.fields = append(f.fields, input("Host keys", "Verified bare OpenSSH public keys, separated by |. Never trust an unverified scan.", 16384, false, ""))
+		f.fields = append(f.fields, input("Host keys", "Verified bare OpenSSH public keys, separated by |. Never trust an unverified scan.", 16384, false, ""), passphraseInput())
 	case "add-account", "edit-account":
 		f.fields = []field{input("Account name", "Existing names replace that account only after Apply.", 64, false, m.at.account)}
 		f.fields = append(f.fields, accountFields()...)
+		f.fields = append(f.fields, passphraseInput())
 		for _, server := range m.metadata.Servers {
 			if server.ID != m.at.server {
 				continue
@@ -191,6 +193,13 @@ func accountFields() []field {
 		input("Credential", "Password, or existing private-key file path. Blank keeps an existing credential.", 4096, true, ""),
 		input("Usage", "both, human or agent.", 8, false, "both"),
 	}
+}
+
+const passphraseLabel = "Key passphrase"
+
+// passphraseInput is shown only for a new key file; see form.hidden.
+func passphraseInput() field {
+	return input(passphraseLabel, "Optional: only for an encrypted private-key file. Leave empty otherwise.", 16384, true, "")
 }
 
 func (m *Model) perform(f *form) error {
@@ -455,7 +464,7 @@ func jackMessage(err error, kid string) string {
 	case errors.Is(err, ownerjackflow.ErrDefinite):
 		return "MCP-JACK enrollment failed before it could be attempted; no binding was saved. Check route configuration and retry only after correction."
 	case errors.Is(err, ownerjackflow.ErrUncertain):
-		return "Enrollment outcome uncertain (KID " + kid + "); inspect the gateway. Do not retry enrollment; ask the gateway administrator to remove it if present."
+		return "Enrollment outcome uncertain (KID " + kid + "). Do not retry. The invite may have reached an unverified listener: ask the gateway administrator to revoke it, check which key redeemed it (it may not be this KID) and remove that key."
 	case errors.Is(err, ownerjackflow.ErrBindingChanged):
 		return "Binding changed after enrollment (KID " + kid + "); ask the gateway administrator to remove the orphan key. Do not retry enrollment."
 	case errors.Is(err, ownerjackflow.ErrAdminMismatch):
@@ -633,8 +642,15 @@ func (m *Model) commandDone(message operationMsg) tea.Cmd {
 			}
 		} else {
 			m.command.Err = ownercommand.ErrOperation
+			var keyErr owneredit.KeyError
+			if errors.As(message.err, &keyErr) {
+				m.command.Err = fmt.Errorf("%w: %w", ownercommand.ErrOperation, keyErr)
+			}
 		}
 		return tea.Quit
+	}
+	if message.notice != "" {
+		m.notice = message.notice
 	}
 	if message.action == "import" {
 		m.importDone(message.action, nil)

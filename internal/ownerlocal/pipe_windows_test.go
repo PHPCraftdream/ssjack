@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -213,5 +214,105 @@ func TestWindowsEndpointUsesNativeCanonicalFilename(t *testing.T) {
 	second, err := Identity(alias)
 	if err != nil || first != second {
 		t.Fatal("same Windows file acquired separate endpoints by letter case")
+	}
+}
+
+func TestWindowsAcceptSurvivesClientThatLeftBeforeAccept(t *testing.T) {
+	path := endpointFixture(t)
+	listener, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	gone, err := Dial(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gone.Close(); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		connection Connection
+		err        error
+	}
+	accepted := make(chan result, 1)
+	go func() { connection, err := listener.Accept(ctx); accepted <- result{connection, err} }()
+	// Busy until Accept drops the dead instance and offers its successor.
+	client, err := Dial(ctx, path)
+	for errors.Is(err, ErrBusy) && ctx.Err() == nil {
+		select {
+		case got := <-accepted:
+			t.Fatalf("accept ended on a departed client: %v", got.err)
+		case <-time.After(10 * time.Millisecond):
+		}
+		client, err = Dial(ctx, path)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	got := <-accepted
+	if got.err != nil {
+		t.Fatalf("accept after a departed client: %v", got.err)
+	}
+	defer got.connection.Close()
+}
+
+func TestWindowsPipeOwnerCheckRefusesAnotherPrincipal(t *testing.T) {
+	_, client, _ := pair(t, endpointFixture(t))
+	handle := client.(*pipeConnection).handle
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.User.Sid.Equals(other) {
+		if other, err = windows.CreateWellKnownSid(windows.WinWorldSid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !ownedBy(handle, user.User.Sid) || ownedBy(handle, other) {
+		t.Fatal("pipe owner check does not match the current user only")
+	}
+}
+
+func TestWindowsDialLimitsServerToIdentification(t *testing.T) {
+	_, client, server := pair(t, endpointFixture(t))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := writeAll(ctx, client, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	// Impersonation requires data already read from the pipe.
+	var payload [1]byte
+	if _, err := io.ReadFull(contextReader{ctx, server}, payload[:]); err != nil {
+		t.Fatal(err)
+	}
+	impersonate := windows.NewLazySystemDLL("advapi32.dll").NewProc("ImpersonateNamedPipeClient")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if ok, _, err := impersonate.Call(uintptr(server.(*pipeConnection).handle)); ok == 0 {
+		t.Fatal(err)
+	}
+	var token windows.Token
+	err := windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_QUERY, true, &token)
+	if revertErr := windows.RevertToSelf(); revertErr != nil {
+		panic(revertErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer token.Close()
+	var level, size uint32
+	if err := windows.GetTokenInformation(token, windows.TokenImpersonationLevel, (*byte)(unsafe.Pointer(&level)), uint32(unsafe.Sizeof(level)), &size); err != nil {
+		t.Fatal(err)
+	}
+	if level != windows.SecurityIdentification {
+		t.Fatalf("pipe server received impersonation level %d", level)
 	}
 }

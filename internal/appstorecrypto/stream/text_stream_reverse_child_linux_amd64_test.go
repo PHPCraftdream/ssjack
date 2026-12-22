@@ -44,15 +44,22 @@ func connectedReverseStreamChild(t *testing.T) {
 		name    string
 		tail    []byte
 		success bool
+		missing bool // the selected value never appears
 	}{
-		{"large-exact-copy", []byte(connectedkit.ConnectedSecret), true},
-		{"late-invalid-utf8", []byte{0xff}, false},
-		{"late-nul", []byte{0}, false},
-		{"late-raw-placeholder", []byte(placeholder), false},
-		{"revoked-before-dispatch", []byte(connectedkit.ConnectedSecret), false},
+		{"large-exact-copy", []byte(connectedkit.ConnectedSecret), true, false},
+		{"late-invalid-utf8", []byte{0xff}, false, false},
+		{"late-nul", []byte{0}, false, false},
+		{"late-raw-placeholder", []byte(placeholder), false, false},
+		{"missing-selected-value", []byte("rotated-value"), false, true},
+		{"revoked-before-dispatch", []byte(connectedkit.ConnectedSecret), false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			input := append(append([]byte(nil), prefix...), test.tail...)
+			// The leading selected value lets late failures follow released frames.
+			var head []byte
+			if !test.missing {
+				head = []byte(connectedkit.ConnectedSecret)
+			}
+			input := append(append(append([]byte(nil), head...), prefix...), test.tail...)
 			defer clear(input)
 			if err := os.WriteFile(target.Path, input, 0o600); err != nil {
 				t.Fatal(err)
@@ -126,11 +133,11 @@ func connectedReverseStreamChild(t *testing.T) {
 			defer response.Body.Close()
 			var output bytes.Buffer
 			err = appstoretextstream.Decode(ctx, response.Body, &output, operation, appstoretextstream.MaxBytes)
-			if response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "application/x-ndjson" || target.Reads.Load() != reads+1 {
+			if response.StatusCode != http.StatusOK || (!test.missing && response.Header.Get("Content-Type") != "application/x-ndjson") || (test.missing && (response.Header.Get("Content-Type") != "application/json" || output.Len() != 0)) || target.Reads.Load() != reads+1 {
 				t.Fatal("reverse request did not use actual authenticated SSH")
 			}
 			if test.success {
-				want := append(append([]byte(nil), prefix...), []byte(placeholder)...)
+				want := append(append(append([]byte(nil), placeholder...), prefix...), []byte(placeholder)...)
 				if err != nil || len(output.Bytes()) <= 1<<20 || !bytes.Equal(output.Bytes(), want) {
 					t.Fatal("large reverse copy did not match the exact reference-only source")
 				}

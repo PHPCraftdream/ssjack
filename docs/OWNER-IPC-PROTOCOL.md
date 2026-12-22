@@ -106,7 +106,10 @@ binding a context. This avoids merging distinct case-sensitive database names.
   retains the endpoint ownership claim between peer connections;
   it carries no request data or secret. OVERLAPPED operations pin native buffers,
   count and state until kernel completion. Cancellation is joined before unpin
-  or owned-handle close.
+  or owned-handle close. A client that leaves before accept costs only its own
+  instance: admission continues on the successor. Clients open the pipe with
+  identification-level security QoS and refuse a pipe not owned by their own
+  user SID; an absent pipe remains distinct from a refused one.
 - Linux/macOS use a private per-database socket namespace under `/tmp`, with an
   owner-only `0700` directory and `0600` socket. Existing unsafe permissions are
   refused rather than repaired. Stale or foreign entries are never silently

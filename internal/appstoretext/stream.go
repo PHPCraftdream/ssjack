@@ -19,6 +19,26 @@ type StreamLimits struct {
 // Reader/writer cancellation is the caller's responsibility. Mappings are
 // borrowed for this synchronous call. Memory is bounded by mapping sizes.
 func ReplaceStream(ctx context.Context, input io.Reader, output io.Writer, mappings []Mapping, reverse bool, limits StreamLimits) error {
+	return replaceStream(ctx, input, output, mappings, reverse, nil, limits)
+}
+
+// ReverseCopyStream is the fail-closed reverse replacement for text leaving the
+// trusted process. optional is nil or parallel to mappings. Every other mapping
+// must match at least once, and no output is written before all of them have;
+// values overlapping past the end of a match are refused.
+func ReverseCopyStream(ctx context.Context, input io.Reader, output io.Writer, mappings []Mapping, optional []bool, limits StreamLimits) error {
+	if optional != nil && len(optional) != len(mappings) {
+		return ErrInvalid
+	}
+	required := make([]bool, len(mappings))
+	for i := range required {
+		required[i] = optional == nil || !optional[i]
+	}
+	return replaceStream(ctx, input, output, mappings, true, required, limits)
+}
+
+// required is nil for the lenient engine; entries are cleared on first match.
+func replaceStream(ctx context.Context, input io.Reader, output io.Writer, mappings []Mapping, reverse bool, required []bool, limits StreamLimits) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -37,12 +57,22 @@ func ReplaceStream(ctx context.Context, input io.Reader, output io.Writer, mappi
 		}
 		lookahead = max(lookahead, len(token), len(placeholders[i]))
 	}
+	window := lookahead
+	if required != nil {
+		window = 2 * lookahead
+	}
 	guard := newStreamGuard(placeholders)
 	defer clear(guard.tail[:cap(guard.tail)])
-	buffer := make([]byte, lookahead+streamChunk)
+	buffer := make([]byte, window+streamChunk)
 	defer clear(buffer)
 	writer := streamWriter{ctx: ctx, output: output, buffer: make([]byte, 0, streamChunk), limit: limits.Output}
 	defer clear(writer.buffer[:cap(writer.buffer)])
+	defer writer.discard()
+	for _, needed := range required {
+		if needed {
+			writer.waiting++
+		}
+	}
 	used, idle := 0, 0
 	var read int64
 	eof := false
@@ -82,11 +112,14 @@ func ReplaceStream(ctx context.Context, input io.Reader, output io.Writer, mappi
 			return err
 		}
 		if used == 0 && eof {
+			if writer.waiting != 0 {
+				return ErrInvalid
+			}
 			return writer.flush()
 		}
 		stop := used
 		if !eof {
-			stop = used - lookahead + 1
+			stop = used - window + 1
 		}
 		at := 0
 		for at < stop {
@@ -106,6 +139,9 @@ func ReplaceStream(ctx context.Context, input io.Reader, output io.Writer, mappi
 				at++
 				continue
 			}
+			if required != nil && straddles(buffer[at:used], len(tokens[best]), tokens) {
+				return ErrInvalid
+			}
 			replacement := mappings[best].Value
 			if reverse {
 				replacement = placeholders[best]
@@ -114,11 +150,27 @@ func ReplaceStream(ctx context.Context, input io.Reader, output io.Writer, mappi
 				return err
 			}
 			at += len(tokens[best])
+			if required != nil && required[best] {
+				required[best] = false
+				writer.waiting--
+			}
 		}
 		copy(buffer, buffer[at:used])
 		clear(buffer[used-at : used])
 		used -= at
 	}
+}
+
+// straddles reports a token starting inside rest[:n] and ending after it.
+func straddles(rest []byte, n int, tokens [][]byte) bool {
+	for at := 1; at < n; at++ {
+		for _, token := range tokens {
+			if len(token) > n-at && bytes.HasPrefix(rest[at:], token) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type streamWriter struct {
@@ -127,6 +179,9 @@ type streamWriter struct {
 	buffer []byte
 	limit  int64
 	total  int64
+	// Output is held in memory while required mappings are still unmatched.
+	waiting int
+	held    [][]byte
 }
 
 func (w *streamWriter) put(data []byte) error {
@@ -151,17 +206,44 @@ func (w *streamWriter) flush() error {
 	if err := w.ctx.Err(); err != nil {
 		return err
 	}
+	if w.waiting != 0 {
+		if len(w.buffer) != 0 {
+			w.held = append(w.held, bytes.Clone(w.buffer))
+			clear(w.buffer)
+			w.buffer = w.buffer[:0]
+		}
+		return nil
+	}
+	for len(w.held) != 0 {
+		if err := w.write(w.held[0]); err != nil {
+			return err
+		}
+		clear(w.held[0])
+		w.held = w.held[1:]
+	}
 	if len(w.buffer) == 0 {
 		return nil
 	}
-	n, err := w.output.Write(w.buffer)
-	if err == nil && n != len(w.buffer) {
+	err := w.write(w.buffer)
+	clear(w.buffer)
+	w.buffer = w.buffer[:0]
+	return err
+}
+
+func (w *streamWriter) write(data []byte) error {
+	n, err := w.output.Write(data)
+	if err == nil && n != len(data) {
 		err = io.ErrShortWrite
 	}
 	if err == nil {
 		err = w.ctx.Err()
 	}
-	clear(w.buffer)
-	w.buffer = w.buffer[:0]
 	return err
+}
+
+func (w *streamWriter) discard() {
+	for _, chunk := range w.held {
+		clear(chunk)
+	}
+	w.held = nil
 }

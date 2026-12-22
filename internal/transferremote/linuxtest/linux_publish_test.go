@@ -97,6 +97,43 @@ func TestPublishFileLinux(t *testing.T) {
 	}
 }
 
+func TestPublishFileOverwriteKeepsModeLinux(t *testing.T) {
+	ctx := context.Background()
+	r := New(linuxShRunner(), "t", transfercore.DefaultLimits())
+	tmp := t.TempDir()
+	for _, tc := range []struct {
+		name               string
+		old, staged, final os.FileMode
+	}{
+		{"private stays private", 0o600, 0o644, 0o600},
+		{"no execute added", 0o644, 0o755, 0o644},
+		{"never widened", 0o755, 0o600, 0o600},
+		{"no permissions", 0o000, 0o644, 0o000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest, staged := filepath.Join(tmp, tc.name+" dest"), filepath.Join(tmp, tc.name+" staged")
+			for path, mode := range map[string]os.FileMode{dest: tc.old, staged: tc.staged} {
+				if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(path, mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := r.PublishFile(ctx, staged, dest, true); err != nil {
+				t.Fatalf("PublishFile overwrite: %v", err)
+			}
+			info, err := os.Stat(dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != tc.final {
+				t.Fatalf("mode = %o, want %o", got, tc.final)
+			}
+		})
+	}
+}
+
 func TestPublishDirLinux(t *testing.T) {
 	ctx := context.Background()
 	r := New(linuxShRunner(), "t", transfercore.DefaultLimits())

@@ -50,6 +50,9 @@ func NewStaging(destRel string, dir string, overwrite bool) (*Staging, error) {
 	if err := pathsafe.VerifyRealDirTree(dir); err != nil {
 		return nil, err
 	}
+	if err := pathsafe.VerifyNoAlias(dir, destRel, transfercore.ForbiddenLocalNames()); err != nil {
+		return nil, err
+	}
 	destParentRel, _ := pathsafe.SplitRelName(destRel)
 	if destParentRel != "" {
 		if err := pathsafe.VerifyRealDirTree(filepath.Join(dir, filepath.FromSlash(destParentRel))); err != nil {
@@ -200,6 +203,9 @@ func (s *Staging) prepare() (string, error) {
 	pinfo, err := osfs.StatPath(s.parent)
 	if err != nil || !pinfo.Exist || !pinfo.Dir || pinfo.Reparse {
 		return "", transfercore.Fail(transfercore.ClassInternal, "destination parent changed")
+	}
+	if err := pathsafe.VerifyNoAlias(s.parent, s.destRel, transfercore.ForbiddenLocalNames()); err != nil {
+		return "", err
 	}
 	return filepath.Join(s.parent, filepath.FromSlash(s.destRel)), nil
 }

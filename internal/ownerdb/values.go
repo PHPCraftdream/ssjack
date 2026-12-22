@@ -333,6 +333,13 @@ func (m *Manager) linkStore(ctx context.Context) error {
 		return ErrPending
 	}
 	defer clearLink(link)
+	// A retry goes through Link again, so no outcome keeps the staged material.
+	defer func() {
+		m.mu.Lock()
+		clearLink(m.linking)
+		m.linking = nil
+		m.mu.Unlock()
+	}()
 	resource, err := openResources(ctx, link)
 	if err != nil {
 		return err
@@ -348,8 +355,6 @@ func (m *Manager) linkStore(ctx context.Context) error {
 	}
 	m.mu.Lock()
 	m.link = copyLink(link)
-	clearLink(m.linking)
-	m.linking = nil
 	m.mu.Unlock()
 	m.resources, retained = resource, true
 	return syncDatabase(ctx, m.path, m.db)

@@ -73,6 +73,10 @@ request is active. Late framing/transport uncertainty cannot become received.
 
 Responses are small JSON metadata: format, operation_id and status. A prepared
 reply also has a random ticket and byte count (zero count may be omitted).
+When the grant pins `template_sha256`, Prepare refuses another template and
+Execute buffers the whole template (at most 64 MiB, references only) and checks
+the digest before reading any selected value.
+
 Execute returns only withheld/unknown/received metadata, never hydrated text,
 SSH stdout/stderr, raw source or content hashes. Responses are not cacheable.
 No automatic retry or resume is defined.
@@ -96,6 +100,18 @@ input and transformed output are limited to 64 MiB; selected values retain the
 1 MiB aggregate bound. Late ambiguity, malformed text, nonzero SSH exit,
 cancellation or failed authority/snapshot rechecks produce unknown, not success.
 All pipeline workers are joined before the producer returns.
+
+No output leaves the producer until every required reference has matched; until
+then the transformed copy, at most 64 MiB, is held in RAM. A source that lacks a
+required value thus yields only the JSON `unknown` reply. Released bytes have
+also passed the known-value guard. The other rules of
+[reverse copy](TEXT-REVERSE-COPY.md#fail-closed-result) apply unchanged.
+
+A later failure (a second unmatched form of a value, a known value, an
+overlapping value, malformed text, a failed recheck) is detected after earlier
+bytes were sent. The client, including a hostile one, can read that prefix. It
+has the selected values replaced and known values masked, but may hold anything
+ssjack does not recognize. It is never a completed copy.
 
 Successful responses use `application/x-ndjson` and the bounded data/complete
 framing. The complete frame is withheld until the producer returns received

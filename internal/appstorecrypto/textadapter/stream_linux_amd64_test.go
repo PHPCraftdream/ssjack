@@ -5,6 +5,8 @@ package textadapter
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/appstoreref"
 	"github.com/PHPCraftdream/ssjack/internal/appstoretext"
 	"github.com/PHPCraftdream/ssjack/internal/declarativeauthority"
+	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 )
 
 func TestStreamGrantCannotInvokeV1Delivery(t *testing.T) {
@@ -306,7 +309,7 @@ func TestReverseTextStreamLargeExactCopy(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, func() error { return nil })
+	result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, nil, nil, func() error { return nil })
 	if result.Status != delivery.DeliveryReceived || calls != 1 || !bytes.Equal(output.Bytes(), want) || bytes.Contains(output.Bytes(), mappings[0].Value) {
 		t.Fatal("large reverse stream did not return the exact reference-only copy")
 	}
@@ -335,7 +338,7 @@ func TestReverseTextStreamLateErrorsAreUnknown(t *testing.T) {
 			calls := 0
 			runner := TextAdapterRunner(func(_ context.Context, _, _ string, _ io.Reader, stdout, _ io.Writer) (int, error) {
 				calls++
-				_, err := stdout.Write(bytes.Repeat([]byte("synthetic prefix\n"), 70000))
+				_, err := stdout.Write(append(append([]byte(nil), mappings[0].Value...), bytes.Repeat([]byte("synthetic prefix\n"), 70000)...))
 				if err == nil {
 					_, err = stdout.Write(test.tail)
 				}
@@ -343,7 +346,7 @@ func TestReverseTextStreamLateErrorsAreUnknown(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, func() error { return nil })
+			result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, nil, nil, func() error { return nil })
 			if result.Status != delivery.DeliveryUnknown || calls != 1 {
 				t.Fatal("late reverse failure was not unknown")
 			}
@@ -376,7 +379,7 @@ func TestReverseTextStreamCancellationClosesOutputAndJoins(t *testing.T) {
 	runner := TextAdapterRunner(func(ctx context.Context, _, _ string, _ io.Reader, stdout, _ io.Writer) (int, error) {
 		written := make(chan error, 1)
 		go func() {
-			_, err := stdout.Write(bytes.Repeat([]byte("config\n"), 20000))
+			_, err := stdout.Write(append(append([]byte(nil), mappings[0].Value...), bytes.Repeat([]byte("config\n"), 20000)...))
 			written <- err
 		}()
 		select {
@@ -387,7 +390,7 @@ func TestReverseTextStreamCancellationClosesOutputAndJoins(t *testing.T) {
 		<-written
 		return 1, ctx.Err()
 	})
-	result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, func() error { return nil })
+	result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, nil, nil, func() error { return nil })
 	if result.Status != delivery.DeliveryUnknown {
 		t.Fatal("cancelled reverse stream was not unknown")
 	}
@@ -405,8 +408,79 @@ func TestReverseTextStreamAuthorityRefusalDoesNotDispatch(t *testing.T) {
 		calls++
 		return 0, nil
 	})
-	result := runReverseTextStream(context.Background(), runner, "profile", "fixed-read", &reverseStreamOutput{}, mappings, func() error { return delivery.ErrDelivery })
+	result := runReverseTextStream(context.Background(), runner, "profile", "fixed-read", &reverseStreamOutput{}, mappings, nil, nil, func() error { return delivery.ErrDelivery })
 	if result.Status != delivery.DeliveryWithheld || calls != 0 {
 		t.Fatal("reverse authority refusal dispatched the runner")
+	}
+}
+
+func TestReverseTextStreamWithholdsMissingAndKnownValues(t *testing.T) {
+	_, _, mappings := streamPipelineFixture(t, []byte("template"))
+	known, err := outputguard.New([][]byte{[]byte("synthetic-unselected-value")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := string(mappings[0].Value)
+	filler := strings.Repeat("synthetic config\n", 20000)
+	for _, test := range []struct {
+		name     string
+		source   string
+		optional []bool
+		status   delivery.DeliveryStatus
+	}{
+		{"missing", "password=rotated-value\n" + filler, nil, delivery.DeliveryUnknown},
+		{"optional", "password=rotated-value\n" + filler, []bool{true}, delivery.DeliveryReceived},
+		{"known", selected + "\n" + filler + "synthetic-unselected-value" + filler, nil, delivery.DeliveryUnknown},
+		{"clean", selected + "\n" + filler, nil, delivery.DeliveryReceived},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			output := &reverseStreamOutput{}
+			runner := TextAdapterRunner(func(_ context.Context, _, _ string, _ io.Reader, stdout, _ io.Writer) (int, error) {
+				_, err := io.WriteString(stdout, test.source)
+				return 0, err
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			result := runReverseTextStream(ctx, runner, "profile", "fixed-read", output, mappings, test.optional, known, func() error { return nil })
+			if result.Status != test.status || bytes.Contains(output.Bytes(), []byte("synthetic-unselected-value")) || bytes.Contains(output.Bytes(), mappings[0].Value) {
+				t.Fatal("reverse stream outcome or output was not fail-closed")
+			}
+			if test.name == "missing" && output.Len() != 0 {
+				t.Fatal("bytes were released before the selected value matched")
+			}
+		})
+	}
+}
+
+func TestTemplatePinAndPlaceholderRefusal(t *testing.T) {
+	_, _, mappings := streamPipelineFixture(t, []byte("template"))
+	references := []appstoreref.Ref{mappings[0].Reference}
+	placeholder, err := appstoreplaceholder.Encode(references[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved := append([]byte("key="), placeholder...)
+	sum := sha256.Sum256(approved)
+	grant := declarativeauthority.TextAdapterGrant{TemplateSHA256: hex.EncodeToString(sum[:])}
+	ctx := context.Background()
+	if !templatePermitted(ctx, grant, references, approved) || !templatePermitted(ctx, declarativeauthority.TextAdapterGrant{}, references, approved) {
+		t.Fatal("approved template was refused")
+	}
+	if templatePermitted(ctx, grant, references, append([]byte("public="), placeholder...)) {
+		t.Fatal("another template passed the pin")
+	}
+	if templatePermitted(ctx, declarativeauthority.TextAdapterGrant{}, references, append(append([]byte(nil), approved...), []byte(" $ssjack")...)) {
+		t.Fatal("unresolved placeholder was accepted")
+	}
+	got, err := pinnedTemplate(ctx, io.NopCloser(bytes.NewReader(approved)), uint64(len(approved)), grant.TemplateSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := io.ReadAll(got); err != nil || !bytes.Equal(data, approved) {
+		t.Fatal("pinned stream template changed")
+	}
+	changed := append([]byte("KEY="), placeholder...)
+	if _, err := pinnedTemplate(ctx, io.NopCloser(bytes.NewReader(changed)), uint64(len(changed)), grant.TemplateSHA256); err == nil {
+		t.Fatal("changed stream template reached secret selection")
 	}
 }

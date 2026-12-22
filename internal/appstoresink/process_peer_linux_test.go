@@ -80,3 +80,10 @@ func TestWaitPeerStopsOnWrongProgramUnreadablePeerAndCancellation(t *testing.T) 
 		t.Fatal("a cancelled wait kept retrying")
 	}
 }
+
+// Permission refusal is a mismatch that waitPeer retries, not a vanished peer.
+func TestCheckPeerDeniesUnreadableImage(t *testing.T) {
+	if err := checkPeer(1, [2]uint64{}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("unreadable image: %v", err)
+	}
+}

@@ -36,7 +36,30 @@ Each authenticated reverse HTTP request owns an immutable, request-local MCP ser
 
 MCP notification/session cancellation is not synonymous with HTTP disconnect: this linkage is explicit. Prior CI run 41547256956 established that SDK callback-context cancellation alone did not cancel the prompt runner; it did not inspect the SDK's internal cancellation cause. The pinned-HTTP concurrency test (positive B while A and C follow cancellation) is part of the adapter regression coverage; the current exact-source receipt is linked above. The actual-root lost-response test retains unchanged assertions. Inherited-pipe child tests use bounded parent kill/wait and do not assume runtime pipe polling is available; no public contract depends on that runtime assumption, and the source handoff already records it.
 
-The user remains responsible for exact value mapping completeness, escaping/representation, consumer compatibility, and storage. The engine provides no JSON quoting, escaping, URL encoding, derived-secret handling, or discovery of unknown secrets. No unknown-secret certification is made.
+The user remains responsible for exact value mapping completeness, escaping/representation, consumer compatibility, and storage. The engine provides no JSON quoting, escaping, URL encoding, derived-secret handling, or discovery of unknown secrets. No unknown-secret certification is made; the checks under
+[Fail-closed result](#fail-closed-result) narrow what is returned.
+
+## Fail-closed result
+
+Text is returned only when all of the following hold; otherwise the status is
+`unknown` without `text`. The status is the only reason code: it does not say
+which check failed or which value differs.
+
+1. Every approved reference matched at least once, except those listed in the
+   grant's `optional_references`. A rotated or re-encoded value of a required
+   reference therefore withholds the whole source.
+2. No selected value starts inside a match and ends after it.
+3. The keeper's known-value output guard would mask nothing in the transformed
+   text: vault credentials and the application-store values bound in the vault,
+   including ones this grant does not select. A version-1 vault covers its own
+   credentials. If the guard cannot be captured before dispatch, the status is
+   `withheld`. A known value that also occurs inside a placeholder's text
+   refuses the copy too.
+
+Limits that remain: a value the keeper does not know (including unbound store
+objects), an encoded or derived form, and a changed value of an optional
+reference, or of an extra occurrence of an already matched one, are returned as
+plain text. Embedding the adapter without `SetOutputGuard` skips check 3.
 
 ## MCP response size (enforced complete-body bound)
 

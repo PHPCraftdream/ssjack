@@ -26,10 +26,11 @@ type emptySchema struct {
 
 // Middleware gates eligible tool calls behind one form elicitation. It is
 // installed outside the SDK's multi-round-trip middleware, so it sees both
-// the initial call and every retry. The middleware never waits: an initial
-// eligible call returns at once with an input_required result and holds no
-// connection, listener or other resource while the client decides — an
-// uncontinued confirmation simply expires (doc section 6). The
+// the initial call and every retry. The middleware never waits for the client:
+// an initial eligible call returns with an input_required result (app_exec
+// first runs the bounded classification) and holds no connection, listener or
+// other resource while the client decides — an uncontinued confirmation simply
+// expires (doc section 6). The
 // input_required result itself is handed to the tool handler through the
 // context, because only a result returned by the SDK's own callTool gets the
 // resultType and content shaping of handleMultiRoundTripResult.
@@ -146,7 +147,8 @@ func (m *Manager) retry(ctx context.Context, next mcp.MethodHandler, method stri
 // json.Unmarshal (peeking does not need canonical form), so an ineligible call
 // is passed through untouched even if its arguments are not canonicalizable.
 // Only a fully gate-eligible call is canonicalized: the peek decides
-// eligibility, the canonical digest binds the retry.
+// eligibility, the canonical digest binds the retry. A failed app_exec
+// classification gates the call (fail closed).
 func (m *Manager) match(params *mcp.CallToolParamsRaw) (Kind, string, string, bool, bool) {
 	if !modernRequestMeta(params) {
 		return "", "", "", false, false
@@ -175,7 +177,9 @@ func (m *Manager) match(params *mcp.CallToolParamsRaw) (Kind, string, string, bo
 	digest := Digest(canonical)
 	if params.Name == "app_exec" {
 		nonObservational, err := m.classify.IsNonObservational(params.Name, canonical)
-		if err != nil || !nonObservational {
+		if err != nil {
+			m.debugf("confirm: classification failed; confirmation required")
+		} else if !nonObservational {
 			return "", "", "", false, false
 		}
 		return Kind("app"), params.Name, digest, false, true

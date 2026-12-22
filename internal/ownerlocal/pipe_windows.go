@@ -14,6 +14,9 @@ import (
 const pipeDuplex, pipeRejectRemote = 0x00000003, 0x00000008
 const maxPipeInstances = 32
 
+// errPeerGone marks a client that left before ConnectNamedPipe saw it.
+var errPeerGone = errors.New("owner pipe client left before accept")
+
 func normalize(path string) string {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -152,6 +155,19 @@ func (l *pipeListener) Accept(caller context.Context) (Connection, error) {
 	}
 	l.accept.Lock()
 	defer l.accept.Unlock()
+	for {
+		// Each retry consumed one client, and the next instance blocks again.
+		connection, err := l.acceptInstance(caller)
+		if err != errPeerGone {
+			return connection, err
+		}
+	}
+}
+
+func (l *pipeListener) acceptInstance(caller context.Context) (Connection, error) {
+	if caller.Err() != nil {
+		return nil, ErrClosed
+	}
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
@@ -194,10 +210,23 @@ func (l *pipeListener) Accept(caller context.Context) (Connection, error) {
 		if closeError := windows.CloseHandle(handle); closeError != nil {
 			l.closed = true
 			l.cancel()
+		} else if errors.Is(err, windows.ERROR_NO_DATA) {
+			return nil, errPeerGone
 		}
 		return nil, ErrUnavailable
 	}
 	return newPipeConnection(handle), nil
+}
+
+// ownedBy checks the pipe owner. pipeDescriptor names the user itself, so an
+// elevated keeper's pipe is not owned by the Administrators group.
+func ownedBy(handle windows.Handle, user *windows.SID) bool {
+	descriptor, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return false
+	}
+	owner, _, err := descriptor.Owner()
+	return err == nil && owner != nil && owner.Equals(user)
 }
 
 func dial(ctx context.Context, path string) (Connection, error) {
@@ -208,8 +237,9 @@ func dial(ctx context.Context, path string) (Connection, error) {
 	if err != nil {
 		return nil, ErrEndpoint
 	}
+	// Identification-level QoS: a foreign pipe server cannot act as this user.
 	handle, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil,
-		windows.OPEN_EXISTING, windows.FILE_FLAG_OVERLAPPED, 0)
+		windows.OPEN_EXISTING, windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
 	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 		return nil, ErrAbsent
 	}
@@ -222,6 +252,11 @@ func dial(ctx context.Context, path string) (Connection, error) {
 	if ctx.Err() != nil {
 		windows.CloseHandle(handle)
 		return nil, ctx.Err()
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil || user == nil || user.User.Sid == nil || !ownedBy(handle, user.User.Sid) {
+		windows.CloseHandle(handle)
+		return nil, ErrUnavailable
 	}
 	return newPipeConnection(handle), nil
 }

@@ -3,6 +3,7 @@ package source_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -139,22 +140,48 @@ func TestWalkSourceSingleFileBudget(t *testing.T) {
 	requireClass(t, err, transfercore.ClassLimit, dir)
 }
 
-func TestWalkSourceAllowsControlDirectory(t *testing.T) {
+func TestSourceRefusesControlEntries(t *testing.T) {
+	for _, rel := range []string{".git/HEAD", ".ssh/id", "sub/.claude/settings.json", ".mcp.json", ".\u017fsh/id"} {
+		t.Run(rel, func(t *testing.T) {
+			root, dir := testRoot(t)
+			writeFile(t, filepath.Join(dir, filepath.FromSlash(rel)), []byte("x"))
+			_, _, err := root.OpenSourceFile(rel)
+			requireClass(t, err, transfercore.ClassRefusedPath, dir)
+			_, err = root.WalkSource(rel, transfercore.DefaultLimits())
+			requireClass(t, err, transfercore.ClassRefusedPath, dir)
+			_, err = root.WalkSource("", transfercore.DefaultLimits())
+			requireClass(t, err, transfercore.ClassRefusedPath, dir)
+			stale := transfercore.Manifest{Files: []transfercore.Entry{{Path: rel, Size: 1}}}
+			requireClass(t, root.BuildTar(io.Discard, "", stale), transfercore.ClassRefusedPath, dir)
+		})
+	}
+}
+
+func TestSourceAllowsProjectDotDirectories(t *testing.T) {
 	root, dir := testRoot(t)
-	writeFile(t, filepath.Join(dir, ".git", "HEAD"), []byte("ref: refs/heads/main\n"))
+	for _, name := range []string{".github", ".vscode", ".husky", ".hg", ".svn"} {
+		writeFile(t, filepath.Join(dir, name, "f"), []byte("x"))
+	}
 	m, err := root.WalkSource("", transfercore.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for _, entry := range m.Files {
-		if entry.Path == ".git/HEAD" {
-			found = true
-		}
+	if len(m.Files) != 5 {
+		t.Fatalf("files: %v", m.Files)
 	}
-	if !found {
-		t.Fatalf("source walk dropped .git/HEAD: %v", m.Files)
+}
+
+func TestSourceRefusesHardLink(t *testing.T) {
+	root, dir := testRoot(t)
+	original := filepath.Join(dir, "original.txt")
+	writeFile(t, original, []byte("shared"))
+	if err := os.Link(original, filepath.Join(dir, "second.txt")); err != nil {
+		t.Skipf("hard links are unavailable: %v", err)
 	}
+	_, _, err := root.OpenSourceFile("original.txt")
+	requireClass(t, err, transfercore.ClassRefusedPath, dir)
+	_, err = root.WalkSource("", transfercore.DefaultLimits())
+	requireClass(t, err, transfercore.ClassRefusedPath, dir)
 }
 
 func TestRoundTrip(t *testing.T) {

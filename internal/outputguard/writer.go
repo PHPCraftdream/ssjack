@@ -19,6 +19,7 @@ type Writer struct {
 	output   []byte
 	base     int64
 	end      int64
+	masked   int64 // end of the current run of overlapping matches
 	state    int
 	closed   bool
 	failed   bool
@@ -79,20 +80,20 @@ func (w *Writer) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
+// resolve decides one byte. Overlapping matches share one marker, so no tail of
+// a later match is emitted.
 func (w *Writer) resolve() {
 	slot := int(w.base % int64(len(w.pending)))
-	length := w.matches[slot]
-	if length != 0 {
-		w.output = append(w.output, Marker...)
-	} else {
+	if length := w.matches[slot]; length != 0 {
+		if w.base >= w.masked {
+			w.output = append(w.output, Marker...)
+		}
+		w.masked = max(w.masked, w.base+int64(length))
+	} else if w.base >= w.masked {
 		w.output = append(w.output, w.pending[slot])
-		length = 1
 	}
-	for index := 0; index < length; index++ {
-		slot = int((w.base + int64(index)) % int64(len(w.pending)))
-		w.pending[slot], w.matches[slot] = 0, 0
-	}
-	w.base += int64(length)
+	w.pending[slot], w.matches[slot] = 0, 0
+	w.base++
 }
 
 func (w *Writer) flush() bool {

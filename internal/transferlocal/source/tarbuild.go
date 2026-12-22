@@ -26,6 +26,9 @@ func BuildTar(root string, w io.Writer, rel string, manifest transfercore.Manife
 	if !info.Regular && !info.Dir {
 		return pathsafe.Refused("source entry type is not supported")
 	}
+	if err := refuseControl(root, rel); err != nil {
+		return err
+	}
 	singleFile := info.Regular
 	srcBase := abs
 	m := manifest
@@ -40,6 +43,9 @@ func BuildTar(root string, w io.Writer, rel string, manifest transfercore.Manife
 	writeDir := func(d string) error {
 		if err := pathsafe.ValidateLocalRelPath(d, transfercore.DefaultLimits()); err != nil {
 			return err
+		}
+		if pathsafe.ForbiddenSourcePath(d) {
+			return pathsafe.Refused(msgControlTree)
 		}
 		info, err := osfs.StatPath(filepath.Join(srcBase, filepath.FromSlash(d)))
 		if err != nil || !info.Exist || !info.Dir || info.Reparse {
@@ -57,9 +63,13 @@ func BuildTar(root string, w io.Writer, rel string, manifest transfercore.Manife
 		if err := pathsafe.ValidateLocalRelPath(e.Path, transfercore.DefaultLimits()); err != nil {
 			return err
 		}
+		if pathsafe.ForbiddenSourcePath(e.Path) {
+			return pathsafe.Refused(msgControlTree)
+		}
 		entrySrc := filepath.Join(srcBase, filepath.FromSlash(e.Path))
+		entryRel := pathsafe.JoinRel(rel, e.Path)
 		if singleFile {
-			entrySrc = abs
+			entrySrc, entryRel = abs, rel
 		}
 		info, err := osfs.StatPath(entrySrc)
 		if err != nil || !info.Exist || !info.Regular || info.Reparse {
@@ -68,10 +78,11 @@ func BuildTar(root string, w io.Writer, rel string, manifest transfercore.Manife
 		if info.MultiLinked {
 			return transfercore.Fail(transfercore.ClassRefusedPath, "source file has more than one hard link")
 		}
-		file, size, err := osfs.OpenRegularNoFollow(entrySrc)
+		file, opened, err := openBeneath(root, entryRel)
 		if err != nil {
-			return transfercore.Fail(transfercore.ClassRefusedPath, "source file cannot be opened")
+			return err
 		}
+		size := opened.Size()
 		mode := int64(0644)
 		if info.Mode&0100 != 0 {
 			mode = 0755

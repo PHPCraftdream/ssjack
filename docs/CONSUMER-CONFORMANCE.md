@@ -42,7 +42,7 @@ GitHub Actions example, in the consumer's own workflow:
 jobs:
   ssjack-conformance:
     runs-on: ubuntu-latest
-    container: golang:1.26.0
+    container: golang:1.26.12
     steps:
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
@@ -178,6 +178,18 @@ Exact framing, limits and replies are defined in
 [TEXT-REVERSE-COPY.md](application-store/TEXT-REVERSE-COPY.md),
 [TEXT-STREAM-HTTP.md](application-store/TEXT-STREAM-HTTP.md) and
 [TEXT-STREAM-FRAMING.md](application-store/TEXT-STREAM-FRAMING.md).
+
+### Grant conditions a consumer observes
+
+- Reverse copy returns text only if every required reference of the grant
+  occurred in the source and the other
+  [fail-closed checks](application-store/TEXT-REVERSE-COPY.md#fail-closed-result)
+  passed; otherwise `unknown` without text. A consumer must not treat an empty or
+  unchanged source as a successful backup. In v2 such a refusal may arrive as a
+  JSON reply or as a stream without its complete frame.
+- A forward grant may pin the template digest: any other template is
+  `withheld`. A `$ssjack` occurrence that is not an approved reference is
+  `withheld` in v1 and v2.
 
 ### Result
 

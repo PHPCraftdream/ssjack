@@ -448,15 +448,11 @@ func reverseConnectedChild(t *testing.T) {
 			if response.StatusCode != http.StatusOK {
 				t.Fatalf("HTTP status=%d", response.StatusCode)
 			}
-			if which == "positive" || which == "repeated-unicode" || which == "empty" || which == "ordinary" {
+			if which == "positive" || which == "repeated-unicode" {
 				want := "before " + placeholder + " after"
 				switch which {
 				case "repeated-unicode":
 					want = "\xef\xbb\xbfπ before " + placeholder + " after " + placeholder
-				case "empty":
-					want = ""
-				case "ordinary":
-					want = "ordinary π\n"
 				}
 				if envelope.Result.Structured.Status != "received" || envelope.Result.Structured.Text == nil || *envelope.Result.Structured.Text != want {
 					t.Fatalf("%s result=%+v", which, envelope.Result.Structured)

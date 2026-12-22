@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -274,5 +275,55 @@ func TestPrivateUpstreamUsesVerifiedTLSAndOneShotNoRetrySDKTransport(t *testing.
 	assertAuthMasked(t, snapshot, want)
 	if (&Upstream{}).Close(ctx) != ErrTransport {
 		t.Fatal("zero upstream reported successful cleanup")
+	}
+}
+
+func TestUpstreamRefusesCredentialsUnderHTTP2Debug(t *testing.T) {
+	for godebug, refused := range map[string]bool{
+		"": false, "http2debug=0": false, "http2client=1,http2debug=0": false,
+		"http2debug=1": true, "http2debug=2": true, "x=1,http2debug=1": true, "http2debug=1,http2debug=0": true,
+	} {
+		t.Setenv("GODEBUG", godebug)
+		upstream, err := NewUpstream(context.Background(), "https://mcp.example.org/mcp", authAccount(t, "bearer", false))
+		if refused != (upstream == nil && err == ErrTransport) {
+			t.Fatalf("GODEBUG=%q: unexpected admission", godebug)
+		}
+		if upstream != nil && upstream.Close(context.Background()) != nil {
+			t.Fatal("unused upstream failed to close")
+		}
+	}
+	t.Setenv("GODEBUG", "http2debug=2")
+	upstream, err := NewUpstream(context.Background(), "https://mcp.example.org/mcp", authAccount(t, "none", false))
+	if err != nil || upstream.Close(context.Background()) != nil {
+		t.Fatal("credential-free upstream was refused")
+	}
+}
+
+func TestAuthMaterialMasksEncodedEchoes(t *testing.T) {
+	account := authAccount(t, "bearer", false)
+	secret := `synthetic/ab+cd"ef<g>`
+	account.Auth.Secret = []byte(secret)
+	material, err := newHeaderMaterial(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer material.close()
+	snapshot, err := material.outputGuard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, echo := range []string{
+		secret,
+		`synthetic\/ab+cd\"ef<g>`,
+		`synthetic/ab\u002bcd\"ef<g>`,
+		`synthetic\/ab\u002Bcd\u0022ef\u003cg\u003e`,
+		`synthetic/ab+cd\"ef\u003cg\u003e`,
+		url.QueryEscape(secret),
+		base64.RawStdEncoding.EncodeToString([]byte(secret)),
+		base64.RawURLEncoding.EncodeToString([]byte(secret)),
+		hex.EncodeToString([]byte(secret)),
+		strings.ToUpper(hex.EncodeToString([]byte(secret))),
+	} {
+		assertAuthMasked(t, snapshot, echo)
 	}
 }

@@ -9,9 +9,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/agent"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/appstore"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/terminal"
 	"github.com/PHPCraftdream/ssjack/internal/appstorecrypto"
@@ -84,17 +87,22 @@ func runTextAdapter(ctx context.Context, vaultPath, profile string, args []strin
 		loaded = nil
 		return runOwnedTextAdapter(ctx, vaultPath, owned, ownerresource.TextRequest{Mode: grant.Mode, GrantID: args[1], Profile: profile, CredentialDigest: digest, Runner: runner}, args[2:])
 	}
+	var guard remote.GuardProvider
 	if loaded.Version == 2 {
 		owned := loaded
 		loaded = nil
-		_, credentials, err := startTextOwner(ctx, vaultPath, owned)
+		owner, credentials, err := startTextOwner(ctx, vaultPath, owned)
 		if credentials != nil {
 			defer credentials.Finish(&code, &result)
 		}
 		if err != nil {
 			return 1, err
 		}
+		guard = owner.OutputGuard
 	} else {
+		// A nil snapshot refuses reverse copies.
+		snapshot, _ := loaded.LegacyOutputGuard(ctx, vaultPath)
+		guard = agent.FixedOutputGuard(snapshot)
 		loaded.Close()
 		loaded = nil
 	}
@@ -104,7 +112,7 @@ func runTextAdapter(ctx context.Context, vaultPath, profile string, args []strin
 	}
 	defer installation.Close()
 	if streaming {
-		return runTextStreamHarness(ctx, installation, grant.Mode, args[1], profile, digest, runner, args[2:])
+		return runTextStreamHarness(ctx, installation, grant.Mode, args[1], profile, digest, runner, guard, args[2:])
 	}
 	var adapter *appstorecrypto.TextAdapter
 	if grant.Mode == "reverse-copy-v1" {
@@ -116,6 +124,7 @@ func runTextAdapter(ctx context.Context, vaultPath, profile string, args []strin
 		return 1, errors.New("text-adapter grant validation failed")
 	}
 	defer adapter.Close()
+	adapter.SetOutputGuard(guard)
 	var server *apptransport.Server
 	if grant.Mode == "reverse-copy-v1" {
 		server, err = apptransport.ListenWithReverseTextAdapter(ctx, profile, runner, adapter)
@@ -230,6 +239,21 @@ func registerTextAdapterMode(_ context.Context, args []string, mode string) (int
 		grant.References = append(grant.References, ref)
 	}
 	grant.Mode = mode
+	if mode == "hydrate-v1" || mode == "hydrate-stream-v2" {
+		pin, pinErr := terminal.VisibleInput("Exact template SHA-256 (empty: the recipient chooses the template): ", true)
+		if pinErr != nil {
+			return 1, pinErr
+		}
+		grant.TemplateSHA256 = string(pin)
+	} else {
+		optional, optionalErr := terminal.VisibleInput("Optional reference numbers, comma-separated (empty: all are required): ", true)
+		if optionalErr != nil {
+			return 1, optionalErr
+		}
+		if grant.OptionalReferences, err = selectReferences(grant.References, string(optional)); err != nil {
+			return 1, err
+		}
+	}
 	validate := declarativeauthority.ValidateTextAdapterGrant
 	registerGrant := declarativeauthority.RegisterTextAdapter
 	if mode == "hydrate-stream-v2" || mode == "reverse-copy-stream-v2" {
@@ -256,6 +280,9 @@ func registerTextAdapterMode(_ context.Context, args []string, mode string) (int
 		phrase = "APPROVE REVERSE STREAM TEXT COPY " + grant.ID
 		fmt.Fprintln(os.Stderr, "Approve only the exact streamed source command/file and references, with finite 64 MiB bounds; no raw fallback, source rewrite or automatic retry is authorized.")
 	}
+	for _, warning := range approvalWarnings(grant) {
+		fmt.Fprintln(os.Stderr, warning)
+	}
 	fmt.Fprintln(os.Stderr, "Independently confirm the credential digest, file, command, and references before repeating the approval phrase.")
 	if err = terminal.ConfirmVisibleValue("Type exact approval phrase", phrase); err != nil {
 		return 1, err
@@ -265,6 +292,39 @@ func registerTextAdapterMode(_ context.Context, args []string, mode string) (int
 	}
 	fmt.Fprintln(os.Stdout, grant.ID)
 	return 0, nil
+}
+
+// selectReferences resolves 1-based numbers of the entered references.
+func selectReferences(references []string, list string) ([]string, error) {
+	if list == "" {
+		return nil, nil
+	}
+	var selected []string
+	for _, item := range strings.Split(list, ",") {
+		n, err := strconv.Atoi(strings.TrimSpace(item))
+		if err != nil || n < 1 || n > len(references) || slices.Contains(selected, references[n-1]) {
+			return nil, errors.New("invalid optional reference number")
+		}
+		selected = append(selected, references[n-1])
+	}
+	return selected, nil
+}
+
+// approvalWarnings names what this grant leaves to the recipient or the target.
+func approvalWarnings(grant declarativeauthority.TextAdapterGrant) []string {
+	if grant.Mode == "reverse-copy-v1" || grant.Mode == "reverse-copy-stream-v2" {
+		if len(grant.OptionalReferences) == 0 {
+			return nil
+		}
+		return []string{"WARNING: optional references may be absent from the source; a changed or re-encoded value of such a reference is then returned as plain text."}
+	}
+	var warnings []string
+	if grant.TemplateSHA256 == "" {
+		warnings = append(warnings, "WARNING: no template is pinned. The recipient chooses where in the target every approved secret is placed, including places the application publishes or executes.")
+	} else {
+		warnings = append(warnings, "Only the template with SHA-256 "+grant.TemplateSHA256+" is accepted; confirm where it places each secret.")
+	}
+	return append(warnings, "The command controls the permissions of the written file. Start it with `umask 077`, and write a temporary file in the target directory, check it, then `mv` it into place; an existing file keeps no mode across `mv`.")
 }
 
 func revokeTextAdapter(_ context.Context, args []string) (int, error) {
@@ -290,7 +350,7 @@ func loadCLITextGrant(id string, streaming bool) (declarativeauthority.TextAdapt
 	return declarativeauthority.LoadTextAdapter(id, os.Geteuid(), time.Now())
 }
 
-func runTextStreamHarness(ctx context.Context, installation *appstorecrypto.Installation, mode, grantID, profile, credential string, runner remote.StreamRunner, command []string) (int, error) {
+func runTextStreamHarness(ctx context.Context, installation *appstorecrypto.Installation, mode, grantID, profile, credential string, runner remote.StreamRunner, guard remote.GuardProvider, command []string) (int, error) {
 	if len(command) == 0 {
 		return 1, errors.New("streaming text adapter requires an explicit harness")
 	}
@@ -305,6 +365,7 @@ func runTextStreamHarness(ctx context.Context, installation *appstorecrypto.Inst
 		return 1, errors.New("streaming text-adapter grant validation failed")
 	}
 	defer adapter.Close()
+	adapter.SetOutputGuard(guard)
 	var server *apptransport.Server
 	if mode == "reverse-copy-stream-v2" {
 		server, err = apptransport.ListenWithReverseTextStreamAdapter(ctx, profile, runner, adapter)

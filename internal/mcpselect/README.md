@@ -8,7 +8,10 @@ profile, exact displayed database revision and an authenticated metadata snapsho
 First use starts unchecked, including a singleton. Remembered checks survive only
 when the current enabled server/account IDs and both revisions exactly match the
 saved binding for that SSH profile. Display-only renames preserve that identity;
-changed/disabled/deleted bindings do not become newly approved choices.
+changed/disabled/deleted bindings do not become newly approved choices. Adding,
+replacing or removing an mcp-jack binding advances the account revision. A signed
+account row shows the SSH server and account and the gateway port, and marks the
+HTTPS endpoint as not contacted.
 
 Space or Enter on an account toggles it. Continue and Cancel are separate focus
 positions; only Enter on Continue returns a choice. Empty confirmation is valid.

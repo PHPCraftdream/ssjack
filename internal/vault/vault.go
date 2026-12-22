@@ -25,6 +25,7 @@ type (
 	RotationJournal = core.RotationJournal
 	RestorePlan     = recovery.RestorePlan
 	UpgradePlan     = recovery.UpgradePlan
+	Copy            = store.Copy
 
 	Session            = session.Session
 	SessionStatus      = session.SessionStatus

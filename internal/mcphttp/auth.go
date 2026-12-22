@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 
@@ -42,12 +43,22 @@ func newUpstream(ctx context.Context, policy *endpointPolicy, account mcpdirecto
 	if err != nil {
 		return nil, ErrTransport
 	}
+	if len(material.headers) != 0 && http2DebugEnabled(os.Getenv("GODEBUG")) {
+		material.close()
+		return nil, ErrTransport
+	}
 	flow, err := mcpflow.New(ctx, base, func(request *http.Request) (*http.Request, error) { return material.request(policy, request) }, material.close)
 	if err != nil {
 		material.close()
 		return nil, ErrTransport
 	}
 	return &Upstream{policy: policy, material: material, flow: flow}, nil
+}
+
+// http2DebugEnabled reports a GODEBUG under which net/http logs request headers.
+// The HTTP/2 code matches by substring, so a later http2debug=0 does not help.
+func http2DebugEnabled(godebug string) bool {
+	return strings.Contains(godebug, "http2debug=1") || strings.Contains(godebug, "http2debug=2")
 }
 
 // Take returns one lazy SDK transport with retries explicitly disabled.
@@ -95,9 +106,11 @@ func newHeaderMaterial(account mcpdirectory.Account) (*headerMaterial, error) {
 		return nil, ErrTransport
 	}
 	material := &headerMaterial{}
-	patterns := make([][]byte, 0, 7)
+	literals := make([][]byte, 0, 7)
+	var secrets [][]byte
 	if len(account.Auth.Secret) != 0 {
-		patterns = append(patterns, account.Auth.Secret)
+		literals = append(literals, account.Auth.Secret)
+		secrets = append(secrets, account.Auth.Secret)
 	}
 	var authorization []byte
 	switch account.Auth.Kind {
@@ -110,17 +123,23 @@ func newHeaderMaterial(account mcpdirectory.Account) (*headerMaterial, error) {
 	}
 	if len(authorization) != 0 {
 		material.headers = append(material.headers, credentialHeader{"Authorization", authorization})
-		patterns = append(patterns, authorization)
+		literals = append(literals, authorization)
 		if account.Auth.Kind == "basic" {
-			patterns = append(patterns, authorization[len("Basic "):])
+			literals = append(literals, authorization[len("Basic "):])
 		}
 	}
 	for _, header := range account.Headers {
 		value := append([]byte(nil), header.Value...)
 		material.headers = append(material.headers, credentialHeader{header.Name, value})
-		patterns = append(patterns, value)
+		literals = append(literals, value)
+		secrets = append(secrets, value)
 	}
+	// Exceeding any guard bound refuses the upstream; forms are never dropped.
+	patterns := echoForms(literals, secrets)
 	guard, err := outputguard.New(patterns)
+	for _, pattern := range patterns {
+		clear(pattern)
+	}
 	if err != nil {
 		material.close()
 		return nil, ErrTransport

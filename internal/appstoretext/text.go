@@ -4,6 +4,7 @@ package appstoretext
 
 import (
 	"bytes"
+	"context"
 	"errors"
 
 	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
@@ -73,6 +74,17 @@ func Replace(input []byte, mappings []Mapping, reverse bool) ([]byte, error) {
 		at += len(tokens[best])
 	}
 	return out, nil
+}
+
+// ReverseCopy is ReverseCopyStream over one bounded buffer.
+func ReverseCopy(input []byte, mappings []Mapping, optional []bool) ([]byte, error) {
+	buffer := make([]byte, 0, MaxText)
+	out := bytes.NewBuffer(buffer)
+	if err := ReverseCopyStream(context.Background(), bytes.NewReader(input), out, mappings, optional, StreamLimits{Input: MaxText, Output: MaxText}); err != nil {
+		clear(buffer[:cap(buffer)])
+		return nil, ErrInvalid
+	}
+	return out.Bytes(), nil
 }
 
 func prepareMappings(mappings []Mapping, reverse bool) ([][]byte, [][]byte, error) {

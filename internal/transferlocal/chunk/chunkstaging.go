@@ -140,6 +140,9 @@ func chunkParent(root, destRel string) (parentAbs, base string, err error) {
 	if err := pathsafe.VerifyRealDirTree(root); err != nil {
 		return "", "", err
 	}
+	if err := pathsafe.VerifyNoAlias(root, destRel, transfercore.ForbiddenLocalNames()); err != nil {
+		return "", "", err
+	}
 	parentRel, base := pathsafe.SplitRelName(destRel)
 	parentAbs = root
 	if parentRel != "" {

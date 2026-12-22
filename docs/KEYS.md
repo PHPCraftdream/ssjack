@@ -96,7 +96,7 @@ Although a full unlock removes all 1000 layers, an attacker can check a candidat
 
 ## Runtime boundaries
 
-The launcher accepts secrets only from an interactive terminal, not flags containing the secret, environment variables, stdin pipes, or MCP requests. Plaintext payloads, seeds, and derived secrets are cleared from accessible byte buffers after use. Go's internal copies, expanded cipher schedules, SSH key objects, swap, dumps, and debuggers are not guaranteed to be erased or protected. Unlocked signers remain in keeper memory for the session.
+The launcher accepts secrets only from an interactive terminal, not flags containing the secret, environment variables, stdin pipes, or MCP requests. The one exception is unlocking an existing database with `--vault-password` or `SSJACK_VAULT_PASSWORD`; see [STARTUP-PASSWORD.md](STARTUP-PASSWORD.md). Plaintext payloads, seeds, and derived secrets are cleared from accessible byte buffers after use. Go's internal copies, expanded cipher schedules, SSH key objects, swap, dumps, and debuggers are not guaranteed to be erased or protected. Unlocked signers remain in keeper memory for the session.
 
 The custom container is not an OpenSSH private-key file. External SSH clients cannot load it directly. ssjack reads it in memory and authenticates through `golang.org/x/crypto/ssh`; the private key is not passed to the bridge, harness, external client, or server.
 

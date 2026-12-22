@@ -27,6 +27,14 @@ test('preserve errors and do not interpret terminal controls', () => {
   expect(printable('abcdefgh', 4)).toContain('abcd\n... display truncated')
 })
 
+test('escape every invisible format character and keep tabs and newlines', () => {
+  for (const point of [0x00ad, 0x061c, 0x2028, 0x2029, 0xfeff]) {
+    expect(printable(String.fromCodePoint(point))).toBe(`\\u${point.toString(16).padStart(4, '0')}`)
+  }
+  expect(printable(String.fromCodePoint(0xe0000, 0xe0041))).toBe('\\U000e0000\\U000e0041')
+  expect(printable('a\tb\nc')).toBe('a\tb\nc')
+})
+
 test('ignore unrelated payload fields and bound malformed nesting', () => {
   const parsed = unpack({ job_id: 'job-1', SSJACK_ENV_TOKEN: 'not-for-display' })
   expect(resultBody(parsed)).not.toContain('not-for-display')

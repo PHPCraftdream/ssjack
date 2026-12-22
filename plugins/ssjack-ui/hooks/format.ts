@@ -11,9 +11,13 @@ export function text(value: unknown): string {
 }
 
 export function printable(value: string, limit = 20000): string {
-  const safe = value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f]/g, char =>
-    `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
-  )
+  // Controls except tab and newline, all format characters, line separators and the tag block.
+  const safe = value.replace(/(?![\t\n])[\p{Cc}\p{Cf}\u2028\u2029\u2065\u{e0000}-\u{e007f}]/gu, char => {
+    const point = char.codePointAt(0) ?? 0
+    return point > 0xffff
+      ? `\\U${point.toString(16).padStart(8, '0')}`
+      : `\\u${point.toString(16).padStart(4, '0')}`
+  })
   const points = Array.from(safe)
   return points.length > limit
     ? points.slice(0, limit).join('') + '\n... display truncated; the stored tool result is unchanged.'

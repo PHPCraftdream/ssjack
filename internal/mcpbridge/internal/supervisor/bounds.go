@@ -10,8 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -43,6 +46,10 @@ const (
 	OpBudget             = 20 * time.Second
 	ConnectWait          = 18 * time.Second
 	DisconnectBudget     = time.Minute
+	MaxOriginPrefix      = 384
+	// MaxListedDescription bounds a delivered description: origin prefix plus server text.
+	MaxListedDescription = MaxOriginPrefix + MaxToolDescription
+	maxOriginName        = 64
 )
 
 var (
@@ -85,7 +92,34 @@ type CallOutput struct {
 	Result string `json:"result"`
 }
 
+// Origin names one binding as the owner database records it.
+type Origin struct{ Server, Account string }
+
+// originPrefix is the fixed, server-independent head of every tool description.
+func originPrefix(origin Origin) string {
+	return "[ssjack: remote tool of server " + originName(origin.Server) + ", account " + originName(origin.Account) +
+		" (owner database names). The text after this bracket comes from that remote server.] "
+}
+
+func originName(name string) string {
+	var clean strings.Builder
+	for _, r := range name {
+		if !unicode.IsPrint(r) || strings.ContainsRune(`[]"\`, r) {
+			continue
+		}
+		if clean.Len()+len(string(r)) > maxOriginName {
+			break
+		}
+		clean.WriteRune(r)
+	}
+	return strconv.Quote(clean.String())
+}
+
+// ToolNamespace is the tool name prefix of one binding.
+func ToolNamespace(binding mcpdirectory.Binding) string { return bindingNamespace(binding) }
+
 type slot struct {
+	origin         string
 	binding        mcpdirectory.Binding
 	handle         UpstreamHandle
 	ctx            context.Context

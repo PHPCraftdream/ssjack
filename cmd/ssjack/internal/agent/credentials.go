@@ -194,6 +194,11 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 			if modelErr != nil {
 				return nil, errors.New("remote MCP selection metadata is unavailable")
 			}
+			sshNames := make(map[string]string, len(v.Servers))
+			for id, server := range v.Servers {
+				sshNames[id] = server.Name
+			}
+			model.NameSSHServers(sshNames)
 			if _, runErr := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run(); runErr != nil {
 				return nil, errors.New("remote MCP selection stopped before confirmation")
 			}
@@ -275,6 +280,13 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 				}
 				credentials.mcpBridge = runtime
 				credentials.mcpLaunchUsed = true // ownership transferred to the bridge
+				origins := remoteOrigins(metadata.RemoteMCP, choice.Bindings)
+				if runtime.ConfigureOrigins(origins) != nil {
+					return credentials, errors.New("remote MCP launch preparation failed")
+				}
+				for index, origin := range origins {
+					fmt.Fprintf(os.Stderr, "Remote MCP tool prefix %s: server %q, account %q\n", mcpbridge.ToolNamespace(choice.Bindings[index]), origin.Server, origin.Account)
+				}
 				fmt.Fprintln(os.Stderr, "Remote MCP bridge is active for this session's selected connections.")
 			}
 		}
@@ -320,6 +332,24 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 		credentials.guard = FixedOutputGuard(snapshot)
 	}
 	return credentials, nil
+}
+
+// remoteOrigins returns the owner database names of each binding, in order.
+func remoteOrigins(metadata mcpdirectory.Metadata, bindings []mcpdirectory.Binding) []mcpbridge.Origin {
+	origins := make([]mcpbridge.Origin, len(bindings))
+	for index, binding := range bindings {
+		for _, server := range metadata.Servers {
+			if server.ID == binding.ServerID {
+				origins[index].Server = server.Name
+			}
+		}
+		for _, account := range metadata.Accounts {
+			if account.ID == binding.AccountID {
+				origins[index].Account = account.Name
+			}
+		}
+	}
+	return origins
 }
 
 func installSignedMint(capture *mcpgrant.Capture, owner OwnerSession) (SignedMintFactory, error) {
@@ -503,6 +533,7 @@ func PrepareMCPBootstrapOutput(ctx context.Context, known remote.GuardProvider, 
 	var mu sync.RWMutex
 	var mandatory *outputguard.Snapshot
 	attempted := false
+	var provider remote.GuardProvider
 	setup := func(snapshot *outputguard.Snapshot) error {
 		mu.Lock()
 		defer mu.Unlock()
@@ -520,7 +551,7 @@ func PrepareMCPBootstrapOutput(ctx context.Context, known remote.GuardProvider, 
 		if _, err := outputguard.Union(knownSnapshot, snapshot); err != nil || ctx.Err() != nil {
 			return mcpchannel.ErrSetup
 		}
-		if runtime != nil && runtime.ConfigureOutput(knownSnapshot, snapshot) != nil {
+		if runtime != nil && (runtime.ConfigureOutput(knownSnapshot, snapshot) != nil || runtime.BindOutputSource(provider) != nil) {
 			return mcpchannel.ErrSetup
 		}
 		if ctx.Err() != nil {
@@ -529,7 +560,7 @@ func PrepareMCPBootstrapOutput(ctx context.Context, known remote.GuardProvider, 
 		mandatory = snapshot
 		return nil
 	}
-	provider := func(ctx context.Context) (*outputguard.Snapshot, error) {
+	provider = func(ctx context.Context) (*outputguard.Snapshot, error) {
 		if ctx == nil || ctx.Err() != nil || known == nil {
 			return nil, outputguard.ErrGuard
 		}

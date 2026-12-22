@@ -404,3 +404,27 @@ func TestMCPBootstrapOutputSetupRefusesRuntimeAfterKeeperAdmission(t *testing.T)
 		t.Fatal("provider became ready after runtime refused configuration")
 	}
 }
+
+func TestMCPBootstrapOutputSetupBindsLiveGuardToBridge(t *testing.T) {
+	runtime := bridgeRuntimeFixture(t, func(context.Context) error { return nil })
+	known := outputguardSnapshot(t)
+	var reads atomic.Int32
+	_, setup := agent.PrepareMCPBootstrapOutput(context.Background(), func(context.Context) (*outputguard.Snapshot, error) {
+		reads.Add(1)
+		return known, nil
+	}, runtime)
+	if err := setup(outputguardSnapshot(t)); err != nil {
+		t.Fatal(err)
+	}
+	before := reads.Load()
+	data, err := wire.Encode(struct {
+		Ordinal int `json:"ordinal"`
+	}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.Handle(context.Background(), wire.Request{Operation: mcpbridge.OpDescribe, Data: data})
+	if reads.Load() == before {
+		t.Fatal("bridge did not consult the live output guard")
+	}
+}

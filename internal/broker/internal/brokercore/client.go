@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/PHPCraftdream/ssjack/internal/jobwait"
@@ -54,10 +55,9 @@ func Connect(ctx context.Context, endpoint, pin string, auth wire.Auth) (*Client
 	if err != nil {
 		return nil, err
 	}
-	dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: config}
-	conn, err := dialer.DialContext(ctx, "tcp4", endpoint)
+	conn, err := dialKeeper(ctx, endpoint, config)
 	if err != nil {
-		return nil, ErrDial
+		return nil, err
 	}
 	if !loopbackPeer(conn.RemoteAddr()) {
 		conn.Close()
@@ -75,6 +75,42 @@ func Connect(ctx context.Context, endpoint, pin string, auth wire.Auth) (*Client
 	}
 	conn.SetDeadline(time.Time{})
 	return &Client{conn: conn}, nil
+}
+
+// dialRetryBudget and dialRetryPause bound the retries of dialKeeper.
+const (
+	dialRetryBudget = 10 * time.Second
+	dialRetryPause  = 200 * time.Millisecond
+)
+
+// dialKeeper establishes the pinned TLS connection. It retries, because other
+// local connections can fill the keeper's handshake slots; nothing secret has
+// been sent yet. A refused port or a wrong certificate is final.
+func dialKeeper(ctx context.Context, endpoint string, config *tls.Config) (net.Conn, error) {
+	verify, untrusted := config.VerifyConnection, false
+	config.VerifyConnection = func(state tls.ConnectionState) error {
+		err := verify(state)
+		untrusted = err != nil
+		return err
+	}
+	dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: config}
+	budget, cancel := context.WithTimeout(ctx, dialRetryBudget)
+	defer cancel()
+	for {
+		conn, err := dialer.DialContext(budget, "tcp4", endpoint)
+		if err == nil {
+			return conn, nil
+		}
+		// 1225 is Windows ERROR_CONNECTION_REFUSED.
+		if untrusted || lifelog.Cause(err) == "refused" || errors.Is(err, syscall.Errno(1225)) {
+			return nil, ErrDial
+		}
+		select {
+		case <-budget.Done():
+			return nil, ErrDial
+		case <-time.After(dialRetryPause):
+		}
+	}
 }
 
 func (c *Client) Close() error { return c.conn.Close() }

@@ -16,6 +16,36 @@ import (
 
 var ErrChange = errors.New("invalid owner directory change")
 
+// KeyError is a fixed, content-free reason a private-key file was refused.
+type KeyError string
+
+func (e KeyError) Error() string        { return string(e) }
+func (e KeyError) Is(target error) bool { return target == ErrChange }
+
+const (
+	ErrKeyUnreadable         KeyError = "cannot read the SSH private-key file: it must be an existing regular file of at most 1 MiB"
+	ErrKeyFormat             KeyError = "unsupported or invalid SSH private-key file format"
+	ErrKeyPassphraseRequired KeyError = "the SSH private-key file is encrypted: enter its key passphrase"
+	ErrKeyPassphrase         KeyError = "cannot decrypt the SSH private-key file: wrong key passphrase or damaged file"
+)
+
+// UnencryptedKeyNotice is shown after importing a key file without a passphrase.
+const UnencryptedKeyNotice = "The source SSH key file is unencrypted and remains on disk unchanged; ssjack encrypted only its own copy."
+
+const maxKeyFile = 1 << 20
+
+// PassphraseField is the index of the optional key passphrase that may follow
+// the fixed fields of an SSH identity action, or -1.
+func PassphraseField(action string) int {
+	switch action {
+	case "add-server":
+		return 8
+	case "add-account", "edit-account":
+		return 5
+	}
+	return -1
+}
+
 type Change = ownerpacket.DirectoryChange
 
 func Dispatch(backend interface {
@@ -85,9 +115,13 @@ func Apply(v *vault.Vault, f Change) error {
 			target.Password, target.PrivateKey = credential, nil
 		} else {
 			var err error
-			imported, err = readPrivateKey(string(credential))
+			var passphrase []byte
+			if index := PassphraseField(f.Action); len(f.Fields) > index {
+				passphrase = f.Fields[index]
+			}
+			imported, err = loadPrivateKey(string(credential), passphrase)
 			if err != nil {
-				return ErrChange
+				return err
 			}
 			defer clear(imported)
 			target.PrivateKey, target.Password = imported, nil
@@ -161,20 +195,68 @@ func Server(v *vault.Vault, id, address, replacement string) error {
 	return nil
 }
 
+// CheckKey reports why a private-key file would be refused, or nil.
+func CheckKey(path string, passphrase []byte) error {
+	imported, err := loadPrivateKey(path, passphrase)
+	clear(imported)
+	return err
+}
+
+// Unencrypted reports whether the key file at path needs no passphrase.
+func Unencrypted(path string) bool {
+	data, err := readPrivateKey(path)
+	if err != nil {
+		return false
+	}
+	defer clear(data)
+	encrypted, err := keyfile.RequiresPassphrase(data)
+	return err == nil && !encrypted
+}
+
+func loadPrivateKey(path string, passphrase []byte) ([]byte, error) {
+	data, err := readPrivateKey(path)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(data)
+	encrypted, err := keyfile.RequiresPassphrase(data)
+	if err != nil {
+		return nil, ErrKeyFormat
+	}
+	if encrypted && len(passphrase) == 0 {
+		return nil, ErrKeyPassphraseRequired
+	}
+	imported, err := keyfile.ImportSSH(data, passphrase)
+	if err != nil {
+		if encrypted {
+			return nil, ErrKeyPassphrase
+		}
+		return nil, ErrKeyFormat
+	}
+	return imported, nil
+}
+
+// readPrivateKey reads into one exactly sized buffer so no partial copies remain.
 func readPrivateKey(path string) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, ErrChange
+		return nil, ErrKeyUnreadable
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > keyfile.MaxPlaintext {
-		return nil, ErrChange
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxKeyFile {
+		return nil, ErrKeyUnreadable
 	}
-	data, err := io.ReadAll(io.LimitReader(file, keyfile.MaxPlaintext+1))
-	if err != nil || len(data) > keyfile.MaxPlaintext {
+	data := make([]byte, info.Size())
+	if _, err := io.ReadFull(file, data); err != nil {
 		clear(data)
-		return nil, ErrChange
+		return nil, ErrKeyUnreadable
+	}
+	var extra [1]byte
+	defer clear(extra[:])
+	if n, err := file.Read(extra[:]); n != 0 || err != io.EOF {
+		clear(data)
+		return nil, ErrKeyUnreadable
 	}
 	return data, nil
 }

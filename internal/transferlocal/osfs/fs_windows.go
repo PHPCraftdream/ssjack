@@ -157,6 +157,46 @@ func regularFromHandle(handle windows.Handle, path string) (*os.File, int64, err
 	return file, int64(uint64(info.FileSizeHigh)<<32 | uint64(info.FileSizeLow)), nil
 }
 
+// LinkCount returns the hard link count of an open file.
+func LinkCount(file *os.File) (uint64, error) {
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(file.Fd()), &info); err != nil {
+		return 0, err
+	}
+	return uint64(info.NumberOfLinks), nil
+}
+
+// FinalPath resolves every link, junction and short name of an existing path.
+func FinalPath(path string) (string, error) {
+	name, err := wideLocalPath(path)
+	if err != nil {
+		return "", err
+	}
+	handle, err := windows.CreateFile(name, 0,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseHandle(handle)
+	buf := make([]uint16, 1<<15)
+	n, err := windows.GetFinalPathNameByHandle(handle, &buf[0], uint32(len(buf)), 0)
+	if err != nil {
+		return "", err
+	}
+	if n == 0 || int(n) >= len(buf) {
+		return "", errors.New("final path is unavailable")
+	}
+	final := windows.UTF16ToString(buf[:n])
+	if hasPrefix(final, `\\?\UNC\`) {
+		return `\\` + final[len(`\\?\UNC\`):], nil
+	}
+	if hasPrefix(final, `\\?\`) {
+		return final[len(`\\?\`):], nil
+	}
+	return final, nil
+}
+
 // CreateExclusiveFile creates a new regular file exclusively.
 func CreateExclusiveFile(path string, mode os.FileMode) (*os.File, error) {
 	name, err := wideLocalPath(path)

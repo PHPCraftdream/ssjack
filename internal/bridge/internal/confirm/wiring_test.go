@@ -447,19 +447,35 @@ func TestRegistryConstructorWiring(t *testing.T) {
 			t.Fatalf("job counter changed from %d to %d", beforeJobs, afterJobs)
 		}
 	})
-	t.Run("classification failure does not elicit", func(t *testing.T) {
-		keeper := &wiringKeeper{classifyError: true}
-		manager := tooltext.NewConfirmManager(nil, nil, nil)
-		server := wiringServer(t, ctx, keeper, manager, true)
-		client := wiringClient(t, ctx, server)
-		args := `{"application":"app","arguments":["status"],"confirm":true}`
-		response := client.call(t, ctx, "app_exec", args, true)
-		if wiringIsInputRequired(t, response) {
-			t.Fatalf("classification failure elicited: %s", response)
-		}
-		ops, jobs := keeper.snapshot()
-		if len(ops) != 2 || ops[0] != "app_classify" || ops[1] != "app_start" || jobs != 1 {
-			t.Fatalf("operations %v and jobs %d, want classify then app_start", ops, jobs)
+	t.Run("classification failure requires confirmation", func(t *testing.T) {
+		for _, action := range []string{"accept", "decline"} {
+			t.Run(action, func(t *testing.T) {
+				keeper := &wiringKeeper{classifyError: true}
+				manager := tooltext.NewConfirmManager(nil, nil, nil)
+				server := wiringServer(t, ctx, keeper, manager, true)
+				client := wiringClient(t, ctx, server)
+				args := `{"application":"app","arguments":["status"],"confirm":true}`
+				response := client.call(t, ctx, "app_exec", args, true)
+				var pending struct {
+					Result struct {
+						RequestState string `json:"requestState"`
+					} `json:"result"`
+				}
+				if !wiringIsInputRequired(t, response) || json.Unmarshal(response, &pending) != nil || pending.Result.RequestState == "" {
+					t.Fatalf("expected input_required with requestState: %s", response)
+				}
+				if ops, jobs := keeper.snapshot(); len(ops) != 1 || ops[0] != "app_classify" || jobs != 0 {
+					t.Fatalf("initial operations %v and jobs %d, want classification only", ops, jobs)
+				}
+				client.callRetryAction(t, ctx, "app_exec", args, pending.Result.RequestState, action)
+				want := 0
+				if action == "accept" {
+					want = 1
+				}
+				if ops, jobs := keeper.snapshot(); len(ops) != 1+want || jobs != want {
+					t.Fatalf("operations %v and jobs %d after %s", ops, jobs, action)
+				}
+			})
 		}
 	})
 }

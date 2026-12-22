@@ -51,6 +51,43 @@ v2 has a separate registry and never falls back to v1 or raw execution tools.
 Named startup selectors resolve stable credential IDs inside the authenticated
 load. Keep credentials out of argv, environment, tool calls and logs.
 
+## Template pinning and required references
+
+Both settings are optional fields of the root grant. A grant without them is
+read as before and no new registry format is introduced. A registry that uses a
+field is refused by an older ssjack.
+
+- `template_sha256` (forward v1 and v2): lowercase SHA-256 of the exact template
+  bytes, entered at registration and shown for approval. The template holds only
+  references, so its digest discloses no value. Another template is `withheld`
+  before any selected value is read; v2 checks it at Prepare and again, on the
+  complete buffered template, at Execute. Without this field **the recipient
+  chooses where every approved secret is placed**, including a place the target
+  application publishes or executes; registration prints a warning.
+- `optional_references` (reverse v1 and v2): the approved references that may be
+  absent from the source. Registration asks for their numbers. Every other
+  reference is required; see [reverse copy](TEXT-REVERSE-COPY.md).
+
+## Target file and remote command
+
+The approved command alone decides how the target file is written and which
+permissions it gets; ssjack only supplies stdin. A plain `cat > FILE` creates a
+new file with the remote umask (often world-readable) and truncates the live
+file before the input is known to be complete. After `unknown` such a file may
+be truncated and hold a part of the secrets, and an interrupted input looks like
+a normal end of file to the command. Prefer a command of this shape, with a
+completeness check that fits the file format:
+
+```sh
+umask 077 && t=$(mktemp /etc/app/.config.XXXXXX) && trap 'rm -f "$t"' EXIT &&
+  cat > "$t" && app-check-config "$t" && mv "$t" /etc/app/config
+```
+
+`mktemp` in the target directory keeps `mv` atomic. The new file has mode 0600
+and the writer's ownership; set a different mode or owner explicitly before
+`mv`. The check must reject a truncated input: ssjack sends no length or digest
+to the remote side.
+
 ## Forward v1 transport
 
 The dedicated pinned-HTTPS MCP listener advertises `transport_info` and only
@@ -62,7 +99,9 @@ The request has exactly this shape:
 ```
 
 `operation_id` is canonical unpadded base64url for 16 bytes. The file must equal
-the grant. Template input is valid UTF-8, at most 32 KiB; mappings come from the
+the grant. Template input is valid UTF-8 without NUL, at most 32 KiB; a `$ssjack`
+occurrence that is not an approved canonical reference is `withheld` before the
+command runs, as in v2. Mappings come from the
 grant, not from caller authority. At most one valid operation is attempted per
 capability. There is no durable cross-process retry ledger.
 

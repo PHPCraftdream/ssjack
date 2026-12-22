@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"path/filepath"
@@ -770,15 +771,43 @@ func CredentialGuard(v *Vault) (*outputguard.Snapshot, error) {
 	if v.OwnerStore != nil && !add(v.OwnerStore.Master) {
 		return nil, outputguard.ErrGuard
 	}
+	// Encoded forms are owned here and cleared once the snapshot is built.
+	var derived [][]byte
+	defer func() {
+		for _, value := range derived {
+			clear(value)
+		}
+	}()
+	addDerived := func(value []byte) bool {
+		derived = append(derived, value)
+		return add(value)
+	}
 	if v.RemoteMCP != nil {
 		for _, account := range v.RemoteMCP.Accounts {
 			if !add(account.Auth.Secret) {
 				return nil, outputguard.ErrGuard
 			}
+			if account.Auth.Kind == "basic" {
+				joined := append([]byte(account.Auth.Username+":"), account.Auth.Secret...)
+				encoded := base64.StdEncoding.AppendEncode(nil, joined)
+				clear(joined)
+				if !addDerived(encoded) {
+					return nil, outputguard.ErrGuard
+				}
+			}
 			for _, header := range account.Headers {
 				if !add(header.Value) {
 					return nil, outputguard.ErrGuard
 				}
+			}
+		}
+		for _, binding := range v.RemoteMCP.JackBindings {
+			// Unpadded base64 also matches inside the padded forms.
+			lower := hex.AppendEncode(nil, binding.Seed)
+			std := base64.RawStdEncoding.AppendEncode(nil, binding.Seed)
+			urlSafe := base64.RawURLEncoding.AppendEncode(nil, binding.Seed)
+			if !add(binding.Seed) || !addDerived(lower) || !addDerived(bytes.ToUpper(lower)) || !addDerived(std) || (!bytes.Equal(std, urlSafe) && !addDerived(urlSafe)) {
+				return nil, outputguard.ErrGuard
 			}
 		}
 	}

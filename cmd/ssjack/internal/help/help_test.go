@@ -48,6 +48,14 @@ func TestHelpDoesNotConsumeHarnessArguments(t *testing.T) {
 	}
 }
 
+func TestUnknownHelpTopicIsNotEchoed(t *testing.T) {
+	var output bytes.Buffer
+	handled, err := Handle([]string{"help", "--vault-password", "synthetic-misplaced"}, &output)
+	if !handled || err == nil || strings.Contains(err.Error()+output.String(), "synthetic-misplaced") {
+		t.Fatal("unknown help topic echoed its arguments")
+	}
+}
+
 func TestOwnerAndTextHelpStateActualBoundaries(t *testing.T) {
 	for topic, fragments := range map[string][]string{
 		"--interactive":                {"even for one point", "key-file", "hidden-password", "EXPORT PLAINTEXT", "IMPORT", "RAM-only", "Windows", "SOCKS5", "HTTP CONNECT", "no environment proxy", "unencrypted"},

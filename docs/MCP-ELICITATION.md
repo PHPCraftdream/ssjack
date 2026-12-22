@@ -126,7 +126,9 @@ Tool errors above are only possible when the server receives a retry (or when an
 
 ### app_exec classification
 
-`app_exec` eligibility is determined by the keeper's side-effect-free `app_classify` operation. It validates the registered application and command with the exact admission checks of `app_start` minus the confirm rule, and returns only `non_observational`. The bridge classifier calls it with a 3-second deadline and holds no keeper connection while the human decides. Execution still rechecks everything; the keeper remains authoritative. If classification fails or the application is unknown, `app_exec` is not elicited.
+`app_exec` eligibility is determined by the keeper's side-effect-free `app_classify` operation. It validates the registered application and command with the exact admission checks of `app_start` minus the confirm rule, and returns only `non_observational`. The bridge classifier waits up to 30 seconds (longer than one full `wait_seconds` call) for the shared keeper connection and holds no keeper connection while the human decides. Execution still rechecks everything; the keeper remains authoritative.
+
+Classification fails closed. A timeout, a transport failure or a keeper refusal (including an unknown application or a refused command) makes a gate-eligible `app_exec` require confirmation, so an observational command may be prompted unnecessarily; after an accept the keeper still applies its own checks. If a confirmation cannot be created (pending capacity reached), the call is refused. With the option OFF, and for clients without the form capability, nothing changes.
 
 Confirmation precedes every state-changing keeper call. Before an accepted retry, do not start a job, start a transfer, stage data, reserve a job, create a task record, hold the keeper broker connection while awaiting the user, or make any other state-changing keeper call. The sole permitted pre-acceptance keeper request is the side-effect-free app_exec classification described above. Only after a valid accepted retry does the bridge execute the existing tool handler.
 

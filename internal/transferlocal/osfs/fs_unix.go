@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 	"syscall"
 
@@ -82,6 +83,24 @@ func OpenRegularNoFollow(path string) (*os.File, int64, error) {
 		return nil, 0, errors.New("path is not a regular file")
 	}
 	return file, st.Size, nil
+}
+
+// LinkCount returns the hard link count of an open file.
+func LinkCount(file *os.File) (uint64, error) {
+	raw, err := file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	st, ok := raw.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, errors.New("link count is unavailable")
+	}
+	return uint64(st.Nlink), nil
+}
+
+// FinalPath resolves every link of an existing path.
+func FinalPath(path string) (string, error) {
+	return filepath.EvalSymlinks(path)
 }
 
 // CreateExclusiveFile creates a new regular file exclusively and without

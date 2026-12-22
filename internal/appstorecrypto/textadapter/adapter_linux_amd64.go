@@ -27,8 +27,10 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreref"
 	"github.com/PHPCraftdream/ssjack/internal/appstoretext"
+	"github.com/PHPCraftdream/ssjack/internal/appstoretextstream"
 	"github.com/PHPCraftdream/ssjack/internal/canonicaljson"
 	"github.com/PHPCraftdream/ssjack/internal/declarativeauthority"
+	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 )
 
 type TextAdapterRunner = func(context.Context, string, string, io.Reader, io.Writer, io.Writer) (int, error)
@@ -47,6 +49,47 @@ type TextAdapter struct {
 	used         bool
 	closed       bool
 	borrowed     bool
+	guard        outputGuard
+}
+
+type outputGuard = func(context.Context) (*outputguard.Snapshot, error)
+
+// SetOutputGuard installs the keeper's known-value check for reverse copies.
+// Call it before serving the adapter.
+func (c *TextAdapter) SetOutputGuard(provider func(context.Context) (*outputguard.Snapshot, error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.guard = provider
+}
+
+// knownValues returns nil without a provider; a failing provider refuses.
+func (c *TextAdapter) knownValues(ctx context.Context) (*outputguard.Snapshot, error) {
+	c.mu.Lock()
+	provider := c.guard
+	c.mu.Unlock()
+	if provider == nil {
+		return nil, nil
+	}
+	snapshot, err := provider(ctx)
+	if err != nil || snapshot == nil {
+		return nil, delivery.ErrDelivery
+	}
+	return snapshot, nil
+}
+
+// templatePermitted refuses a template other than the pinned one, or with an
+// unresolved or unapproved placeholder, before any secret value is read.
+func templatePermitted(ctx context.Context, grant declarativeauthority.TextAdapterGrant, references []appstoreref.Ref, template []byte) bool {
+	if grant.TemplateSHA256 != "" && !templateMatches(grant.TemplateSHA256, template) {
+		return false
+	}
+	_, err := appstoretextstream.ValidateTemplate(ctx, bytes.NewReader(template), references, 32<<10)
+	return err == nil
+}
+
+func templateMatches(pin string, template []byte) bool {
+	sum := sha256.Sum256(template)
+	return hex.EncodeToString(sum[:]) == pin
 }
 
 func (c *TextAdapter) isClosed() bool {
@@ -155,7 +198,7 @@ func (c *TextAdapter) Hydrate(ctx context.Context, operationID, file string, sel
 		}
 		refs = append(refs, reference)
 	}
-	if len(refs) == 0 || len(refs) > 16 {
+	if len(refs) == 0 || len(refs) > 16 || !templatePermitted(opctx, grant, refs, selection) {
 		return withheld
 	}
 	tx, err := c.directory.Lock()

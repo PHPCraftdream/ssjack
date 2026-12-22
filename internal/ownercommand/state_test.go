@@ -13,7 +13,7 @@ func TestSafeKIDErrorUsesFixedMessagesAndErrorIdentities(t *testing.T) {
 		want      string
 		cancelled bool
 	}{
-		{SafeKIDError{KID: "safe-kid"}, "owner command failed or remains incomplete (KID safe-kid); inspect persistence and pending recovery before retrying", false},
+		{SafeKIDError{KID: "safe-kid"}, "owner command failed or remains incomplete (KID safe-kid); inspect persistence and pending recovery before retrying; if enrollment was attempted, revoke the invite and check which key redeemed it", false},
 		{SafeKIDError{KID: "safe-kid", Cancelled: true}, "owner command cancelled after enrollment (KID safe-kid); no automatic retry", true},
 	} {
 		if got := tc.err.Error(); got != tc.want || !errors.Is(tc.err, ErrOperation) || errors.Is(tc.err, ErrCancelled) != tc.cancelled {
@@ -83,6 +83,16 @@ func TestStateCancelCarriesTriggerAndMoves(t *testing.T) {
 	}
 	if err.Error() != ErrCancelled.Error() {
 		t.Fatalf("Error()=%q want %q", err.Error(), ErrCancelled.Error())
+	}
+}
+
+func TestStateTraceRecordsHiddenInputWithoutCountOrTime(t *testing.T) {
+	var state State
+	state.Note("tab")
+	state.Note(HiddenInput)
+	state.Note(HiddenInput)
+	if got := state.events(); !strings.HasSuffix(got, ","+HiddenInput) || strings.Count(got, HiddenInput) != 1 {
+		t.Fatalf("trace %q describes hidden input", got)
 	}
 }
 

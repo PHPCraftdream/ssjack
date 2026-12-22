@@ -26,3 +26,18 @@
 
 __pycache__/
 *.pyc
+
+# Audit reports stay local.
+/docs/research/
+
+# Private keys, vault backups and session metadata.
+**/.ssh/*
+!/.ssh/ssjack.example.ktav
+id_rsa*
+id_ed25519*
+id_ecdsa*
+*.pem
+*.key
+*.ppk
+*.ssjack.ktav.*
+/.claude/ssjack/

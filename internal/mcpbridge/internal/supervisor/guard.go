@@ -2,7 +2,10 @@ package mcpbridge
 
 import (
 	"bytes"
+	"encoding/json"
 	"reflect"
+	"strconv"
+	"strings"
 
 	"github.com/PHPCraftdream/ssjack/internal/mcpjson"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
@@ -126,9 +129,40 @@ func maskWalk(snapshot *outputguard.Snapshot, value any, budget *int, depth int)
 		return out, nil
 	case string:
 		return maskStringValue(snapshot, v)
+	case json.Number:
+		return maskNumber(snapshot, v)
 	default:
 		return value, nil
 	}
+}
+
+// maskNumber keeps the original lexeme unless it, or its plain decimal form,
+// holds a known literal; a masked number becomes a JSON string.
+func maskNumber(snapshot *outputguard.Snapshot, value json.Number) (any, error) {
+	text := value.String()
+	masked, err := maskStringValue(snapshot, text)
+	if err != nil {
+		return nil, err
+	}
+	if masked != text {
+		return masked, nil
+	}
+	if !strings.ContainsAny(text, "eE") {
+		return value, nil
+	}
+	parsed, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return nil, errResultSize
+	}
+	plain := strconv.FormatFloat(parsed, 'f', -1, 64)
+	masked, err = maskStringValue(snapshot, plain)
+	if err != nil {
+		return nil, err
+	}
+	if masked != plain {
+		return outputguard.Marker, nil
+	}
+	return value, nil
 }
 
 func guarded(snapshot *outputguard.Snapshot, value string) (string, error) {

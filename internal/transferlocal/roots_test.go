@@ -204,3 +204,37 @@ func TestRootsSelectKnownAndUnknown(t *testing.T) {
 	_, err = rs.Select("unknown")
 	requireClass(t, err, "refused_path", dir)
 }
+
+func TestParseRootVaultAliasCase(t *testing.T) {
+	_, base := testRoot(t)
+	dir := filepath.Join(base, "proj")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	upper := filepath.Join(base, "PROJ")
+	if _, err := os.Stat(upper); err != nil {
+		t.Skip("filesystem is case-sensitive")
+	}
+	_, err := ParseRoot(dir, filepath.Join(upper, "missing", "vault.ssjack"))
+	requireClass(t, err, "refused_path", dir)
+}
+
+func TestParseRootVaultThroughLink(t *testing.T) {
+	_, dir := testRoot(t)
+	_, outside := testRoot(t)
+	writeFile(t, filepath.Join(dir, "vault.ssjack"), []byte("x"))
+	link := filepath.Join(outside, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skipf("symlinks are unavailable: %v", err)
+	}
+	for _, name := range []string{"vault.ssjack", "not-created"} {
+		_, err := ParseRoot(dir, filepath.Join(link, name))
+		requireClass(t, err, "refused_path", dir)
+	}
+	dangling := filepath.Join(outside, "dangling")
+	if err := os.Symlink(filepath.Join(dir, "later"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ParseRoot(dir, dangling)
+	requireClass(t, err, "refused_path", dir)
+}

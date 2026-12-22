@@ -63,6 +63,18 @@ func WriteNewFile(path string, data []byte, mode os.FileMode) error {
 	return closeErr
 }
 
+// ReadBounded reads at most limit bytes into one fixed buffer: a growing
+// buffer would leave uncleared copies of key material.
+func ReadBounded(input io.Reader, limit int64) ([]byte, error) {
+	buffer := make([]byte, limit+1)
+	n, err := io.ReadFull(input, buffer)
+	if (err != nil && err != io.EOF && err != io.ErrUnexpectedEOF) || int64(n) > limit {
+		clear(buffer)
+		return nil, errors.New("input file exceeds its limit or could not be read")
+	}
+	return buffer[:n], nil
+}
+
 func generateKey(ctx context.Context, path string) (int, error) {
 	for _, output := range []string{path, path + ".pub"} {
 		if err := RequireNewPath(output); err != nil {
@@ -104,10 +116,10 @@ func protectKey(ctx context.Context, input, output string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	data, readErr := io.ReadAll(io.LimitReader(file, 1024*1024+1))
+	data, readErr := ReadBounded(file, 1024*1024)
 	file.Close()
 	defer clear(data)
-	if readErr != nil || len(data) > 1024*1024 {
+	if readErr != nil {
 		return 1, errors.New("failed to read encrypted SSH key")
 	}
 	encrypted, err := keyfile.RequiresPassphrase(data)

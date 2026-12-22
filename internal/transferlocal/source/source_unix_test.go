@@ -10,6 +10,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/internal/transfercore"
 	. "github.com/PHPCraftdream/ssjack/internal/transferlocal"
+	"github.com/PHPCraftdream/ssjack/internal/transferlocal/source"
 )
 
 func TestSymlinkLeafRefusedUnix(t *testing.T) {
@@ -112,24 +113,48 @@ func TestParseRootRefusesFilesystemRootUnix(t *testing.T) {
 	requireClass(t, err, transfercore.ClassRefusedPath)
 }
 
-func TestForbiddenControlDirAllowedAsSourceUnix(t *testing.T) {
+func TestIntermediateSwapAfterCheckRefusedUnix(t *testing.T) {
 	root, dir := testRoot(t)
-	gitDir := filepath.Join(dir, ".git")
-	if err := os.Mkdir(gitDir, 0755); err != nil {
-		t.Fatalf("Mkdir: %v", err)
-	}
-	writeFile(t, filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"))
-	m, err := root.WalkSource("", transfercore.DefaultLimits())
-	if err != nil {
-		t.Fatalf("WalkSource: %v", err)
-	}
-	found := false
-	for _, f := range m.Files {
-		if f.Path == ".git/HEAD" {
-			found = true
+	_, outside := testRoot(t)
+	sub := filepath.Join(dir, "sub")
+	writeFile(t, filepath.Join(sub, "file.txt"), []byte("inside"))
+	writeFile(t, filepath.Join(outside, "file.txt"), []byte("outside"))
+	writeFile(t, filepath.Join(dir, "other", "file.txt"), []byte("sibling"))
+	for _, target := range []string{outside, "other"} {
+		swapped := false
+		source.BeforeOpen = func() {
+			if swapped {
+				return
+			}
+			swapped = true
+			if err := os.Rename(sub, sub+".moved"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, sub); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { source.BeforeOpen = func() {} })
+		file, _, err := root.OpenSourceFile("sub/file.txt")
+		if err == nil {
+			_ = file.Close()
+		}
+		requireClass(t, err, transfercore.ClassRefusedPath, dir, outside)
+		if err := os.Remove(sub); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(sub+".moved", sub); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if !found {
-		t.Fatalf("manifest does not include .git/HEAD: %+v", m.Files)
+}
+
+func TestSourceRefusesLinkedControlDirectoryUnix(t *testing.T) {
+	root, dir := testRoot(t)
+	writeFile(t, filepath.Join(dir, "keys", "id"), []byte("x"))
+	if err := os.Symlink("keys", filepath.Join(dir, ".ssh")); err != nil {
+		t.Fatal(err)
 	}
+	_, _, err := root.OpenSourceFile("keys/id")
+	requireClass(t, err, transfercore.ClassRefusedPath, dir)
 }

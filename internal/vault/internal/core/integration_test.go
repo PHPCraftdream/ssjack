@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -653,5 +654,37 @@ func TestJackBindingEditChangesCanonicalPayload(t *testing.T) {
 	defer clear(after)
 	if bytes.Equal(before, after) {
 		t.Fatal("a replaced Jack binding left the canonical payload unchanged")
+	}
+}
+
+func TestCredentialGuardCapturesJackSeedsAndBasicForms(t *testing.T) {
+	state := core.New()
+	state.RemoteMCP = mcpdirectory.New()
+	state.RemoteMCP.Accounts["basic"] = mcpdirectory.Account{Auth: mcpdirectory.Authentication{Kind: "basic", Username: "owner", Secret: []byte("synthetic-basic-password")}}
+	seed := []byte("synthetic-seed-\xfb\xff\xfe-0123456789ab")
+	state.RemoteMCP.JackBindings = map[string]mcpdirectory.JackBinding{"unselected": {Seed: append([]byte(nil), seed...)}}
+	snapshot, err := core.CredentialGuard(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(state.RemoteMCP.JackBindings["unselected"].Seed, seed) {
+		t.Fatal("guard construction modified the stored seed")
+	}
+	for _, value := range []string{
+		string(seed),
+		hex.EncodeToString(seed),
+		strings.ToUpper(hex.EncodeToString(seed)),
+		base64.RawStdEncoding.EncodeToString(seed),
+		base64.RawURLEncoding.EncodeToString(seed),
+		base64.StdEncoding.EncodeToString([]byte("owner:synthetic-basic-password")),
+	} {
+		var result bytes.Buffer
+		writer, err := outputguard.NewWriter(snapshot, &result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write([]byte(value)); err != nil || writer.Close() != nil || result.String() != outputguard.Marker {
+			t.Fatal("jack seed or basic credential form was not masked")
+		}
 	}
 }

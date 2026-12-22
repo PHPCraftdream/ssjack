@@ -255,6 +255,10 @@ func checkPeer(pid int, identity [2]uint64) error {
 		return ErrUnavailable
 	}
 	f, err := os.Open(fmt.Sprintf("/proc/%d/exe", pid))
+	// A child of a non-dumpable parent is unreadable until exec finishes.
+	if os.IsPermission(err) {
+		return ErrDenied
+	}
 	if err != nil {
 		return ErrUnavailable
 	}

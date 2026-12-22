@@ -65,8 +65,8 @@ func Environment(base []string, bootstrap broker.Bootstrap, executable string) [
 		}
 	}
 	out = append(out, "PATH="+filepath.Dir(executable)+string(os.PathListSeparator)+path)
-	return append(out, broker.EnvToken+"="+bootstrap.Token, broker.EnvSession+"="+bootstrap.Session,
-		broker.EnvEndpoint+"="+bootstrap.Endpoint, broker.EnvPin+"="+bootstrap.Pin)
+	return platformEnvironment(append(out, broker.EnvToken+"="+bootstrap.Token, broker.EnvSession+"="+bootstrap.Session,
+		broker.EnvEndpoint+"="+bootstrap.Endpoint, broker.EnvPin+"="+bootstrap.Pin))
 }
 
 func ValidateMCP(root string) error {
@@ -204,6 +204,9 @@ func Run(ctx context.Context, opts Options) (int, error) {
 	}
 	root, err := filepath.Abs(opts.Root)
 	if err != nil {
+		return 1, err
+	}
+	if err := checkProjectRoot(root, opts.Executable); err != nil {
 		return 1, err
 	}
 	session, err := wire.RandomToken()

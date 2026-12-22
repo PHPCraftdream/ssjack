@@ -34,6 +34,7 @@ func runOwnedTextAdapter(ctx context.Context, path string, loaded *vault.Vault, 
 	if err != nil {
 		return 1, err
 	}
+	request.Guard = owner.OutputGuard
 	consumer, err := owner.ServeText(ctx, request)
 	if err != nil {
 		return 1, errors.New("linked text-adapter grant validation failed")

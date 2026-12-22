@@ -178,6 +178,8 @@ func enroll(ctx context.Context, cfg EnrollmentConfig, target, address string, s
 	if signer.KID() != kid {
 		return Result{}, ErrDefinite
 	}
+	// The gateway signs nothing for an unregistered key without a live invite, so
+	// the listener on the port stays unauthenticated until the invite is sent.
 	state := &routeState{next: loopback}
 	serverKey := append([]byte(nil), cfg.ServerKey...)
 	defer clear(serverKey)

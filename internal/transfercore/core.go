@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Class is the only failure detail a model-facing result may carry.
@@ -163,15 +164,47 @@ func ValidateRemotePath(p string, l Limits) error {
 	return ValidateRelPath(strings.TrimPrefix(p, "/"), l)
 }
 
-var forbiddenLocalComponents = map[string]struct{}{
-	".git": {}, ".hg": {}, ".svn": {}, ".ssh": {}, ".claude": {}, ".vscode": {}, ".husky": {}, ".github": {},
-}
+// Control entries that hold secrets; refused as upload sources and as
+// download destinations.
+var forbiddenSourceComponents = []string{".git", ".ssh", ".claude", ".mcp.json"}
+
+// Destinations additionally refuse entries that can run code.
+var forbiddenLocalComponents = append([]string{".hg", ".svn", ".vscode", ".husky", ".github", ".envrc"}, forbiddenSourceComponents...)
 
 // ForbiddenLocalComponent reports whether a local download destination or an
 // extracted entry may not contain this path component (case-insensitive).
 func ForbiddenLocalComponent(name string) bool {
-	_, bad := forbiddenLocalComponents[strings.ToLower(name)]
-	return bad
+	return matchesComponent(name, forbiddenLocalComponents)
+}
+
+// ForbiddenSourceComponent is ForbiddenLocalComponent for upload sources.
+func ForbiddenSourceComponent(name string) bool {
+	return matchesComponent(name, forbiddenSourceComponents)
+}
+
+// ForbiddenLocalNames returns the destination control entry names.
+func ForbiddenLocalNames() []string { return append([]string(nil), forbiddenLocalComponents...) }
+
+// ForbiddenSourceNames returns the source control entry names.
+func ForbiddenSourceNames() []string { return append([]string(nil), forbiddenSourceComponents...) }
+
+// Full case folding of sharp s, which simple folding misses (APFS).
+var sharpS = strings.NewReplacer("\u00df", "ss", "\u1e9e", "ss")
+
+func matchesComponent(name string, list []string) bool {
+	// Format characters are ignored by HFS+ name comparison.
+	name = sharpS.Replace(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, name))
+	for _, forbidden := range list {
+		if strings.EqualFold(name, forbidden) {
+			return true
+		}
+	}
+	return false
 }
 
 // Phase names for status reporting.

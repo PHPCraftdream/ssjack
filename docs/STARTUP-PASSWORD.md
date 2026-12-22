@@ -29,6 +29,21 @@ it does not erase the parent shell's environment, shell history, OS process argv
 other copies or prior observations. Go memory cleanup is best effort, not secure
 erasure against a debugger, same-user compromise or Administrator/root.
 
+Unsetting a variable does not rewrite the environment block a process started with:
+
+- Linux: when `SSJACK_VAULT_PASSWORD` is present, ssjack makes itself non-dumpable
+  (`PR_SET_DUMPABLE=0`) at entry, before using the value. Ordinary processes of the
+  same user then cannot read its `/proc/<pid>/environ` or memory, and it writes no
+  core dump. A short window between process start and this call remains. Root and
+  `CAP_SYS_PTRACE` holders are not restricted. Harness and application programs
+  are not made non-dumpable by this.
+- macOS and other Unix systems: no such restriction is applied. The initial
+  environment may stay visible to processes of the same user, including agent
+  commands, for the whole keeper session. Use the hidden prompt when this matters.
+
+A `--vault-password` value stays visible in the ssjack process argv for the whole
+session on every platform; the Linux restriction does not hide it.
+
 ## Precedence and behavior
 
 1. An explicitly supplied `--vault-password VALUE` overrides the environment.
@@ -40,7 +55,11 @@ An explicitly empty value, an oversized value (more than 16384 bytes), or repeat
 failed authentication. A valid explicit argument can override an invalid
 environment value. Password bytes are not trimmed or normalized.
 
-The global option must precede the command. In this example, the value is a
+The global option must precede the command. `--vault-password` or
+`--vault-password=...` found after the command, including among harness arguments,
+refuses before anything is started, without repeating the value. The name belongs
+to ssjack. The refusal cannot remove the value from shell history or ssjack's own
+argv. In this example, the value is a
 placeholder, not a real password:
 
 ```sh

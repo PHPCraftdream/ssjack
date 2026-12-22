@@ -28,6 +28,28 @@ func TestSnapshotOwnsChoicesAndQuotesDisplayWithoutTerminalControls(t *testing.T
 	}
 }
 
+func TestSignedAccountShowsSSHRouteAndGatewayPort(t *testing.T) {
+	metadata := fixture()
+	if strings.Contains(newModel(t, metadata).View().Content, "mcp-jack") {
+		t.Fatal("generic account was presented as signed")
+	}
+	metadata.JackBindings = []mcpdirectory.JackBindingMetadata{{AccountID: "account", SSHServerID: "ssh-id", SSHAccount: "deploy\x1b[31m", Port: 4555}}
+	model := newModel(t, metadata)
+	for _, want := range []string{"signed mcp-jack", `"ssh-id"`, `"deploy\x1b[31m"`, "gateway port 4555", "is not contacted"} {
+		if !strings.Contains(model.View().Content, want) {
+			t.Fatal("signed route is missing", want)
+		}
+	}
+	model.NameSSHServers(map[string]string{"ssh-id": "bastion\n"})
+	if content := model.View().Content; !strings.Contains(content, `SSH server "bastion\n"`) || strings.Contains(content, "\x1b") {
+		t.Fatal("SSH server name was not shown quoted")
+	}
+	metadata.JackBindings[0].Port = 0
+	if model, err := New("ssh-profile", 42, metadata); model != nil || err != ErrSelection {
+		t.Fatal("invalid signed route was accepted")
+	}
+}
+
 func TestDisplayOrderDoesNotDependOnMetadataSliceOrder(t *testing.T) {
 	metadata := fixture()
 	metadata.Accounts = append(metadata.Accounts, mcpdirectory.AccountMetadata{ID: "earlier", ServerID: "server", Name: "aaa", Enabled: true, Revision: 1})

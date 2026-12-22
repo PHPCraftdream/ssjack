@@ -61,10 +61,9 @@ type fixedDialog struct{}
 
 func (fixedDialog) ReviewMessage(Kind) string { return reviewMessage }
 
-// Classify decides whether an app_exec is non-observational. It is a seam:
-// no side-effect-free classification exists in this tree (see
-// internal/application), so the wiring leaves it nil and app_exec is never
-// elicited.
+// Classify decides whether an app_exec is non-observational. An error means
+// unknown, and the gate then requires confirmation. With none installed,
+// app_exec is never elicited.
 type Classify interface {
 	IsNonObservational(tool string, canonicalArgs []byte) (bool, error)
 }
@@ -136,10 +135,7 @@ func NewManagerOff(now func() time.Time, random io.Reader) *Manager {
 func (m *Manager) Enabled() bool { return m.enabled }
 
 // SetClassify installs the app_exec classification seam. An untyped nil clears
-// it; a typed-nil pointer is refused as an enabling classifier. No
-// side-effect-free classification exists in this tree (see
-// internal/application), so the wiring leaves it nil and app_exec is never
-// elicited.
+// it; a typed-nil pointer is refused as an enabling classifier.
 func (m *Manager) SetClassify(classify Classify) {
 	if classify == nil {
 		// An untyped nil clears the seam: app_exec is never elicited.

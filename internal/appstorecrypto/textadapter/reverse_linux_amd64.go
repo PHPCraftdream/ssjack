@@ -5,8 +5,11 @@ package textadapter
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"hash"
 	"io"
+	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -19,6 +22,8 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/appstoreref"
 	"github.com/PHPCraftdream/ssjack/internal/appstoretext"
 	"github.com/PHPCraftdream/ssjack/internal/appstoretextstream"
+	"github.com/PHPCraftdream/ssjack/internal/declarativeauthority"
+	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 )
 
 const reverseTextLimit = 1 << 20
@@ -51,6 +56,52 @@ func (w *reverseCapture) seal() (int, bool) {
 	defer w.mu.Unlock()
 	w.closed = true
 	return w.length, w.overflow
+}
+
+// knownValueSink forwards through the output guard and records whether the
+// guard masked anything, so known values never reach the sink unmasked.
+type knownValueSink struct {
+	guard        *outputguard.Writer
+	seen, passed hash.Hash
+}
+
+func newKnownValueSink(snapshot *outputguard.Snapshot, output io.Writer) (*knownValueSink, error) {
+	sink := &knownValueSink{seen: sha256.New(), passed: sha256.New()}
+	var err error
+	if sink.guard, err = outputguard.NewWriter(snapshot, io.MultiWriter(sink.passed, output)); err != nil {
+		return nil, delivery.ErrDelivery
+	}
+	return sink, nil
+}
+
+func (s *knownValueSink) Write(data []byte) (int, error) {
+	_, _ = s.seen.Write(data)
+	return s.guard.Write(data)
+}
+
+// finish releases the delayed tail and reports that nothing was masked.
+func (s *knownValueSink) finish() bool {
+	return s.guard.Close() == nil && bytes.Equal(s.seen.Sum(nil), s.passed.Sum(nil))
+}
+
+func containsKnownValue(snapshot *outputguard.Snapshot, text []byte) bool {
+	if snapshot == nil {
+		return false
+	}
+	sink, err := newKnownValueSink(snapshot, io.Discard)
+	if err != nil {
+		return true
+	}
+	_, err = sink.Write(text)
+	return !sink.finish() || err != nil
+}
+
+func optionalReferences(grant declarativeauthority.TextAdapterGrant) []bool {
+	optional := make([]bool, len(grant.References))
+	for i, ref := range grant.References {
+		optional[i] = slices.Contains(grant.OptionalReferences, ref)
+	}
+	return optional
 }
 
 func (c *TextAdapter) ReverseCopy(ctx context.Context, operationID, file string) ReverseTextOutcome {
@@ -109,6 +160,11 @@ func (c *TextAdapter) ReverseCopy(ctx context.Context, operationID, file string)
 		refs = append(refs, r)
 	}
 	if len(refs) == 0 || len(refs) > 16 {
+		return withheld
+	}
+	// Before the directory lock: the keeper guard takes it too.
+	known, err := c.knownValues(opctx)
+	if err != nil {
 		return withheld
 	}
 	tx, err := c.directory.Lock()
@@ -214,8 +270,8 @@ func (c *TextAdapter) ReverseCopy(ctx context.Context, operationID, file string)
 	if !delivery.DigestPattern.MatchString(bound) {
 		return ReverseTextOutcome{Status: delivery.DeliveryUnknown}
 	}
-	transformed, err := appstoretext.Replace(raw, mappings, true)
-	if err != nil || len(transformed) > reverseTextLimit || !utf8.Valid(transformed) || bytes.IndexByte(transformed, 0) >= 0 {
+	transformed, err := appstoretext.ReverseCopy(raw, mappings, optionalReferences(grant))
+	if err != nil || len(transformed) > reverseTextLimit || !utf8.Valid(transformed) || bytes.IndexByte(transformed, 0) >= 0 || containsKnownValue(known, transformed) {
 		clear(transformed)
 		return ReverseTextOutcome{Status: delivery.DeliveryUnknown}
 	}
@@ -282,6 +338,10 @@ func (c *TextStreamAdapter) ReverseCopyStream(ctx context.Context, operationID, 
 	base.cancel = cancel
 	base.mu.Unlock()
 	defer func() { base.mu.Lock(); base.cancel = nil; base.mu.Unlock(); cancel() }()
+	known, err := base.knownValues(opctx)
+	if err != nil {
+		return withheld
+	}
 	selection, err := base.captureTextStream(opctx)
 	if err != nil {
 		return withheld
@@ -290,14 +350,14 @@ func (c *TextStreamAdapter) ReverseCopyStream(ctx context.Context, operationID, 
 	if selection.check(opctx) != nil {
 		return withheld
 	}
-	outcome := runReverseTextStream(opctx, base.runner, base.grant.Profile, base.grant.Command, output, selection.mappings, func() error { return base.check(opctx) })
+	outcome := runReverseTextStream(opctx, base.runner, base.grant.Profile, base.grant.Command, output, selection.mappings, optionalReferences(base.grant), known, func() error { return base.check(opctx) })
 	if outcome.Status == delivery.DeliveryReceived && selection.check(opctx) != nil {
 		return delivery.DeliveryOutcome{Status: delivery.DeliveryUnknown}
 	}
 	return outcome
 }
 
-func runReverseTextStream(ctx context.Context, runner TextAdapterRunner, profile, command string, output io.WriteCloser, mappings []appstoretext.Mapping, check func() error) delivery.DeliveryOutcome {
+func runReverseTextStream(ctx context.Context, runner TextAdapterRunner, profile, command string, output io.WriteCloser, mappings []appstoretext.Mapping, optional []bool, known *outputguard.Snapshot, check func() error) delivery.DeliveryOutcome {
 	withheld := delivery.DeliveryOutcome{Status: delivery.DeliveryWithheld}
 	if ctx == nil || runner == nil || output == nil || check == nil || ctx.Err() != nil || check() != nil {
 		return withheld
@@ -342,7 +402,19 @@ func runReverseTextStream(ctx context.Context, runner TextAdapterRunner, profile
 	transformed, validated := make(chan error, 1), make(chan error, 1)
 	go func() {
 		input := &streamCountReader{ctx: pipeline, input: rawR, check: check}
-		err := appstoretext.ReplaceStream(pipeline, input, textW, mappings, true, appstoretext.StreamLimits{Input: appstoretextstream.MaxBytes, Output: appstoretextstream.MaxBytes})
+		var target io.Writer = textW
+		var sink *knownValueSink
+		var err error
+		if known != nil {
+			sink, err = newKnownValueSink(known, textW)
+			target = sink
+		}
+		if err == nil {
+			err = appstoretext.ReverseCopyStream(pipeline, input, target, mappings, optional, appstoretext.StreamLimits{Input: appstoretextstream.MaxBytes, Output: appstoretextstream.MaxBytes})
+		}
+		if err == nil && sink != nil && !sink.finish() {
+			err = delivery.ErrDelivery
+		}
 		if err != nil {
 			stop()
 		} else {

@@ -37,6 +37,9 @@ exit 24
 
 // PublishFileOverwriteTemplate publishes a file with overwrite: the
 // destination must be a regular file; a symlink or directory is refused.
+// Before the rename the staged file loses every permission bit the replaced
+// file does not have; an unreadable mode counts as 0600, and a changed group
+// keeps only what others already had.
 const PublishFileOverwriteTemplate = `set -eu
 src=%s
 dst=%s
@@ -45,6 +48,35 @@ if [ -L "$dst" ] || [ -d "$dst" ]; then
 fi
 if [ -e "$dst" ] && [ ! -f "$dst" ]; then
 	exit 21
+fi
+if [ -f "$dst" ]; then
+	set -f
+	prevls=$(LC_ALL=C ls -ldn "$dst" 2>/dev/null) || prevls=
+	nextls=$(LC_ALL=C ls -ldn "$src") || exit 24
+	set -- $prevls
+	m=${1-}
+	gid=${4-}
+	case $m in
+		-?????????*) ;;
+		*) m=-rw------- gid= ;;
+	esac
+	set -- $nextls
+	u= g= o=
+	case $m in ?r*) ;; *) u=r ;; esac
+	case $m in ??w*) ;; *) u=${u}w ;; esac
+	case $m in ???[xs]*) ;; *) u=${u}x ;; esac
+	case $m in ????r*) ;; *) g=r ;; esac
+	case $m in ?????w*) ;; *) g=${g}w ;; esac
+	case $m in ??????[xs]*) ;; *) g=${g}x ;; esac
+	case $m in ???????r*) ;; *) o=r ;; esac
+	case $m in ????????w*) ;; *) o=${o}w ;; esac
+	case $m in ?????????[xt]*) ;; *) o=${o}x ;; esac
+	if [ "$gid" != "${4-}" ]; then
+		g=$g$o
+	fi
+	if [ -n "$u" ]; then chmod "u-$u" "$src" || exit 24; fi
+	if [ -n "$g" ]; then chmod "g-$g" "$src" || exit 24; fi
+	if [ -n "$o" ]; then chmod "o-$o" "$src" || exit 24; fi
 fi
 mv -T -f "$src" "$dst" || exit 24
 `
