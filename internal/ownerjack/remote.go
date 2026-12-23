@@ -2,9 +2,11 @@ package ownerjack
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/PHPCraftdream/mcp-jack/client"
@@ -90,4 +92,78 @@ func (r *Remote) Explain(err error) error {
 		return ErrNoRoute
 	}
 	return ErrUnknownResult
+}
+
+// ErrNativeTool: the jack.* tools have commands of their own.
+var ErrNativeTool = errors.New("jack.* tools cannot be called this way; use the ssjack jack commands")
+
+// ReplyError is an error the application behind the server answered with.
+type ReplyError struct{ Message string }
+
+func (ReplyError) Error() string { return "the server answered with an error" }
+
+func nativeTool(name string) bool { return strings.HasPrefix(name, "jack.") }
+
+// ApplicationTools lists the tools of the application behind the server.
+func (r *Remote) ApplicationTools(ctx context.Context) ([]json.RawMessage, error) {
+	tools, params := []json.RawMessage{}, map[string]any{}
+	for range 16 {
+		var page struct {
+			Tools []json.RawMessage `json:"tools"`
+			Next  string            `json:"nextCursor"`
+		}
+		if err := r.ask(ctx, "tools/list", params, &page); err != nil {
+			return nil, err
+		}
+		for _, tool := range page.Tools {
+			var entry struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(tool, &entry) != nil || entry.Name == "" {
+				return nil, errAnswer
+			}
+			if !nativeTool(entry.Name) {
+				tools = append(tools, tool)
+			}
+		}
+		if page.Next == "" {
+			return tools, nil
+		}
+		params["cursor"] = page.Next
+	}
+	return nil, errAnswer
+}
+
+// RunTool calls one application tool once and returns its MCP result.
+func (r *Remote) RunTool(ctx context.Context, name string, arguments json.RawMessage) (json.RawMessage, error) {
+	if nativeTool(name) {
+		return nil, ErrNativeTool
+	}
+	var result json.RawMessage
+	err := r.ask(ctx, "tools/call", map[string]any{"name": name, "arguments": arguments}, &result)
+	return result, err
+}
+
+var errAnswer = errors.New("the server's answer is not valid MCP")
+
+func (r *Remote) ask(ctx context.Context, method string, params map[string]any, out any) error {
+	raw, err := r.Call(ctx, method, params)
+	if err != nil {
+		return r.Explain(err)
+	}
+	var reply struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	switch {
+	case json.Unmarshal(raw, &reply) != nil || (reply.Error == nil) == (len(reply.Result) == 0):
+		return errAnswer
+	case reply.Error != nil:
+		return ReplyError{Message: reply.Error.Message}
+	case json.Unmarshal(reply.Result, out) != nil:
+		return errAnswer
+	}
+	return nil
 }

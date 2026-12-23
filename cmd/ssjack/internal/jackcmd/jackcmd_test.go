@@ -566,10 +566,57 @@ func TestReplaceSwitchesTheRoute(t *testing.T) {
 	}
 }
 
+func TestApplicationToolsAreListedAndCalled(t *testing.T) {
+	f := newFixture(t)
+	f.enrollAdmin("root") // through SSH
+	f.run("agent", "keygen", "--public-file", f.path("agent.json"), "--create", "--url", fmt.Sprintf("http://127.0.0.1:%d/mcp", f.gateway.Port),
+		"--audience", jackgateway.Audience, "--server-public", f.path("server.json"))
+	f.refuse("did not accept the key", "agent", "tools")
+	f.run("root", "user-create", "--public", f.path("agent.json"), "--name", "agent", "--admin", "false")
+	arguments := `{"name":"\u044f","list":[1,2.50],"big":12345678901234567890}`
+	for _, account := range []string{"root", "agent"} {
+		_, out, err := f.try(account, "tools")
+		var tools []struct{ Name, Description string }
+		if err != nil || json.Unmarshal([]byte(out), &tools) != nil || len(tools) != 2 || tools[0].Name != "echo" || tools[1].Description != "Synthetic fail" {
+			t.Fatalf("%s tools: %q, %v", account, out, err)
+		}
+		want := `{"content":[{"text":` + arguments + `,"type":"text"}],"isError":false}` + "\n"
+		for _, args := range [][]string{{"--args", arguments}, {"--args-file", f.write("args.json", []byte(arguments+"\n"))}} {
+			if _, out, err := f.try(account, append([]string{"call", "--tool", "echo"}, args...)...); err != nil || out != want {
+				t.Fatalf("%s call: %q, %v", account, out, err)
+			}
+		}
+	}
+	if _, out, err := f.try("agent", "call", "--tool", "echo"); err != nil || !strings.Contains(out, `"text":{}`) {
+		t.Fatalf("without arguments: %q, %v", out, err)
+	}
+	// The result of a failed tool is printed, and the command fails.
+	if _, out, err := f.try("agent", "call", "--tool", "fail"); err == nil || err.Error() != "the tool reported an error" || !strings.Contains(out, `"it {failed}\u001b[2J"`) {
+		t.Fatalf("failed tool: %q, %v", out, err)
+	}
+	f.refuse(`unknown tool\u001b[2J`, "agent", "call", "--tool", "missing")
+	f.refuse("not a valid tool result", "agent", "call", "--tool", "broken")
+	before := f.gateway.Requests.Load()
+	f.refuse("ssjack jack commands", "root", "call", "--tool", "jack.admin.user.list")
+	for _, bad := range []string{"[]", "null", "{} {}", "text"} {
+		f.refuse("--args: want one JSON object", "agent", "call", "--tool", "echo", "--args", bad)
+	}
+	f.refuse("--args-file: not a readable", "agent", "call", "--tool", "echo", "--args-file", f.path("none"))
+	if f.gateway.Requests.Load() != before {
+		t.Fatal("a refused call reached the server")
+	}
+	f.gateway.Lose.Store(1)
+	f.refuse("the result is unknown", "agent", "call", "--tool", "echo")
+	if f.gateway.Requests.Load() != before+1 {
+		t.Fatal("a call with an unknown result was repeated")
+	}
+}
+
 func TestArguments(t *testing.T) {
 	good := [][]string{
 		{"whoami"}, {"user-get", "--kid=abc"}, {"whoami", "--server", "pc", "--account", "root"},
 		{"import", "--key-file", "k", "--create", "--no-check"},
+		{"tools"}, {"call", "--tool", "t"}, {"call", "--tool", "t", "--args", `{"a":"--b"}`},
 	}
 	for _, args := range good {
 		if _, err := parse(args, "pc", "root"); err != nil {
@@ -582,6 +629,7 @@ func TestArguments(t *testing.T) {
 		{"user-set-admin", "--kid", "a", "--admin", "yes"}, {"invite-create", "--invite-file", "f", "--admin", "true", "--ttl-seconds", "0"},
 		{"invite-create", "--invite-file", "f", "--admin", "true", "--ttl-seconds", "+5"}, {"keygen", "--public-file", "f", "--port", "65536"},
 		{"keygen", "--public-file", "f", "--create=true"}, {"keygen", "--public-file", "f", "--create", "--replace"},
+		{"call"}, {"tools", "--tool", "t"}, {"call", "--tool", "t", "--args", "{}", "--args-file", "f"},
 		{"whoami", "--server", "another"}, {"import", "--key-file", "k", "--key", "secret"},
 	}
 	for _, args := range bad {

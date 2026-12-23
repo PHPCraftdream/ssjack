@@ -88,6 +88,8 @@ func (s *session) run() error {
 		return s.public()
 	case "key-rotate":
 		return s.rotate()
+	case "tools", "call":
+		return s.application()
 	}
 	return s.remote()
 }
@@ -210,6 +212,94 @@ func (s *session) remote() error {
 		return server.Explain(err)
 	}
 	return s.print(result)
+}
+
+// application lists or calls the tools of the application behind the server.
+func (s *session) application() error {
+	arguments := json.RawMessage("{}")
+	if s.command == "call" {
+		option := "args"
+		if value := s.values["args"]; value != "" {
+			arguments = json.RawMessage(value)
+		} else if s.has("args-file") {
+			option = "args-file"
+			data, err := readFile(option, s.values[option])
+			if err != nil {
+				return err
+			}
+			arguments = data
+		}
+		var object map[string]json.RawMessage
+		if json.Unmarshal(arguments, &object) != nil || object == nil {
+			return fmt.Errorf("--%s: want one JSON object", option)
+		}
+	}
+	server, signer, err := s.connect()
+	if err != nil {
+		return err
+	}
+	defer signer.Close()
+	defer server.Close()
+	if s.command == "tools" {
+		tools, err := server.ApplicationTools(s.ctx)
+		if err != nil {
+			return replyError(err)
+		}
+		return s.print(tools)
+	}
+	result, err := server.RunTool(s.ctx, s.values["tool"], arguments)
+	if err != nil {
+		return replyError(err)
+	}
+	result, failed, err := readable(result)
+	if err != nil {
+		return err
+	}
+	if err := s.print(result); err != nil {
+		return err
+	}
+	if failed {
+		return errors.New("the tool reported an error")
+	}
+	return nil
+}
+
+func replyError(err error) error {
+	var reply ownerjack.ReplyError
+	if !errors.As(err, &reply) || reply.Message == "" {
+		return err
+	}
+	message := reply.Message
+	if len(message) > 1000 {
+		message = message[:1000]
+	}
+	return fmt.Errorf("%w: %s", err, printable(message))
+}
+
+// readable replaces a text that is itself a JSON object or array with that
+// JSON, so the answer does not have to be decoded twice.
+func readable(result json.RawMessage) (json.RawMessage, bool, error) {
+	invalid := errors.New("the server's answer is not a valid tool result")
+	var fields map[string]json.RawMessage
+	var content []map[string]json.RawMessage
+	if json.Unmarshal(result, &fields) != nil || fields == nil || len(fields["content"]) != 0 && json.Unmarshal(fields["content"], &content) != nil {
+		return nil, false, invalid
+	}
+	for _, item := range content {
+		var text string
+		if json.Unmarshal(item["text"], &text) == nil && strings.IndexAny(strings.TrimSpace(text), "{[") == 0 && json.Valid([]byte(text)) {
+			item["text"] = json.RawMessage(text)
+		}
+	}
+	if content != nil {
+		data, err := json.Marshal(content)
+		if err != nil {
+			return nil, false, invalid
+		}
+		fields["content"] = data
+	}
+	data, err := json.Marshal(fields)
+	return data, string(fields["isError"]) == "true", err
 }
 
 func (s *session) print(value any) error {

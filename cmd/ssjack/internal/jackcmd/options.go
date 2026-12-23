@@ -30,6 +30,8 @@ var specs = []spec{
 	{"public", []string{"public-file"}, nil},
 	{"whoami", nil, nil},
 	{"key-rotate", nil, nil},
+	{"tools", nil, nil},
+	{"call", []string{"tool"}, []string{"args", "args-file"}},
 	{"user-list", nil, nil},
 	{"user-get", []string{"kid"}, nil},
 	{"user-create", []string{"public", "name", "admin"}, []string{"not-before", "not-after"}},
@@ -124,7 +126,7 @@ func parse(args []string, server, account string) (request, error) {
 			return r, ErrArguments
 		}
 	}
-	if r.has("create") && r.has("replace") {
+	if r.has("create") && r.has("replace") || r.has("args") && r.has("args-file") {
 		return r, ErrArguments
 	}
 	return r, nil

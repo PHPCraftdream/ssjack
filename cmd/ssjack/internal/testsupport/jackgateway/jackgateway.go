@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -52,7 +53,7 @@ func Start(t testing.TB) *Gateway {
 	verifier, err := jackserver.NewVerifier(jackserver.Config{Aud: Audience, State: g.State, Nonces: jackserver.NewNonceStore(),
 		Native: jackserver.NewNativeTools(jackserver.NativeOptions{}), Audit: jackserver.NewMemoryAuditSink()})
 	fatal(err)
-	signed, err := jackserver.NewHandler(jackserver.HandlerConfig{Verifier: verifier, ServerKey: private, Profile: jackserver.ProfileBoth}, http.NotFoundHandler())
+	signed, err := jackserver.NewHandler(jackserver.HandlerConfig{Verifier: verifier, ServerKey: private, Profile: jackserver.ProfileBoth}, http.HandlerFunc(application))
 	fatal(err)
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.Requests.Add(1)
@@ -67,6 +68,44 @@ func Start(t testing.TB) *Gateway {
 	g.Port = web.Listener.Addr().(*net.TCPAddr).Port
 	g.serveSSH(t)
 	return g
+}
+
+// application is a small MCP server behind the gateway: "echo" returns its
+// arguments as JSON text, "fail" reports a tool error, "broken" is no result.
+func application(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+			Cursor    string          `json:"cursor"`
+		} `json:"params"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&request)
+	text := func(text string, failed bool) map[string]any {
+		return map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}, "isError": failed}
+	}
+	tool := func(name string) map[string]any {
+		return map[string]any{"name": name, "description": "Synthetic " + name, "inputSchema": map[string]any{"type": "object"}}
+	}
+	reply := map[string]any{"jsonrpc": "2.0", "id": request.ID}
+	switch request.Method + " " + request.Params.Name + request.Params.Cursor {
+	case "tools/list ":
+		reply["result"] = map[string]any{"tools": []any{tool("echo")}, "nextCursor": "2"}
+	case "tools/list 2":
+		reply["result"] = map[string]any{"tools": []any{tool("fail")}}
+	case "tools/call echo":
+		reply["result"] = text(string(request.Params.Arguments), false)
+	case "tools/call fail":
+		reply["result"] = text("it {failed}\x1b[2J", true)
+	case "tools/call broken":
+		reply["result"] = "text"
+	default:
+		reply["error"] = map[string]any{"code": -32602, "message": "unknown tool\x1b[2J"}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(reply)
 }
 
 // Invite creates an administrator invite.

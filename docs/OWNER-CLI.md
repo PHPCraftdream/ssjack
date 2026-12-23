@@ -125,6 +125,7 @@ export form also warns that an encrypted archive opens with the database passwor
 | `import` | Store an existing key: raw 32-byte seed, private envelope or client credential; the server must accept it first (`--no-check` skips that) |
 | `keygen` | Create a key and write its public file, for an administrator to register |
 | `public`, `whoami`, `key-rotate` | Write the public file, ask the server who this key is, replace the key on both sides |
+| `tools`, `call` | List the tools of the application behind the server, or call one: `--tool NAME`, arguments as a JSON object in `--args` or `--args-file` |
 | `user-list`, `user-get`, `user-create`, `user-set-admin`, `user-revoke` | Users of the server (administrator key, remote administration enabled) |
 | `invite-create`, `invite-list`, `invite-list-used`, `invite-revoke` | Invites; a code is written only to a new private file |
 
@@ -147,6 +148,13 @@ When the server listens on the loopback address of another machine, use an SSH a
 ssjack -p box add
 ssjack jack import --server pc --account agent --create --key-file agent.credential --ssh-server box --ssh-account main
 ssjack --no-ssh run claude
+```
+
+`call` works without a harness, for scripts and checks. It uses the same key and route as a session, runs the tool once and prints its result unmasked; `jack.*` tools are refused. Every call unlocks the database again, which takes a few seconds.
+
+```console
+ssjack jack tools --server pc --account agent
+ssjack jack call --server pc --account agent --tool pc_process_logs --args '{"name":"web","tail":20}'
 ```
 
 An answer that does not arrive is reported as unknown and nothing is repeated. `key-rotate` then asks the server with both keys and keeps the one it knows. The key file given to `import` is unencrypted and is not deleted.
