@@ -85,10 +85,8 @@ func (m *Manager) jobContext(id string) (context.Context, context.CancelFunc) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	switch id {
-	case ":import-inspect":
+	case ":import-inspect", ":import-apply", ":import-resume":
 		timeout = 5 * time.Minute
-	case ":import-apply", ":import-resume":
-		timeout = min(time.Duration(1+m.imp.staged.SecretCount())*time.Minute, 130*time.Minute)
 	}
 	ctx, cancel := context.WithTimeout(m.ctx, timeout)
 	if strings.HasPrefix(id, ":import-") {
@@ -129,8 +127,6 @@ func safeImportError(err error) error {
 		return vault.ErrImportConflict
 	case errors.Is(err, vault.ErrImportChanged):
 		return vault.ErrImportChanged
-	case errors.Is(err, errImportEntries):
-		return errImportEntries
 	case errors.Is(err, ErrImportAborted):
 		return ErrImportAborted
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
@@ -237,7 +233,6 @@ func (m *Manager) process(ctx context.Context, id string) error {
 	}); err != nil {
 		return err
 	}
-	m.importCommitted(prepared.Change, commit.Refs)
 	if err := syncDatabase(ctx, m.path, m.db); err != nil {
 		return err
 	}

@@ -667,29 +667,6 @@ func (s *Session) AgentAccountSSHAt(expected uint64, serverID, account string) (
 	return config, target.Address, pins, nil
 }
 
-// MCPJackSignerAt returns the signing identity of one private binding from the
-// exact saved revision. The seed itself has no getter.
-func (s *Session) MCPJackSignerAt(expected uint64, accountID string) (*mcpdirectory.JackSigner, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.closing || s.state == nil || s.revision != expected || s.saved != expected || s.saveErr != nil {
-		return nil, ErrOwnerRevision
-	}
-	return jackSigner(s.state, accountID)
-}
-
-func jackSigner(v *Vault, accountID string) (*mcpdirectory.JackSigner, error) {
-	if v.RemoteMCP == nil {
-		return nil, mcpdirectory.ErrMissing
-	}
-	binding, err := v.RemoteMCPJackBindingCopy(accountID)
-	if err != nil {
-		return nil, err
-	}
-	defer binding.Clear()
-	return mcpdirectory.NewJackSigner(binding)
-}
-
 func (s *Session) humanSSH(expected *uint64, serverID, account string) (*ssh.ClientConfig, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -927,30 +904,6 @@ func (u *OwnerUnlock) AgentMCPJackSSHAt(path string, revision uint64, expected [
 		pins = append(pins, pin)
 	}
 	return config, target.Address, pins, nil
-}
-
-// MCPJackSignerAt is Session.MCPJackSignerAt for an exact saved ciphertext.
-func (u *OwnerUnlock) MCPJackSignerAt(path string, expected [32]byte, accountID string) (*mcpdirectory.JackSigner, error) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.key == nil || expected == ([32]byte{}) {
-		return nil, errors.New("owner signing context is unavailable")
-	}
-	encoded, err := store.ReadEncoded(path)
-	if err != nil || sha256.Sum256(encoded) != expected {
-		return nil, ErrOwnerRevision
-	}
-	plaintext, err := u.key.Open(encoded)
-	if err != nil {
-		return nil, errors.New("owner signing snapshot did not authenticate")
-	}
-	defer clear(plaintext)
-	loaded, err := core.Unmarshal(plaintext)
-	if err != nil {
-		return nil, errors.New("owner signing snapshot is invalid")
-	}
-	defer loaded.Close()
-	return jackSigner(loaded, accountID)
 }
 
 // HumanSSH privately captures one human-permitted login from an exact saved file.

@@ -1,17 +1,19 @@
 package ownerdb
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
 	"runtime"
+	"slices"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
 
 	"github.com/PHPCraftdream/ssjack/internal/appstorecrypto"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreentry"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
+	"github.com/PHPCraftdream/ssjack/internal/credentialimport"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/PHPCraftdream/ssjack/internal/ownerclone"
@@ -141,7 +143,7 @@ func (m *Manager) applyValue(change vault.OwnerChange) (string, error) {
 	}
 	shared := false
 	for aliasID, alias := range metadata.Secrets {
-		if aliasID == change.AliasID {
+		if aliasID == change.AliasID || alias.Ref == "" {
 			continue
 		}
 		reference, err := appstoreplaceholder.Parse([]byte(alias.Ref))
@@ -201,24 +203,18 @@ var (
 
 // importState is guarded by Manager.mu. The staged OwnerImport is closed only
 // by the worker (completion) or by operator calls while no import job runs.
-// published maps alias ID to the exact destination ref this import recorded as
-// its receipt; inflight is the alias whose owner intent was staged by this
-// import and not yet receipted. Only the commit hook (importCommitted) writes
-// receipts; an alias is import-owned only by an exact receipt.
 type importState struct {
-	planID    uint64
-	phase     ImportPhase
-	staged    *vault.OwnerImport
-	preview   vault.ImportPreview
-	err       error
-	path      string
-	password  []byte
-	cancel    context.CancelFunc
-	aborted   bool
-	effects   bool
-	published map[string]string
-	inflight  string
-	errOwned  bool // m.err was set by an import job
+	planID   uint64
+	phase    ImportPhase
+	staged   *vault.OwnerImport
+	preview  vault.ImportPreview
+	err      error
+	path     string
+	password []byte
+	cancel   context.CancelFunc
+	aborted  bool
+	effects  bool
+	errOwned bool // m.err was set by an import job
 }
 
 // reset discards every secret-bearing buffer and the plan metadata.
@@ -227,7 +223,6 @@ func (s *importState) reset() {
 	s.staged.Close()
 	clear(s.password)
 	s.staged, s.password, s.preview, s.path, s.effects = nil, nil, vault.ImportPreview{}, "", false
-	s.published, s.inflight = nil, ""
 }
 
 // owns reports that the import controls the destination: between the
@@ -378,9 +373,6 @@ func (m *Manager) importConflicts() ([]vault.ImportConflict, error) {
 	if err != nil {
 		return nil, errImportEvaluate
 	}
-	if m.imp.staged.SecretCount() > 0 && !appstoreentry.Supported() {
-		conflicts = append(conflicts, vault.ImportConflict{Kind: "runtime-unsupported", Subject: "linked values require the supported Linux owner runtime"})
-	}
 	return conflicts, nil
 }
 
@@ -388,26 +380,18 @@ func (m *Manager) importConflicts() ([]vault.ImportConflict, error) {
 func (m *Manager) ImportStatus() ImportStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.importStatus(nil)
+	return m.importStatus()
 }
 
-func (m *Manager) importStatus(metadata *vault.DirectoryMetadata) ImportStatus {
+func (m *Manager) importStatus() ImportStatus {
 	s := &m.imp
 	status := ImportStatus{Phase: s.phase, PlanID: s.planID, Err: s.err, DirectoryApplied: s.effects}
 	if s.phase == ImportIdle || s.phase == ImportInspecting {
 		return status
 	}
 	status.Preview, status.Total = clonePreview(s.preview), len(s.preview.Secrets)
-	// Only receipts count: a colliding foreign alias is never Published.
-	if m.db != nil && len(s.published) > 0 {
-		if metadata == nil {
-			if current, err := m.db.Metadata(); err == nil {
-				metadata = &current
-			}
-		}
-		if metadata != nil {
-			status.Published = importPublished(s.preview.Secrets, s.published, metadata.Secrets)
-		}
+	if s.effects {
+		status.Published = status.Total // secrets are part of the one directory change
 	}
 	if s.phase == ImportStaged && s.staged != nil {
 		conflicts, err := m.importConflicts()
@@ -541,6 +525,64 @@ func (m *Manager) ServeText(ctx context.Context, request ownerresource.TextReque
 	return m.resources.ServeText(ctx, request)
 }
 
+// ExportCredentialAt returns one credential for an export the owner asked for.
+func (m *Manager) ExportCredentialAt(expected uint64, selected vault.CredentialID) (vault.ExportedCredential, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.closing || m.busy || m.db == nil {
+		return vault.ExportedCredential{}, ErrPending
+	}
+	return m.db.ExportCredentialAt(expected, selected)
+}
+
+// UsableSecrets returns the values for {{KEY}} placeholders of one SSH profile.
+// The caller inserts them and clears them; they never go to a model.
+func (m *Manager) UsableSecrets(profile string) (map[string][]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.closing || m.db == nil {
+		return nil, ErrPending
+	}
+	return m.db.UsableSecrets(profile)
+}
+
+// SecretKeys lists the keys UsableSecrets would offer to these SSH profiles.
+func (m *Manager) SecretKeys(profiles []string) (credentialimport.KeysOutput, error) {
+	output := credentialimport.KeysOutput{Keys: []credentialimport.Key{}}
+	metadata, err := m.Metadata()
+	if err != nil {
+		return output, ErrPending
+	}
+	scopes := map[string]string{"": "global"}
+	for _, server := range metadata.Servers {
+		for _, account := range server.Accounts {
+			if slices.Contains(profiles, account.Profile) {
+				scopes[server.ID] = "server " + server.Name
+			}
+		}
+	}
+	for _, secret := range metadata.Secrets {
+		if scope, usable := scopes[secret.ServerID]; usable && secret.Ref == "" {
+			output.Keys = append(output.Keys, credentialimport.Key{Name: secret.Name, Scope: scope})
+		}
+	}
+	slices.SortFunc(output.Keys, func(a, b credentialimport.Key) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Scope, b.Scope))
+	})
+	return output, nil
+}
+
+// storeReferences leaves out the secrets whose value is in the database.
+func storeReferences(secrets map[string]vault.SecretBinding) map[string]vault.SecretBinding {
+	linked := make(map[string]vault.SecretBinding)
+	for id, secret := range secrets {
+		if secret.Ref != "" {
+			linked[id] = secret
+		}
+	}
+	return linked
+}
+
 // OutputGuard admits a private model-job capability, never an owner RPC value.
 // History covers admitted snapshots; startup must seed before frozen consumers.
 func (m *Manager) OutputGuard(ctx context.Context) (*outputguard.Snapshot, error) {
@@ -564,10 +606,11 @@ func (m *Manager) OutputGuard(ctx context.Context) (*outputguard.Snapshot, error
 	if err != nil {
 		return nil, outputguard.ErrGuard
 	}
-	if m.link == nil && len(metadata.Secrets) != 0 {
+	linked := storeReferences(metadata.Secrets)
+	if m.link == nil && len(linked) != 0 {
 		return nil, outputguard.ErrGuard
 	}
-	if m.link != nil {
+	if len(linked) != 0 {
 		if m.resources == nil {
 			resource, err := openResources(ctx, m.link)
 			if err != nil {
@@ -578,11 +621,11 @@ func (m *Manager) OutputGuard(ctx context.Context) (*outputguard.Snapshot, error
 		if m.resources.OpenEditor(ctx) != nil {
 			return nil, outputguard.ErrGuard
 		}
-		linked, err := m.resources.Editor().OutputGuard(ctx, metadata.Secrets)
+		values, err := m.resources.Editor().OutputGuard(ctx, linked)
 		if err != nil {
 			return nil, outputguard.ErrGuard
 		}
-		candidate, err = outputguard.Union(candidate, linked)
+		candidate, err = outputguard.Union(candidate, values)
 		if err != nil || m.resources.Check() != nil {
 			return nil, outputguard.ErrGuard
 		}

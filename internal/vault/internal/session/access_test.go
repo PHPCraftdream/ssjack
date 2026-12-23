@@ -562,7 +562,6 @@ func TestOwnerImportConflictKindsRefuseWholePlan(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"unlinked store", ConflictUnlinkedStore, "", false, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -626,9 +625,6 @@ func TestOwnerImportUnsupportedValuesAreConflicts(t *testing.T) {
 		if err != nil || !hasConflict(conflicts, ConflictValueUnsupported, "token") {
 			t.Fatal("session conflicts omitted the unsupported value")
 		}
-		if _, err := fx.imported.SecretChange(0); err == nil {
-			t.Fatal("unsupported value became an owner change")
-		}
 		if s.ApplyOwnerImportDirectory(fx.imported) != ErrImportConflict || s.Status().Revision != 0 {
 			t.Fatal("plan with an unsupported value was applied")
 		}
@@ -659,6 +655,12 @@ func TestVerifyOwnerImportDirectoryDetectsLaterEdits(t *testing.T) {
 		{"account private key", retarget(accounts["main"], func(x *Target) { x.PrivateKey = vaulttest.Target(t).PrivateKey })},
 		{"server removed", func(v *Vault) {
 			delete(v.Servers, fx.alpha)
+			for id, secret := range v.Secrets {
+				if secret.ServerID == fx.alpha {
+					delete(v.Secrets, id)
+					delete(v.SecretValues, id)
+				}
+			}
 			for _, profile := range accounts {
 				delete(v.Targets, profile)
 			}

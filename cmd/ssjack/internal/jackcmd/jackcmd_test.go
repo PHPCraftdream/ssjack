@@ -57,6 +57,13 @@ func (o testOwner) JackSignerAt(_ context.Context, revision uint64, accountID st
 	return mcpdirectory.NewJackSigner(binding)
 }
 
+func (o testOwner) ExportCredentialAt(_ context.Context, revision uint64, selected vault.CredentialID) (vault.ExportedCredential, error) {
+	if revision != o.revision {
+		return vault.ExportedCredential{}, errors.New("another revision")
+	}
+	return o.vault.ExportCredential(selected)
+}
+
 type provider struct{ vault *vault.Vault }
 
 func (p provider) AgentSSH(_ context.Context, server, account string) (*ssh.ClientConfig, string, []ssh.PublicKey, error) {
@@ -83,7 +90,7 @@ func (o *memoryOwner) Status() ownerdb.Status {
 	return status
 }
 func (o *memoryOwner) Metadata() (vault.DirectoryMetadata, error) {
-	metadata := vault.DirectoryMetadata{RemoteMCP: o.vault.RemoteMCP.Metadata()}
+	metadata := vault.DirectoryMetadata{RemoteMCP: o.vault.RemoteMCP.Metadata(), Secrets: o.vault.Secrets}
 	for id, server := range o.vault.Servers {
 		entry := vault.ServerMetadata{ID: id, Name: server.Name}
 		for name, profile := range server.Accounts {
@@ -586,6 +593,22 @@ func TestApplicationToolsAreListedAndCalled(t *testing.T) {
 				t.Fatalf("%s call: %q, %v", account, out, err)
 			}
 		}
+	}
+	// {{KEY}} becomes the value of a global secret, and the answer hides it.
+	for name, value := range map[string]string{"TOKEN": "va\"lue-1", "NUMBER": "424242"} {
+		if _, err := f.owner.vault.SetSecret("", name, "", []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := make(chan string, 1)
+	f.gateway.Received = func(arguments string) { got <- arguments }
+	_, out, err := f.try("agent", "call", "--tool", "echo", "--args", `{"a":"x {{TOKEN}} {{OTHER}}","n":[424242,1.50],"m":"{{NUMBER}}"}`)
+	f.gateway.Received = nil
+	if sent := <-got; err != nil || sent != `{"a":"x va\"lue-1 {{OTHER}}","m":"424242","n":[424242,1.50]}` {
+		t.Fatalf("the server got %q, %v", sent, err)
+	}
+	if strings.Contains(out, "lue-1") || strings.Contains(out, "424242") || strings.Count(out, "[REDACTED]") != 3 || !strings.Contains(out, "{{OTHER}}") || !strings.Contains(out, "1.50") {
+		t.Fatalf("the answer %q", out)
 	}
 	if _, out, err := f.try("agent", "call", "--tool", "echo"); err != nil || !strings.Contains(out, `"text":{}`) {
 		t.Fatalf("without arguments: %q, %v", out, err)

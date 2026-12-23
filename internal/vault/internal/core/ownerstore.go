@@ -63,6 +63,9 @@ func (v *Vault) validateOwnerStore() error {
 		return errors.New("invalid owner-store binding")
 	}
 	for _, alias := range v.Secrets {
+		if alias.Ref == "" {
+			continue
+		}
 		reference, err := appstoreplaceholder.Parse([]byte(alias.Ref))
 		store := reference.StoreID()
 		if err != nil || hex.EncodeToString(store[:]) != o.StoreID {
@@ -94,7 +97,7 @@ func (v *Vault) validateOwnerStore() error {
 			}
 		}
 		for aliasID, alias := range v.Secrets {
-			if aliasID == p.Change.AliasID {
+			if aliasID == p.Change.AliasID || alias.Ref == "" {
 				continue
 			}
 			reference, err := appstoreplaceholder.Parse([]byte(alias.Ref))
@@ -353,6 +356,9 @@ func (v *Vault) FinishOwnerChange(id, transaction, snapshot string, references [
 		candidate.Secrets[change.AliasID] = SecretBinding{Name: change.Name, ServerID: change.ServerID}
 	}
 	for aliasID, alias := range candidate.Secrets {
+		if _, stored := candidate.SecretValues[aliasID]; stored {
+			continue
+		}
 		objectID := change.ObjectID
 		if aliasID != change.AliasID {
 			reference, err := appstoreplaceholder.Parse([]byte(alias.Ref))
@@ -379,7 +385,7 @@ func (v *Vault) FinishOwnerChange(id, transaction, snapshot string, references [
 	if err := candidate.validate(); err != nil {
 		return err
 	}
-	v.Secrets = candidate.Secrets
+	v.Secrets, v.SecretValues = candidate.Secrets, candidate.SecretValues
 	clear(pending.Change.Value)
 	v.OwnerStore.Pending = nil
 	return nil

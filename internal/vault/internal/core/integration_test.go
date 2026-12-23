@@ -748,3 +748,125 @@ func TestDirectoryWithoutSSHKeepsMCPChoiceAndAcceptsAProfile(t *testing.T) {
 		t.Fatalf("profile %q: %v", profile, err)
 	}
 }
+
+func TestSecretsAreKeysAndValuesInTheDatabase(t *testing.T) {
+	v := core.NewDirectory()
+	defer v.Close()
+	host, err := ssh.NewPublicKey(ed25519.NewKeyFromSeed(bytes.Repeat([]byte{3}, ed25519.SeedSize)).Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := v.AddServer("box", "main", core.Target{Address: "example.invalid:22", User: "deploy", Password: []byte("synthetic"), HostKeys: []string{string(ssh.MarshalAuthorizedKey(host))}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]string{"TOKEN": "global value \n with lines ", "LOCAL": "server value"}
+	ids := map[string]string{}
+	for name, scope := range map[string]string{"TOKEN": "", "LOCAL": server} {
+		if ids[name], err = v.SetSecret("", name, scope, []byte(values[name])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := v.SetSecret("", "TOKEN", server, []byte("wins here")); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := core.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := core.Unmarshal(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer loaded.Close()
+	for _, check := range []struct {
+		scope string
+		want  map[string]string
+	}{{"", map[string]string{"TOKEN": values["TOKEN"]}}, {server, map[string]string{"TOKEN": "wins here", "LOCAL": values["LOCAL"]}}} {
+		got := loaded.UsableSecrets(check.scope)
+		if len(got) != len(check.want) {
+			t.Errorf("scope %q: %d secrets", check.scope, len(got))
+		}
+		for name, want := range check.want {
+			if string(got[name]) != want {
+				t.Errorf("scope %q: %s is %q", check.scope, name, got[name])
+			}
+			clear(got[name])
+		}
+	}
+	if string(loaded.SecretValues[ids["TOKEN"]]) != values["TOKEN"] {
+		t.Error("a handed-out value is not a copy")
+	}
+	guard, err := core.CredentialGuard(loaded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	w, err := outputguard.NewWriter(guard, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "x "+values["LOCAL"]+" y"); err != nil || w.Close() != nil || out.String() != "x "+outputguard.Marker+" y" {
+		t.Errorf("mask: %q, %v", out.String(), err)
+	}
+	for name, value := range map[string]string{"short": "abc", "": "long enough", "TOKEN": "long enough", "binary": "\xff\xfe\xff\xfe", "nul": "a\x00bcd", "large": strings.Repeat("x", core.MaxSecretValue+1)} {
+		if _, err := loaded.SetSecret("", name, "", []byte(value)); err == nil {
+			t.Errorf("%q with %d bytes was stored", name, len(value))
+		}
+	}
+	if _, err := loaded.SetSecret(ids["TOKEN"], "RENAMED", "", []byte("new value")); err != nil || string(loaded.UsableSecrets("")["RENAMED"]) != "new value" {
+		t.Errorf("change: %v", err)
+	}
+	if err := loaded.RemoveSecretBinding(ids["TOKEN"]); err != nil || len(loaded.UsableSecrets("")) != 0 || len(loaded.SecretValues) != 2 {
+		t.Errorf("removal: %v", err)
+	}
+	for name, broken := range map[string]func(*core.Vault){
+		"value without a name":  func(v *core.Vault) { v.SecretValues[strings.Repeat("ab", 16)] = []byte("orphan") },
+		"name without a value":  func(v *core.Vault) { v.SecretValues = nil },
+		"value and a reference": func(v *core.Vault) { s := v.Secrets[ids["LOCAL"]]; s.Ref = "x"; v.Secrets[ids["LOCAL"]] = s },
+	} {
+		damaged, err := core.Unmarshal(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		broken(damaged)
+		if _, err := core.Marshal(damaged); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+		damaged.Close()
+	}
+}
+
+func TestRemoveProfileKeepsTheDirectoryConsistent(t *testing.T) {
+	v := core.NewDirectory()
+	defer v.Close()
+	host, err := ssh.NewPublicKey(ed25519.PublicKey(make([]byte, ed25519.PublicKeySize)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := func() core.Target {
+		return core.Target{Address: "box.invalid:22", User: "root", Password: []byte("synthetic"), HostKeys: []string{string(ssh.MarshalAuthorizedKey(host))}, Usage: "both"}
+	}
+	id, err := v.AddServer("box", "main", target())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.SetAccount(id, "second", target()); err != nil {
+		t.Fatal(err)
+	}
+	for _, account := range []string{"second", "main"} {
+		profile, err := v.AccountProfile(id, account)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := v.RemoveProfile(profile); err != nil {
+			t.Fatalf("%s: %v", account, err)
+		}
+	}
+	if len(v.Servers)+len(v.Targets) != 0 {
+		t.Error("the removed profiles left records")
+	}
+	if err := v.RemoveProfile("main"); err != core.ErrNoCredential {
+		t.Errorf("an unknown profile: %v", err)
+	}
+}

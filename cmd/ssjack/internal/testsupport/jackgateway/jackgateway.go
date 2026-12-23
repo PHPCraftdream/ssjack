@@ -38,6 +38,7 @@ type Gateway struct {
 	// Lose drops the answers of this many further requests after they took effect.
 	Lose     atomic.Int32
 	Requests atomic.Int32
+	Received func(arguments string) // sees what "echo" got
 }
 
 func Start(t testing.TB) *Gateway {
@@ -53,7 +54,7 @@ func Start(t testing.TB) *Gateway {
 	verifier, err := jackserver.NewVerifier(jackserver.Config{Aud: Audience, State: g.State, Nonces: jackserver.NewNonceStore(),
 		Native: jackserver.NewNativeTools(jackserver.NativeOptions{}), Audit: jackserver.NewMemoryAuditSink()})
 	fatal(err)
-	signed, err := jackserver.NewHandler(jackserver.HandlerConfig{Verifier: verifier, ServerKey: private, Profile: jackserver.ProfileBoth}, http.HandlerFunc(application))
+	signed, err := jackserver.NewHandler(jackserver.HandlerConfig{Verifier: verifier, ServerKey: private, Profile: jackserver.ProfileBoth}, http.HandlerFunc(g.application))
 	fatal(err)
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.Requests.Add(1)
@@ -72,7 +73,7 @@ func Start(t testing.TB) *Gateway {
 
 // application is a small MCP server behind the gateway: "echo" returns its
 // arguments as JSON text, "fail" reports a tool error, "broken" is no result.
-func application(w http.ResponseWriter, r *http.Request) {
+func (g *Gateway) application(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
@@ -96,6 +97,9 @@ func application(w http.ResponseWriter, r *http.Request) {
 	case "tools/list 2":
 		reply["result"] = map[string]any{"tools": []any{tool("fail")}}
 	case "tools/call echo":
+		if g.Received != nil {
+			g.Received(string(request.Params.Arguments))
+		}
 		reply["result"] = text(string(request.Params.Arguments), false)
 	case "tools/call fail":
 		reply["result"] = text("it {failed}\x1b[2J", true)

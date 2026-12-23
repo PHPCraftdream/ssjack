@@ -223,6 +223,7 @@ func (c Command) valid() bool {
 		}
 		counts := map[string]int{
 			"add-server": 8, "rename-server": 1, "edit-server": 2, "add-account": 5, "edit-account": 5, "edit-proxy": 4,
+			"remove-server": 1, "remove-account": 1,
 			"add-mcp-server": 2, "edit-mcp-server": 3, "remove-mcp-server": 1,
 			"add-mcp-account": 6, "edit-mcp-account": 6, "rename-mcp-account": 1, "remove-mcp-account": 1, "edit-mcp-header": 3,
 		}

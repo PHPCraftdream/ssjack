@@ -2,6 +2,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -29,19 +30,22 @@ type (
 )
 
 type Vault struct {
-	Version     int                        `json:"version"`
-	Targets     map[string]Target          `json:"targets"`
-	Servers     map[string]Server          `json:"servers,omitempty"`
-	Secrets     map[string]SecretBinding   `json:"secrets,omitempty"`
-	OwnerStore  *OwnerStore                `json:"owner_store,omitempty"`
-	RemoteMCP   *mcpdirectory.Directory    `json:"remote_mcp,omitempty"`
-	Rotation    *RotationJournal           `json:"rotation,omitempty"`
-	Approvals   map[string]approval.Record `json:"applications,omitempty"`
-	revision    [sha256.Size]byte
-	payloadHash [sha256.Size]byte
-	format      int
-	unlocked    *keyfile.Unlocked
-	writer      *store.Role
+	Version int                      `json:"version"`
+	Targets map[string]Target        `json:"targets"`
+	Servers map[string]Server        `json:"servers,omitempty"`
+	Secrets map[string]SecretBinding `json:"secrets,omitempty"`
+	// SecretValues has the value of every secret that is no store reference. It
+	// is apart from Secrets, which is copied into display metadata.
+	SecretValues map[string][]byte          `json:"-"`
+	OwnerStore   *OwnerStore                `json:"owner_store,omitempty"`
+	RemoteMCP    *mcpdirectory.Directory    `json:"remote_mcp,omitempty"`
+	Rotation     *RotationJournal           `json:"rotation,omitempty"`
+	Approvals    map[string]approval.Record `json:"applications,omitempty"`
+	revision     [sha256.Size]byte
+	payloadHash  [sha256.Size]byte
+	format       int
+	unlocked     *keyfile.Unlocked
+	writer       *store.Role
 }
 
 func New() *Vault {
@@ -59,6 +63,10 @@ func (v *Vault) Close() {
 	}
 	clear(v.Servers)
 	clear(v.Secrets)
+	for id, value := range v.SecretValues {
+		clear(value)
+		delete(v.SecretValues, id)
+	}
 	v.OwnerStore.clear()
 	v.OwnerStore = nil
 	v.RemoteMCP.Clear()
@@ -553,3 +561,146 @@ func passwordIdentityMetadata(profile string, target Target) ([]byte, error) {
 
 // Validate checks the vault's schema, bounds and cross-record invariants.
 func Validate(v *Vault) error { return v.validate() }
+
+// CredentialID selects one credential: an SSH account by server ID and name, a
+// remote MCP account by ID, its mcp-jack key, or a secret by ID.
+type CredentialID struct {
+	Kind     string // "ssh", "mcp", "jack" or "secret"
+	ServerID string
+	Account  string
+	ID       string
+}
+
+// ExportedCredential is a copy that the caller has to clear.
+type ExportedCredential struct {
+	Form  string // "key", "password", "seed", "bearer", "basic" or "value"
+	Value []byte
+	// Jack describes the connection of a seed; its own secrets are empty.
+	Jack mcpdirectory.JackBinding
+}
+
+var ErrNoCredential = errors.New("the selected credential does not exist or has no value")
+
+func (v *Vault) ExportCredential(selected CredentialID) (ExportedCredential, error) {
+	var result ExportedCredential
+	switch selected.Kind {
+	case "ssh":
+		profile, err := v.AccountProfile(selected.ServerID, selected.Account)
+		if err != nil {
+			return result, ErrNoCredential
+		}
+		target := v.Targets[profile]
+		result.Form, result.Value = "key", bytes.Clone(target.PrivateKey)
+		if len(target.Password) != 0 {
+			result.Form, result.Value = "password", bytes.Clone(target.Password)
+		}
+	case "secret":
+		result.Form, result.Value = "value", bytes.Clone(v.SecretValues[selected.ID])
+	case "mcp":
+		if v.RemoteMCP != nil {
+			auth := v.RemoteMCP.Accounts[selected.ID].Auth
+			result.Form, result.Value = auth.Kind, bytes.Clone(auth.Secret)
+		}
+	case "jack":
+		binding, err := v.RemoteMCPJackBindingCopy(selected.ID)
+		if err != nil {
+			return result, ErrNoCredential
+		}
+		result.Form, result.Value = "seed", binding.Seed
+		binding.Seed = nil
+		clear(binding.Generation)
+		binding.Generation = nil
+		result.Jack = binding
+	}
+	if len(result.Value) == 0 {
+		return ExportedCredential{}, ErrNoCredential
+	}
+	return result, nil
+}
+
+// inUse tells what else needs an SSH account, or nil.
+func (v *Vault) inUse(serverID, account string) error {
+	if v.RemoteMCP != nil {
+		for _, binding := range v.RemoteMCP.JackBindings {
+			if binding.SSHServerID == serverID && (account == "" || binding.SSHAccount == account) {
+				return errors.New("an mcp-jack connection uses this SSH account as its tunnel; delete that key first")
+			}
+		}
+	}
+	return nil
+}
+
+// RemoveServer deletes a server with all its SSH accounts.
+func (v *Vault) RemoveServer(id string) error {
+	server, exists := v.Servers[id]
+	if !exists {
+		return ErrNoCredential
+	}
+	if err := v.inUse(id, ""); err != nil {
+		return err
+	}
+	for _, secret := range v.Secrets {
+		if secret.ServerID == id {
+			return errors.New("this server has secrets of its own; delete them first")
+		}
+	}
+	for account := range server.Accounts {
+		v.dropAccount(id, account)
+	}
+	delete(v.Servers, id)
+	return v.validate()
+}
+
+// RemoveAccount deletes one SSH account. A server needs at least one.
+func (v *Vault) RemoveAccount(serverID, account string) error {
+	server, exists := v.Servers[serverID]
+	if !exists || server.Accounts[account] == "" {
+		return ErrNoCredential
+	}
+	if len(server.Accounts) == 1 {
+		return errors.New("this is the only account of the server; delete the server instead")
+	}
+	if err := v.inUse(serverID, account); err != nil {
+		return err
+	}
+	v.dropAccount(serverID, account)
+	return v.validate()
+}
+
+// RemoveProfile deletes a connection by its profile name; with the last account
+// of a server the server goes too.
+func (v *Vault) RemoveProfile(profile string) error {
+	for id, server := range v.Servers {
+		for account, name := range server.Accounts {
+			if name != profile {
+				continue
+			}
+			if len(server.Accounts) == 1 {
+				return v.RemoveServer(id)
+			}
+			return v.RemoveAccount(id, account)
+		}
+	}
+	target, exists := v.Targets[profile]
+	if !exists {
+		return ErrNoCredential
+	}
+	clear(target.PrivateKey)
+	clear(target.Password)
+	target.Proxy.Clear()
+	delete(v.Targets, profile)
+	return nil
+}
+
+func (v *Vault) dropAccount(serverID, account string) {
+	profile := v.Servers[serverID].Accounts[account]
+	target := v.Targets[profile]
+	clear(target.PrivateKey)
+	clear(target.Password)
+	target.Proxy.Clear()
+	delete(v.Targets, profile)
+	delete(v.Servers[serverID].Accounts, account)
+	if v.RemoteMCP != nil {
+		delete(v.RemoteMCP.Last, profile)
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/application"
 	"github.com/PHPCraftdream/ssjack/internal/application/discovery"
 	"github.com/PHPCraftdream/ssjack/internal/broker"
+	"github.com/PHPCraftdream/ssjack/internal/credentialimport"
 	"github.com/PHPCraftdream/ssjack/internal/enrollment"
 	"github.com/PHPCraftdream/ssjack/internal/launch"
 	"github.com/PHPCraftdream/ssjack/internal/mcpbridge"
@@ -78,6 +79,7 @@ type fullModeOptions struct {
 type confirmConfigOutput struct {
 	ConfirmElicitation bool `json:"confirm_elicitation"`
 	CredentialImport   bool `json:"credential_import"`
+	SecretKeys         bool `json:"secret_keys"`
 }
 
 type fullModeSession struct {
@@ -215,8 +217,8 @@ func startFullMode(ctx context.Context, opts fullModeOptions) (fullModeSession, 
 	}
 	cleanups = append(cleanups, func(*int, *error) { transferManager.Close() })
 	var importer *credimport.Importer
+	database := credentials.OwnerDatabase()
 	if opts.credentialImport {
-		database := credentials.OwnerDatabase()
 		if database == nil {
 			return session, cleanup, errors.New("--allow-credential-import requires a directory database")
 		}
@@ -225,7 +227,10 @@ func startFullMode(ctx context.Context, opts fullModeOptions) (fullModeSession, 
 	}
 	session.handler = func(ctx context.Context, request wire.Request) wire.Reply {
 		if request.Operation == "confirm_config" {
-			return broker.Result(confirmConfigOutput{ConfirmElicitation: opts.confirmElicitation, CredentialImport: importer != nil}, nil)
+			return broker.Result(confirmConfigOutput{ConfirmElicitation: opts.confirmElicitation, CredentialImport: importer != nil, SecretKeys: database != nil}, nil)
+		}
+		if request.Operation == credentialimport.OpKeys && database != nil {
+			return broker.Result(database.SecretKeys(credentials.Targets()))
 		}
 		if reply, handled := importer.Handle(ctx, request); handled {
 			return reply

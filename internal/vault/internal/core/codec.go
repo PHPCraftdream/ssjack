@@ -149,6 +149,10 @@ func Unmarshal(data []byte) (*Vault, error) {
 		v.Close()
 		return nil, errors.New("invalid vault values")
 	}
+	if err := v.loadSecretValues(data); err != nil {
+		v.Close()
+		return nil, err
+	}
 	// The wire form carries the record name only as the map key; backfill it
 	// before validation requires the key to equal the record name.
 	for name, rec := range v.Approvals {
@@ -162,6 +166,26 @@ func Unmarshal(data []byte) (*Vault, error) {
 	return &v, nil
 }
 
+func (v *Vault) loadSecretValues(data []byte) error {
+	var stored struct {
+		Secrets map[string]struct {
+			Value []byte `json:"value"`
+		} `json:"secrets"`
+	}
+	if err := pure.LoadsInto(string(data), &stored); err != nil {
+		return errors.New("invalid named secret value")
+	}
+	for id, secret := range stored.Secrets {
+		if len(secret.Value) != 0 {
+			if v.SecretValues == nil {
+				v.SecretValues = make(map[string][]byte)
+			}
+			v.SecretValues[id] = secret.Value
+		}
+	}
+	return nil
+}
+
 func directoryRecords(v *Vault) (map[string]any, map[string]any) {
 	servers, secrets := make(map[string]any), make(map[string]any)
 	for id, server := range v.Servers {
@@ -172,7 +196,13 @@ func directoryRecords(v *Vault) (map[string]any, map[string]any) {
 		servers[id] = map[string]any{"name": server.Name, "accounts": accounts}
 	}
 	for id, secret := range v.Secrets {
-		secrets[id] = map[string]any{"name": secret.Name, "server_id": secret.ServerID, "ref": secret.Ref}
+		record := map[string]any{"name": secret.Name, "server_id": secret.ServerID}
+		if secret.Ref != "" {
+			record["ref"] = secret.Ref
+		} else {
+			record["value"] = v.SecretValues[id]
+		}
+		secrets[id] = record
 	}
 	return servers, secrets
 }
@@ -436,7 +466,11 @@ func validateDirectoryFields(root map[string]any) error {
 		if !ok || len(secret) != 3 {
 			return errors.New("invalid named secret fields")
 		}
-		for _, field := range []string{"name", "server_id", "ref"} {
+		content := "ref"
+		if _, stored := secret["value"]; stored {
+			content = "value"
+		}
+		for _, field := range []string{"name", "server_id", content} {
 			if _, ok := secret[field].(string); !ok {
 				return errors.New("invalid named secret field type")
 			}

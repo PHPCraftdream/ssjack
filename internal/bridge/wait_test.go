@@ -321,6 +321,10 @@ func TestCredentialImportToolsPassFileNames(t *testing.T) {
 		if request.Operation == credentialimport.OpSecret {
 			return wire.Reply{Error: "refused by the keeper"}
 		}
+		if request.Operation == credentialimport.OpKeys {
+			seen = seen[:len(seen)-1]
+			return broker.Result(credentialimport.KeysOutput{Keys: []credentialimport.Key{{Name: "TOKEN", Scope: "global"}, {Name: "DB", Scope: "server box"}}}, nil)
+		}
 		return broker.Result(credentialimport.Output{Stored: request.Operation, Detail: "public"}, nil)
 	})
 	if err != nil {
@@ -336,6 +340,7 @@ func TestCredentialImportToolsPassFileNames(t *testing.T) {
 		server := NewServer(connection)
 		if enabled {
 			AddCredentialImport(server, connection)
+			AddSecretKeys(server, connection)
 		}
 		serverTransport, clientTransport := mcp.NewInMemoryTransports()
 		serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -377,6 +382,13 @@ func TestCredentialImportToolsPassFileNames(t *testing.T) {
 				if err != nil || text != want || result.IsError != (name == credentialimport.OpSecret) {
 					t.Fatalf("%s: %q, %v", name, text, err)
 				}
+			}
+			keys, err := session.CallTool(ctx, &mcp.CallToolParams{Name: credentialimport.OpKeys, Arguments: map[string]any{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text, err := ResultText(keys); err != nil || text != "- TOKEN (global)\n- DB (server box)" {
+				t.Fatalf("keys: %q, %v", text, err)
 			}
 			// A value has no field to go into.
 			if result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: credentialimport.OpSecret, Arguments: map[string]any{"name": "token", "file": "f", "value": "x"}}); err == nil && !result.IsError {

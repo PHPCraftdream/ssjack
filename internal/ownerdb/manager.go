@@ -3,14 +3,15 @@ package ownerdb
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"sync"
 
 	"github.com/PHPCraftdream/ssjack/internal/appstorecrypto"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreentry"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/PHPCraftdream/ssjack/internal/ownerclone"
@@ -393,55 +394,69 @@ func (m *Manager) edit(expected *uint64, edit func(*vault.Vault) error) error {
 	return apply(func(v *vault.Vault) error {
 		owner := copyLink(v.OwnerStore)
 		defer clearLink(owner)
-		aliases := make(map[string]vault.SecretBinding, len(v.Secrets))
-		for id, alias := range v.Secrets {
-			aliases[id] = alias
+		aliases := maps.Clone(v.Secrets)
+		values := make(map[string][32]byte, len(v.SecretValues))
+		for id, value := range v.SecretValues {
+			values[id] = sha256.Sum256(value)
 		}
 		if err := edit(v); err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(owner, v.OwnerStore) || !reflect.DeepEqual(aliases, v.Secrets) {
-			return errors.New("server forms cannot change linked owner material or secret bindings")
+		if !reflect.DeepEqual(owner, v.OwnerStore) || !maps.Equal(aliases, v.Secrets) || len(values) != len(v.SecretValues) {
+			return errSecretsInForm
+		}
+		for id, value := range v.SecretValues {
+			if values[id] != sha256.Sum256(value) {
+				return errSecretsInForm
+			}
 		}
 		return nil
 	})
 }
+
+var errSecretsInForm = errors.New("server forms cannot change secrets")
 
 func (m *Manager) Submit(change vault.OwnerChange) error { return m.submit(nil, change) }
 func (m *Manager) SubmitAt(expected uint64, change vault.OwnerChange) error {
 	return m.submit(&expected, change)
 }
 func (m *Manager) submit(expected *uint64, change vault.OwnerChange) error {
-	if !appstoreentry.Supported() {
-		return errors.New("linked secret editing requires a supported native owner runtime")
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.closing || m.busy || m.pending != nil || m.err != nil || m.link == nil || m.imp.owns() || m.rotationBlocksMutation() {
+	if m.closed || m.closing || m.busy || m.pending != nil || m.err != nil || m.db == nil || m.imp.owns() || m.rotationBlocksMutation() {
 		return ErrPending
 	}
-	var pending *vault.OwnerIntent
 	apply := m.db.Apply
 	if expected != nil {
 		apply = func(edit func(*vault.Vault) error) error { return m.db.ApplyAt(*expected, edit) }
 	}
-	err := apply(func(v *vault.Vault) error {
-		if _, err := v.StageOwnerChange(change); err != nil {
-			return err
-		}
-		pending = copyIntent(v.OwnerStore.Pending)
-		return nil
-	})
-	if err != nil {
-		if pending != nil {
-			clear(pending.Change.Value)
-		}
+	return apply(func(v *vault.Vault) error { return changeSecret(v, change) })
+}
+
+var errSecretChanged = errors.New("the secret changed before the requested edit")
+
+// changeSecret writes a value into the database. A secret that was only a
+// reference to an application store gets its new value here, too.
+func changeSecret(v *vault.Vault, change vault.OwnerChange) error {
+	if change.Action == "add" {
+		_, err := v.SetSecret("", change.Name, change.ServerID, change.Value)
 		return err
 	}
-	m.pending, m.busy = pending, true
-	m.jobs <- pending.ID
-	m.signal()
-	return nil
+	current, exists := v.Secrets[change.AliasID]
+	if !exists || current.Ref != change.PreviousReference {
+		return errSecretChanged
+	}
+	switch change.Action {
+	case "update":
+		_, err := v.SetSecret(change.AliasID, change.Name, change.ServerID, change.Value)
+		return err
+	case "remove":
+		if current.Name != change.Name || current.ServerID != change.ServerID || len(change.Value) != 0 {
+			return errSecretChanged
+		}
+		return v.RemoveSecretBinding(change.AliasID)
+	}
+	return errors.New("unsupported secret change")
 }
 
 func (m *Manager) admit(expected *uint64, publish func() error) error {

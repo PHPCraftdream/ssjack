@@ -155,9 +155,9 @@ func RunVaultCommand(ctx context.Context, path string, args []string) (int, erro
 		if !confirmed {
 			return 1, errors.New("removal cancelled")
 		}
-		clear(target.PrivateKey)
-		clear(target.Password)
-		delete(v.Targets, name)
+		if err := v.RemoveProfile(name); err != nil {
+			return 1, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return 1, err

@@ -11,8 +11,6 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/PHPCraftdream/ssjack/internal/appstorecrypto"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreref"
 	"github.com/PHPCraftdream/ssjack/internal/keyfile"
 	"github.com/PHPCraftdream/ssjack/internal/ownerarchive"
 	"github.com/PHPCraftdream/ssjack/internal/ownerclone"
@@ -71,9 +69,6 @@ func syncDatabase(ctx context.Context, path string, db *vault.Session) error {
 	return ctx.Err()
 }
 
-// errImportEntries is fixed text for an alias this import cannot prove it owns.
-var errImportEntries = errors.New("imported entries changed")
-
 // importArchive runs steps in a fixed order on the single worker. Its return
 // value becomes m.err only when destination effects exist; a failure without
 // effects leaves the plan staged and the manager fully usable.
@@ -114,22 +109,8 @@ func (m *Manager) applyImport(ctx context.Context, staged *vault.OwnerImport, re
 	if err := syncDatabase(ctx, m.path, m.db); err != nil {
 		return err
 	}
-	preview := staged.Preview()
-	if len(preview.Secrets) > 0 {
-		// The store must be reachable before any destination mutation.
-		if m.resources == nil {
-			resource, err := openResources(ctx, m.link)
-			if err != nil {
-				return err
-			}
-			m.resources = resource
-		}
-		if err := m.resources.Check(); err != nil {
-			return err
-		}
-	}
 	if resume {
-		// Exact proof that servers, accounts and credentials are still ours.
+		// Exact proof that everything this import wrote is still unchanged.
 		if err := m.db.VerifyOwnerImportDirectory(staged); err != nil {
 			return err
 		}
@@ -141,113 +122,8 @@ func (m *Manager) applyImport(ctx context.Context, staged *vault.OwnerImport, re
 		m.mu.Lock()
 		m.imp.effects = true
 		m.mu.Unlock()
-		if err := syncDatabase(ctx, m.path, m.db); err != nil {
-			return err
-		}
 	}
-	for index, secret := range preview.Secrets {
-		// Abort and timeouts stop before the next secret is staged.
-		if err := m.importStopped(ctx); err != nil {
-			return err
-		}
-		metadata, err := m.db.Metadata()
-		if err != nil {
-			return err
-		}
-		if binding, present := metadata.Secrets[secret.AliasID]; present {
-			// Never skip or overwrite an alias this import cannot prove it published.
-			if err := m.adoptImportAlias(secret, binding); err != nil {
-				return err
-			}
-			continue
-		}
-		id, err := m.stageImportSecret(staged, index)
-		if err != nil {
-			return err
-		}
-		if err := m.process(ctx, id); err != nil {
-			return err
-		}
-		if err := m.recordImportReceipt(secret); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// importPublished counts plan secrets whose alias still carries exactly the
-// receipted ref under the plan's name and scope.
-func importPublished(plan []vault.ImportSecret, receipts map[string]string, current map[string]vault.SecretBinding) int {
-	count := 0
-	for _, secret := range plan {
-		receipt, receipted := receipts[secret.AliasID]
-		binding, exists := current[secret.AliasID]
-		if receipted && exists && binding.Name == secret.Name && binding.ServerID == secret.ServerID && binding.Ref == receipt {
-			count++
-		}
-	}
-	return count
-}
-
-// importAliasOwned is pure: an existing alias is import-owned only when its
-// ref equals the receipt exactly (receipts advance solely via importCommitted)
-// and name and scope equal the plan.
-func importAliasOwned(secret vault.ImportSecret, binding vault.SecretBinding, receipts map[string]string) bool {
-	receipt, receipted := receipts[secret.AliasID]
-	return receipted && binding.Name == secret.Name && binding.ServerID == secret.ServerID && binding.Ref == receipt
-}
-
-// adoptImportAlias only checks ownership; it never writes a receipt.
-func (m *Manager) adoptImportAlias(secret vault.ImportSecret, binding vault.SecretBinding) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !importAliasOwned(secret, binding, m.imp.published) {
-		return errImportEntries
-	}
-	return nil
-}
-
-// recordImportReceipt verifies that the commit hook already receipted the
-// published alias; metadata alone never creates or moves a receipt.
-func (m *Manager) recordImportReceipt(secret vault.ImportSecret) error {
-	metadata, err := m.db.Metadata()
-	if err != nil {
-		return err
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !importAliasOwned(secret, metadata.Secrets[secret.AliasID], m.imp.published) {
-		return errImportEntries
-	}
-	return nil
-}
-
-// stageImportSecret stages the same durable owner intent Submit does; the
-// existing explicit recovery owns it if publication fails.
-func (m *Manager) stageImportSecret(staged *vault.OwnerImport, index int) (string, error) {
-	change, err := staged.SecretChange(index)
-	if err != nil {
-		return "", err
-	}
-	defer clear(change.Value)
-	var pending *vault.OwnerIntent
-	err = m.db.Apply(func(v *vault.Vault) error {
-		if _, err := v.StageOwnerChange(change); err != nil {
-			return err
-		}
-		pending = copyIntent(v.OwnerStore.Pending)
-		return nil
-	})
-	if err != nil {
-		if pending != nil {
-			clear(pending.Change.Value)
-		}
-		return "", err
-	}
-	m.mu.Lock()
-	m.pending, m.imp.inflight = pending, change.AliasID
-	m.mu.Unlock()
-	return pending.ID, nil
+	return syncDatabase(ctx, m.path, m.db)
 }
 
 type Snapshot struct {
@@ -454,7 +330,6 @@ func (m *Manager) reconcile(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	m.importCommitted(pending.Change, commit.Refs)
 	if err := syncDatabase(ctx, m.path, m.db); err != nil {
 		return err
 	}
@@ -499,92 +374,4 @@ func (m *Manager) cancelDraft(ctx context.Context) error {
 	return nil
 }
 
-// followImportCommit returns receipts advanced by one authenticated owner
-// commit and whether the committed intent's own alias was receipted. Every
-// dirty commit re-versions all objects and FinishOwnerChange moves every alias
-// to the commit's ref for the same object ID, so earlier receipts may only
-// follow the exact commit refs; unmatched receipts stay stale and later exact
-// checks fail closed. A commit that is not the in-flight import intent never
-// moves anything.
-func followImportCommit(plan []vault.ImportSecret, receipts map[string]string, inflight string, current map[string]vault.SecretBinding, change vault.OwnerChange, refs []appstoreref.Ref) (map[string]string, bool) {
-	next := make(map[string]string, len(receipts)+1)
-	for alias, ref := range receipts {
-		next[alias] = ref
-	}
-	if inflight == "" || inflight != change.AliasID {
-		return next, false
-	}
-	byObject := make(map[[16]byte]appstoreref.Ref, len(refs))
-	for _, ref := range refs {
-		object := ref.ObjectID()
-		if _, duplicate := byObject[object]; duplicate {
-			return next, false
-		}
-		byObject[object] = ref
-	}
-	// exact encodes the commit ref when the alias's metadata equals it byte for byte.
-	exact := func(binding vault.SecretBinding, ref appstoreref.Ref) (string, bool) {
-		encoded, err := appstoreplaceholder.Encode(ref)
-		return string(encoded), err == nil && binding.Ref == string(encoded)
-	}
-	own := false
-	for _, secret := range plan {
-		if secret.AliasID == change.AliasID {
-			own = true
-		}
-		receipt, receipted := receipts[secret.AliasID]
-		if !receipted {
-			continue
-		}
-		old, err := appstoreplaceholder.Parse([]byte(receipt))
-		if err != nil {
-			continue
-		}
-		ref, found := byObject[old.ObjectID()]
-		binding, exists := current[secret.AliasID]
-		if !found || !exists || ref.StoreID() != old.StoreID() || binding.Name != secret.Name || binding.ServerID != secret.ServerID {
-			continue
-		}
-		if encoded, same := exact(binding, ref); same {
-			next[secret.AliasID] = encoded
-		}
-	}
-	object, err := decodeOwnerID(change.ObjectID)
-	ref, found := byObject[object]
-	binding, exists := current[change.AliasID]
-	if !own || err != nil || !found || !exists || binding.Name != change.Name || binding.ServerID != change.ServerID {
-		return next, false
-	}
-	encoded, same := exact(binding, ref)
-	if same {
-		next[change.AliasID] = encoded
-	}
-	return next, same
-}
-
-// importCommitted receipts an authenticated owner commit for the import; the
-// metadata is read before m.mu is taken.
-func (m *Manager) importCommitted(change vault.OwnerChange, refs []appstoreref.Ref) {
-	metadata, err := m.db.Metadata()
-	if err != nil {
-		return
-	}
-	m.importCommittedWith(change, refs, metadata.Secrets)
-}
-
 func (m *Manager) SetSSHStatus(status func() sshstatus.Status) { m.db.SetSSHStatus(status) }
-
-func (m *Manager) importCommittedWith(change vault.OwnerChange, refs []appstoreref.Ref, secrets map[string]vault.SecretBinding) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !m.imp.owns() {
-		return
-	}
-	next, ok := followImportCommit(m.imp.preview.Secrets, m.imp.published, m.imp.inflight, secrets, change, refs)
-	if len(next) > 0 || ok {
-		m.imp.published = next
-	}
-	if ok {
-		m.imp.inflight = ""
-	}
-}

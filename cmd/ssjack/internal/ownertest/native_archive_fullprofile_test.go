@@ -4,24 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/binary"
-	"encoding/hex"
 	"fmt"
-	"io"
-	"log"
-	"math/big"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -29,26 +17,17 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/credimport"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreanchorcore"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreanchorreply"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreanchorrequest"
-	"github.com/PHPCraftdream/ssjack/internal/appstorecrypto"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreentry"
-	"github.com/PHPCraftdream/ssjack/internal/appstorefile"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreheader"
 	"github.com/PHPCraftdream/ssjack/internal/credentialimport"
 	"github.com/PHPCraftdream/ssjack/internal/flakediag"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerarchive"
 	"github.com/PHPCraftdream/ssjack/internal/ownercontrol"
-	"github.com/PHPCraftdream/ssjack/internal/ownerfs"
 	"github.com/PHPCraftdream/ssjack/internal/ownerlocal"
 	"github.com/PHPCraftdream/ssjack/internal/ownerterminal"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 	"github.com/PHPCraftdream/ssjack/internal/wire"
 )
 
-const nativeArchiveMaster = "synthetic native archive installation password"
 const nativeArchivePassword = "synthetic native archive vault password"
 const nativeArchiveValue = "synthetic native selected private application value"
 const nativeArchiveExcluded = "synthetic native excluded global application value"
@@ -82,134 +61,7 @@ func importDigest(t nativeKeeperReporter, path string) [32]byte {
 	return sha256.Sum256(importBytes(t, path))
 }
 
-// The test authority is volatile. It tests native clients, not durable service storage.
-func nativeArchiveAuthority(t *testing.T, header appstoreheader.Header, dev, ino uint64) appstorecrypto.Binding {
-	t.Helper()
-	now := time.Now()
-	caKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{91}, 32))
-	caTemplate := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, caKey.Public(), caKey)
-	nativeArchiveMust(t, err)
-	ca, err := x509.ParseCertificate(caDER)
-	nativeArchiveMust(t, err)
-	roots := x509.NewCertPool()
-	roots.AddCert(ca)
-	leaf := func(seed byte, usage x509.ExtKeyUsage) tls.Certificate {
-		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, 32))
-		template := &x509.Certificate{SerialNumber: big.NewInt(int64(seed)), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{usage}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
-		der, err := x509.CreateCertificate(rand.Reader, template, ca, key.Public(), caKey)
-		nativeArchiveMust(t, err)
-		return tls.Certificate{Certificate: [][]byte{der, caDER}, PrivateKey: key}
-	}
-	serverCert, clientCert := leaf(92, x509.ExtKeyUsageServerAuth), leaf(93, x509.ExtKeyUsageClientAuth)
-	signer := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{94}, 32))
-	credential := sha256.Sum256(clientCert.Certificate[0])
-	grant, err := appstoreanchorcore.NewGrant(header.StoreID(), credential, appstoreanchorcore.Writer)
-	nativeArchiveMust(t, err)
-	current, err := appstoreanchorcore.Missing(header.StoreID())
-	nativeArchiveMust(t, err)
-	var mu sync.Mutex
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/anchor" || r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || sha256.Sum256(r.TLS.PeerCertificates[0].Raw) != credential || r.Header.Get("Content-Type") != "application/octet-stream" {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		raw, err := io.ReadAll(io.LimitReader(r.Body, 305))
-		if err != nil || len(raw) > 304 {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		request, err := appstoreanchorcore.Parse(raw, header.StoreID())
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		result, err := appstoreanchorcore.Evaluate(request, grant, current)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		unsigned, err := result.Unsigned()
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		if next, ok := result.Next(); ok {
-			current = next
-		}
-		signature := ed25519.Sign(signer, unsigned[:])
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Write(append(unsigned[:], signature...))
-	})
-	server := httptest.NewUnstartedServer(handler)
-	server.Config.ErrorLog = log.New(io.Discard, "", 0)
-	server.TLS = &tls.Config{Certificates: []tls.Certificate{serverCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, SessionTicketsDisabled: true, NextProtos: []string{"http/1.1"}}
-	server.StartTLS()
-	privateDER, err := x509.MarshalPKCS8PrivateKey(clientCert.PrivateKey)
-	if err != nil {
-		server.Close()
-		t.Fatal("native archive fixture operation failed")
-	}
-	t.Cleanup(func() { server.Close(); clear(privateDER); clear(signer) })
-	return appstorecrypto.Binding{Endpoint: server.URL + "/anchor", RootsDER: [][]byte{caDER}, CertificateDER: clientCert.Certificate, PrivateDER: privateDER, ServiceKey: signer.Public().(ed25519.PublicKey), Header: header, DirectoryDev: dev, DirectoryIno: ino}
-}
-
-func nativeArchiveInstallation(t *testing.T, ctx context.Context) (string, string) {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "installation")
-	root, err := ownerfs.MakeRoot(path)
-	nativeArchiveMust(t, err)
-	nativeArchiveMust(t, root.Close())
-	store, err := appstoreentry.Open(path)
-	nativeArchiveMust(t, err)
-	defer store.Close()
-	dev, ino, err := store.Identity()
-	nativeArchiveMust(t, err)
-	var raw [appstoreheader.Size]byte
-	copy(raw[:8], "SSAPP001")
-	binary.BigEndian.PutUint16(raw[8:10], 1)
-	_, err = rand.Read(raw[12:44])
-	nativeArchiveMust(t, err)
-	binary.BigEndian.PutUint32(raw[60:64], appstoreheader.ChunkSize)
-	binary.BigEndian.PutUint64(raw[64:72], appstoreheader.ChunkSize)
-	binary.BigEndian.PutUint32(raw[72:76], 1)
-	_, err = rand.Read(raw[80:])
-	nativeArchiveMust(t, err)
-	header, err := appstoreheader.Parse(raw[:])
-	nativeArchiveMust(t, err)
-	binding := nativeArchiveAuthority(t, header, dev, ino)
-	master := []byte(nativeArchiveMaster)
-	defer clear(master)
-	encoded, err := appstorecrypto.NewInstallation(ctx, header, master, binding)
-	nativeArchiveMust(t, err)
-	defer clear(encoded)
-	nativeArchiveMust(t, store.Install(encoded))
-	installation, err := appstorecrypto.UnlockInstallation(ctx, encoded, master)
-	nativeArchiveMust(t, err)
-	defer installation.Close()
-	file, err := store.Root()
-	nativeArchiveMust(t, err)
-	directory, err := appstorefile.Open(file, header.StoreID())
-	nativeArchiveMust(t, file.Close())
-	nativeArchiveMust(t, err)
-	defer directory.Close()
-	_, transport, err := installation.Writer(directory)
-	nativeArchiveMust(t, err)
-	defer transport.Close()
-	create, err := appstoreanchorrequest.NewCreate(header.StoreID())
-	nativeArchiveMust(t, err)
-	reply, _, err := transport.Submit(ctx, create)
-	nativeArchiveMust(t, err)
-	if reply.Outcome() != appstoreanchorreply.Committed {
-		t.Fatal("native archive installation genesis did not commit")
-	}
-	id := header.StoreID()
-	return path, hex.EncodeToString(id[:])
-}
-
-func nativeArchiveDatabase(t *testing.T, ctx context.Context, store, id string, seeded bool) (*ownercontrol.Control, string, string) {
+func nativeArchiveDatabase(t *testing.T, ctx context.Context, seeded bool) (*ownercontrol.Control, string, string) {
 	t.Helper()
 	v := vault.NewDirectory()
 	defer v.Close()
@@ -229,9 +81,6 @@ func nativeArchiveDatabase(t *testing.T, ctx context.Context, store, id string, 
 		target.User = "excluded-user"
 		nativeArchiveMust(t, v.SetAccount(server, "excluded", target))
 	}
-	master := []byte(nativeArchiveMaster)
-	defer clear(master)
-	nativeArchiveMust(t, v.LinkOwnerStore(vault.OwnerStore{Directory: store, StoreID: id, Master: master}))
 	password := []byte(nativeArchivePassword)
 	defer clear(password)
 	path := filepath.Join(t.TempDir(), "archive.ktav")
@@ -317,7 +166,6 @@ func nativeArchiveCommand(t *testing.T, ctx context.Context, database, label str
 		trace.cleanup(t, "", "native archive terminal output did not join")
 		for _, private := range []struct{ class, value string }{
 			{"vault-password", nativeArchivePassword},
-			{"installation-password", nativeArchiveMaster},
 			{"selected-value", nativeArchiveValue},
 			{"excluded-value", nativeArchiveExcluded},
 			{"ssh-credential", nativeArchiveCredential},
@@ -406,8 +254,7 @@ func TestVaultCredentialImportFullProfile(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	store, id := nativeArchiveInstallation(t, ctx)
-	control, database, _ := nativeArchiveDatabase(t, ctx, store, id, true)
+	control, database, _ := nativeArchiveDatabase(t, ctx, true)
 	importer := credimport.NewFor(control)
 	const value = "synthetic imported application value"
 	const password = "synthetic imported SSH password"
@@ -461,8 +308,7 @@ func TestVaultOwnerArchiveFullProfile(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	store, id := nativeArchiveInstallation(t, ctx)
-	control, database, server := nativeArchiveDatabase(t, ctx, store, id, true)
+	control, database, server := nativeArchiveDatabase(t, ctx, true)
 	mcpServerID, mcpAccounts := nativeArchiveMCPSelection(t, control)
 	before := importBytes(t, database)
 	secretArgs := []string{"add-secret", "--scope", "server", "--server", "archive-source", "--name", "selected-value"}
@@ -493,10 +339,13 @@ func TestVaultOwnerArchiveFullProfile(t *testing.T) {
 		valueVerifyReporter.Fatal("native archive source vault load failed")
 	}
 	valueVerifyTrace.flow.Complete()
-	alias, reference := "", ""
+	alias := ""
 	for key, binding := range loaded.Secrets {
 		if binding.ServerID == server {
-			alias, reference = key, binding.Ref
+			alias = key
+			if string(loaded.SecretValues[key]) != nativeArchiveValue || binding.Ref != "" {
+				applyReporter.Fatal("native value helper did not store the value in the database")
+			}
 		}
 	}
 	loaded.Close()
@@ -543,7 +392,7 @@ func TestVaultOwnerArchiveFullProfile(t *testing.T) {
 	exportVerifyTrace.recordCaptured("source-endpoint-close", "attempt", "")
 	nativeArchiveCheckpoint(t, exportVerifyTrace, "source-endpoint-close", "native archive source coordinator did not close", control.Close(ctx))
 	exportVerifyTrace.flow.Complete()
-	destination, target, _ := nativeArchiveDatabase(t, ctx, store, id, false)
+	destination, target, _ := nativeArchiveDatabase(t, ctx, false)
 	importTrace := nativeArchiveCommand(t, ctx, target, "native archive import encrypted apply", false, []string{"import", "--file", archives["encrypted"]},
 		nativeArchiveInput{"archive-unlock", "Archive password:", []byte(nativeArchivePassword)},
 		nativeArchiveInput{"import-preview-server", "MCP server \"archive-mcp\"", nil},
@@ -565,14 +414,8 @@ func TestVaultOwnerArchiveFullProfile(t *testing.T) {
 	if imported.Secrets[alias].ServerID != server {
 		importReporter.Fatal("native import secret lost its server scope")
 	}
-	if imported.Secrets[alias].Ref == reference {
-		importReporter.Fatal("native import reused the source publication")
-	}
-	if imported.OwnerStore == nil {
-		importReporter.Fatal("native import lost its owner store link")
-	}
-	if imported.OwnerStore.StoreID != id {
-		importReporter.Fatal("native import changed the owner store identity")
+	if string(imported.SecretValues[alias]) != nativeArchiveValue {
+		importReporter.Fatal("native import lost the secret value")
 	}
 	verifyNativeMCP(importReporter, imported, mcpServerID, mcpAccounts, true, true)
 	profile, err := imported.AccountProfile(server, "selected")
@@ -625,23 +468,16 @@ func verifyNativeArchive(t nativeKeeperReporter, ctx context.Context, path strin
 	if archive.Encrypted() != encrypted {
 		t.Fatal("native archive changed encryption mode")
 	}
-	secretIDs := archive.SecretIDs()
-	if len(secretIDs) != 1 {
-		t.Fatal("native archive secret count changed")
-	}
-	if secretIDs[0] != alias {
-		t.Fatal("native archive selected the wrong secret")
-	}
-	value, ok := archive.Value(alias)
-	defer clear(value)
-	if !ok {
-		t.Fatal("native archive omitted the selected private value")
-	}
-	if !bytes.Equal(value, []byte(nativeArchiveValue)) {
-		t.Fatal("native archive lost the exact private value")
-	}
 	data := archive.Database()
 	defer clear(data)
+	var stored struct {
+		Secrets map[string]struct {
+			Value []byte `json:"value"`
+		} `json:"secrets"`
+	}
+	if err := pure.LoadsInto(string(data), &stored); err != nil || len(stored.Secrets) != 1 || string(stored.Secrets[alias].Value) != nativeArchiveValue {
+		t.Fatal("native archive does not hold exactly the selected private value")
+	}
 	var selected vault.Vault
 	if err := pure.LoadsInto(string(data), &selected); err != nil {
 		t.Fatal("native archive database parse failed")
@@ -665,8 +501,7 @@ func verifyNativeArchive(t nativeKeeperReporter, ctx context.Context, path strin
 	if selected.Secrets[alias].ServerID != server {
 		t.Fatal("native archive secret scope changed")
 	}
-	profile, err := selected.AccountProfile(server, "selected")
-	nativeArchiveMust(t, err)
+	profile := selected.Servers[server].Accounts["selected"]
 	if !bytes.Equal(selected.Targets[profile].Password, []byte(nativeArchiveCredential)) {
 		t.Fatal("native archive changed its selected private credential")
 	}

@@ -19,6 +19,9 @@ func New() *Vault { return core.New() }
 // NewDirectory creates an empty current-schema database.
 func NewDirectory() *Vault { return core.NewDirectory() }
 
+// ValidateSecretValue checks the size and form of a stored secret.
+func ValidateSecretValue(value []byte) error { return core.ValidateSecretValue(value) }
+
 func ValidateName(name string) error { return record.ValidateName(name) }
 
 // MaxApplicationApprovals bounds one vault's application approval set.

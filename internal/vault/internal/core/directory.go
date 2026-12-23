@@ -9,6 +9,7 @@ import (
 	"errors"
 	"path/filepath"
 	"sort"
+	"unicode/utf8"
 
 	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
@@ -77,6 +78,16 @@ func (v *Vault) validateDirectory() error {
 			return errors.New("duplicate secret name in scope")
 		}
 		scopedNames[key] = true
+		value, stored := v.SecretValues[id]
+		if stored == (secret.Ref != "") {
+			return errors.New("a named secret needs either a value or a store reference")
+		}
+		if stored {
+			if err := ValidateSecretValue(value); err != nil {
+				return err
+			}
+			continue
+		}
 		reference, err := appstoreplaceholder.Parse([]byte(secret.Ref))
 		if err != nil {
 			return errors.New("invalid named secret reference")
@@ -84,6 +95,11 @@ func (v *Vault) validateDirectory() error {
 		canonical, err := appstoreplaceholder.Encode(reference)
 		if err != nil || string(canonical) != secret.Ref {
 			return errors.New("named secret reference must be canonical")
+		}
+	}
+	for id := range v.SecretValues {
+		if _, exists := v.Secrets[id]; !exists {
+			return errors.New("secret value without a name")
 		}
 	}
 	return nil
@@ -199,6 +215,10 @@ func (v *Vault) directoryCopy() (*Vault, error) {
 	for id, secret := range v.Secrets {
 		copy.Secrets[id] = secret
 	}
+	copy.SecretValues = make(map[string][]byte, len(v.SecretValues))
+	for id, value := range v.SecretValues {
+		copy.SecretValues[id] = value
+	}
 	if len(v.Approvals) != 0 {
 		copy.Approvals = make(map[string]approval.Record, len(v.Approvals))
 		for name, record := range v.Approvals {
@@ -213,7 +233,7 @@ func (v *Vault) applyDirectory(copy *Vault) error {
 		return err
 	}
 	previousRemote := v.RemoteMCP
-	v.Targets, v.Servers, v.Secrets = copy.Targets, copy.Servers, copy.Secrets
+	v.Targets, v.Servers, v.Secrets, v.SecretValues = copy.Targets, copy.Servers, copy.Secrets, copy.SecretValues
 	v.Approvals = copy.Approvals
 	if copy.RemoteMCP != previousRemote {
 		v.RemoteMCP = copy.RemoteMCP
@@ -351,7 +371,65 @@ func (v *Vault) RemoveSecretBinding(id string) error {
 		return errors.New("named secret does not exist")
 	}
 	delete(copy.Secrets, id)
+	delete(copy.SecretValues, id)
 	return v.applyDirectory(copy)
+}
+
+// Limits of a stored secret. The output mask replaces every occurrence of a
+// value, so a very short one would destroy unrelated output.
+const (
+	MinSecretValue = 4
+	MaxSecretValue = 16384
+)
+
+func ValidateSecretValue(value []byte) error {
+	switch {
+	case len(value) < MinSecretValue || len(value) > MaxSecretValue:
+		return errors.New("a secret value must have 4 to 16384 bytes")
+	case !utf8.Valid(value) || bytes.IndexByte(value, 0) >= 0:
+		return errors.New("a secret value must be text without NUL")
+	}
+	return nil
+}
+
+// SetSecret stores a value in the database: under a new name when id is empty,
+// or for an existing secret, whose store reference it then replaces.
+func (v *Vault) SetSecret(id, name, serverID string, value []byte) (string, error) {
+	copy, err := v.directoryCopy()
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		if id, err = directoryID(); err != nil {
+			return "", err
+		}
+		if _, collision := copy.Secrets[id]; collision {
+			return "", errors.New("secret identity collision")
+		}
+	} else if _, exists := copy.Secrets[id]; !exists {
+		return "", errors.New("named secret does not exist")
+	}
+	owned := bytes.Clone(value)
+	copy.Secrets[id], copy.SecretValues[id] = SecretBinding{Name: name, ServerID: serverID}, owned
+	if err := v.applyDirectory(copy); err != nil {
+		clear(owned)
+		return "", err
+	}
+	return id, nil
+}
+
+// UsableSecrets returns copies of the global values and of those of one server,
+// by name. A server's own secret wins over a global one with the same name.
+func (v *Vault) UsableSecrets(serverID string) map[string][]byte {
+	result := make(map[string][]byte)
+	for _, scope := range []string{"", serverID} {
+		for id, value := range v.SecretValues {
+			if secret := v.Secrets[id]; secret.ServerID == scope {
+				result[secret.Name] = bytes.Clone(value)
+			}
+		}
+	}
+	return result
 }
 
 // BindSecret updates exact metadata only; value writes use the app-store lifecycle.
@@ -799,6 +877,11 @@ func CredentialGuard(v *Vault) (*outputguard.Snapshot, error) {
 				return nil, outputguard.ErrGuard
 			}
 			seen = append(seen, secret)
+		}
+	}
+	for _, value := range v.SecretValues {
+		if !add(value) {
+			return nil, outputguard.ErrGuard
 		}
 	}
 	if v.OwnerStore != nil && !add(v.OwnerStore.Master) {

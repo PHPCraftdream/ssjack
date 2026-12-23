@@ -61,7 +61,8 @@ func parseDatabase(database []byte) (map[string]string, bool, error) {
 	var directory struct {
 		Version int `json:"version"`
 		Secrets map[string]struct {
-			Ref string `json:"ref"`
+			Ref   string `json:"ref"`
+			Value []byte `json:"value"` // of a secret that has no entry of its own
 		} `json:"secrets"`
 	}
 	if err := pure.LoadsInto(string(database), &directory); err != nil || directory.Version != 2 || len(directory.Secrets) > 128 {
@@ -86,6 +87,11 @@ func parseDatabase(database []byte) (map[string]string, bool, error) {
 	for id, binding := range directory.Secrets {
 		if !validID(id) {
 			return nil, false, ErrArchive
+		}
+		stored := len(binding.Value) != 0
+		clear(binding.Value)
+		if stored && binding.Ref == "" {
+			continue
 		}
 		if _, err := appstoreplaceholder.Parse([]byte(binding.Ref)); err != nil {
 			return nil, false, ErrArchive

@@ -127,6 +127,16 @@ func apply(v *vault.Vault, f Change, unencrypted *bool) error {
 	if f.Action == "rename-server" {
 		return v.RenameServer(f.ServerID, text(0))
 	}
+	switch f.Action {
+	case "remove-server", "remove-account":
+		if text(0) != "REMOVE" {
+			return ErrChange
+		}
+		if f.Action == "remove-server" {
+			return v.RemoveServer(f.ServerID)
+		}
+		return v.RemoveAccount(f.ServerID, f.Account)
+	}
 	start, account := 1, text(0)
 	var target vault.Target
 	if f.Action == "add-server" {

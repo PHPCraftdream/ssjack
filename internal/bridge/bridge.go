@@ -50,6 +50,11 @@ func NewRegistryForDescriptorWithConfirm(client *broker.Client, descriptor broke
 	return tooltext.NewRegistryForDescriptorWithConfirm(client, descriptor, confirmMgr)
 }
 
+// AddSecretKeys registers the list of secret keys.
+func AddSecretKeys(server *mcp.Server, client *broker.Client) {
+	tooltext.AddSecretKeys(server, client)
+}
+
 // AddCredentialImport registers the credential import tools.
 func AddCredentialImport(server *mcp.Server, client *broker.Client) {
 	tooltext.AddCredentialImport(server, client)

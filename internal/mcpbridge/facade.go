@@ -60,6 +60,9 @@ type (
 // streamable-client exchange conversion used for generic HTTP transports.
 type SignedLaunchUpstream struct{ Upstream mcpgrant.MintedUpstream }
 
+// Signed marks a server whose identity is pinned; only such servers get secrets.
+func (*SignedLaunchUpstream) Signed() {}
+
 func (handle *SignedLaunchUpstream) TakeTransport() (mcp.Transport, error) {
 	if handle == nil || handle.Upstream == nil {
 		return nil, ErrBridge

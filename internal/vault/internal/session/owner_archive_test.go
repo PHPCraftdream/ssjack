@@ -361,29 +361,11 @@ func TestOwnerImportPreviewIsMetadataOnly(t *testing.T) {
 	}
 }
 
-func TestOwnerImportSecretChangeOrderCopyAndClose(t *testing.T) {
+func TestOwnerImportCloseClearsValues(t *testing.T) {
 	fx := newImportFixture(t, []byte("synthetic-global-value"))
 	i := fx.imported
 	if i.SecretCount() != 3 {
 		t.Fatal("unexpected secret count")
-	}
-	preview := i.Preview()
-	for n, secret := range preview.Secrets {
-		change, err := i.SecretChange(n)
-		if err != nil || change.Action != "add" || change.AliasID != secret.AliasID || change.Name != secret.Name || change.ServerID != secret.ServerID || change.MediaType != "text/plain" || len(change.Value) != secret.Length || change.ObjectID != "" || change.PreviousReference != "" {
-			t.Fatal("secret change does not follow the preview order")
-		}
-		clear(change.Value)
-	}
-	first, err := i.SecretChange(0)
-	if err != nil || string(first.Value) != "synthetic-global-value" {
-		t.Fatal("clearing a handed-out value changed the owned copy")
-	}
-	if _, err := i.SecretChange(3); err == nil {
-		t.Fatal("out-of-range secret change was accepted")
-	}
-	if _, err := i.SecretChange(-1); err == nil {
-		t.Fatal("negative secret change was accepted")
 	}
 	value, key := i.secrets[0].value, i.targets[i.servers[fx.alpha].Accounts["main"]].PrivateKey
 	if allZero(value) || allZero(key) {
@@ -394,9 +376,6 @@ func TestOwnerImportSecretChangeOrderCopyAndClose(t *testing.T) {
 	(*OwnerImport)(nil).Close()
 	if !allZero(value) || !allZero(key) || i.SecretCount() != 0 || len(i.Preview().Servers) != 0 {
 		t.Fatal("close left credential or value bytes reachable")
-	}
-	if _, err := i.SecretChange(0); err == nil {
-		t.Fatal("closed import produced a secret change")
 	}
 }
 
@@ -413,8 +392,13 @@ func TestOwnerImportApplyPreservesIdentityAndCredentials(t *testing.T) {
 		t.Fatal("import did not use exactly one Apply")
 	}
 	inspectSession(s, func(v *Vault) {
-		if len(v.Servers) != 2 || len(v.Targets) != 3 || len(v.Secrets) != 0 || v.OwnerStore == nil || v.OwnerStore.Pending != nil || v.OwnerStore.StoreID != vaulttest.OwnerID(1) {
-			t.Fatal("import changed more than servers and credentials")
+		if len(v.Servers) != 2 || len(v.Targets) != 3 || len(v.Secrets) != 3 || len(v.SecretValues) != 3 || v.OwnerStore == nil || v.OwnerStore.Pending != nil || v.OwnerStore.StoreID != vaulttest.OwnerID(1) {
+			t.Fatal("import did not add exactly the servers, credentials and secrets")
+		}
+		for _, secret := range fx.imported.secrets {
+			if v.Secrets[secret.aliasID] != (SecretBinding{Name: secret.name, ServerID: secret.serverID}) || !bytes.Equal(v.SecretValues[secret.aliasID], secret.value) {
+				t.Fatal("an imported secret differs")
+			}
 		}
 		for id, server := range fx.source.Servers {
 			if !reflect.DeepEqual(v.Servers[id], server) {
@@ -439,20 +423,24 @@ func TestOwnerImportApplyPreservesIdentityAndCredentials(t *testing.T) {
 	}
 }
 
-func TestOwnerImportWithoutServersIsApplyFree(t *testing.T) {
+// No application store has to exist: values go into the database.
+func TestOwnerImportOfSecretsAlone(t *testing.T) {
 	i := &OwnerImport{servers: map[string]Server{}, targets: map[string]Target{}, secrets: []importSecret{{aliasID: vaulttest.OwnerID(3), name: "only", value: []byte("synthetic"), supported: true}}}
-	s := importDestination(t, true, nil)
-	if err := s.ApplyOwnerImportDirectory(i); err != nil || s.Status().Revision != 0 {
-		t.Fatal("secret-only import should succeed without an Apply")
+	for _, linked := range []bool{true, false} {
+		s := importDestination(t, linked, nil)
+		if err := s.ApplyOwnerImportDirectory(i); err != nil || s.Status().Revision != 1 || s.VerifyOwnerImportDirectory(i) != nil {
+			t.Fatalf("linked=%t: secret-only import failed: %v", linked, err)
+		}
+		if err := s.Apply(func(v *Vault) error {
+			_, err := v.SetSecret(vaulttest.OwnerID(3), "only", "", []byte("changed"))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if s.VerifyOwnerImportDirectory(i) != ErrImportChanged {
+			t.Fatal("a changed value passed the import check")
+		}
 	}
-	if err := importDestinationApply(t, i); err != ErrImportConflict {
-		t.Fatal("secret-only import into an unlinked destination was not refused")
-	}
-}
-
-func importDestinationApply(t *testing.T, i *OwnerImport) error {
-	t.Helper()
-	return importDestination(t, false, nil).ApplyOwnerImportDirectory(i)
 }
 
 type mcpArchiveFixture struct {

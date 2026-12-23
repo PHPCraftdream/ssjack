@@ -529,3 +529,105 @@ func jackBindingCount(v *Vault) int {
 	}
 	return len(v.RemoteMCP.JackBindings)
 }
+
+// UsableSecrets returns copies of the values a job of this SSH profile may
+// use, by key: the global ones and those of its server. An empty profile gets
+// the global ones.
+func (s *Session) UsableSecrets(profile string) (map[string][]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.closing || s.state == nil {
+		return nil, errors.New("database session is closed")
+	}
+	serverID := ""
+	for id, server := range s.state.Servers {
+		for _, owned := range server.Accounts {
+			if profile != "" && owned == profile {
+				serverID = id
+			}
+		}
+	}
+	return s.state.UsableSecrets(serverID), nil
+}
+
+// MCPJackSignerAt returns the signing identity of one private binding from the
+// exact saved revision. The seed itself has no getter.
+func (s *Session) MCPJackSignerAt(expected uint64, accountID string) (*mcpdirectory.JackSigner, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.closing || s.state == nil || s.revision != expected || s.saved != expected || s.saveErr != nil {
+		return nil, ErrOwnerRevision
+	}
+	return jackSigner(s.state, accountID)
+}
+
+func jackSigner(v *Vault, accountID string) (*mcpdirectory.JackSigner, error) {
+	if v.RemoteMCP == nil {
+		return nil, mcpdirectory.ErrMissing
+	}
+	binding, err := v.RemoteMCPJackBindingCopy(accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer binding.Clear()
+	return mcpdirectory.NewJackSigner(binding)
+}
+
+// MCPJackSignerAt is Session.MCPJackSignerAt for an exact saved ciphertext.
+func (u *OwnerUnlock) MCPJackSignerAt(path string, expected [32]byte, accountID string) (*mcpdirectory.JackSigner, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.key == nil || expected == ([32]byte{}) {
+		return nil, errors.New("owner signing context is unavailable")
+	}
+	loaded, err := u.loadExact(path, expected)
+	if err != nil {
+		return nil, err
+	}
+	defer loaded.Close()
+	return jackSigner(loaded, accountID)
+}
+
+// loadExact opens the ciphertext whose digest the caller has proven.
+func (u *OwnerUnlock) loadExact(path string, expected [32]byte) (*Vault, error) {
+	encoded, err := store.ReadEncoded(path)
+	if err != nil || sha256.Sum256(encoded) != expected {
+		return nil, ErrOwnerRevision
+	}
+	plaintext, err := u.key.Open(encoded)
+	if err != nil {
+		return nil, errors.New("owner snapshot did not authenticate")
+	}
+	defer clear(plaintext)
+	loaded, err := core.Unmarshal(plaintext)
+	if err != nil {
+		return nil, errors.New("owner snapshot is invalid")
+	}
+	return loaded, nil
+}
+
+// ExportCredentialAt returns a copy of one stored credential of the exact
+// saved revision, for an export the owner has asked for.
+func (s *Session) ExportCredentialAt(expected uint64, selected core.CredentialID) (core.ExportedCredential, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.closing || s.state == nil || s.revision != expected || s.saved != expected || s.saveErr != nil {
+		return core.ExportedCredential{}, ErrOwnerRevision
+	}
+	return s.state.ExportCredential(selected)
+}
+
+// ExportCredentialAt is Session.ExportCredentialAt for an exact ciphertext.
+func (u *OwnerUnlock) ExportCredentialAt(path string, expected [32]byte, selected core.CredentialID) (core.ExportedCredential, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.key == nil || expected == ([32]byte{}) {
+		return core.ExportedCredential{}, errors.New("owner export context is unavailable")
+	}
+	loaded, err := u.loadExact(path, expected)
+	if err != nil {
+		return core.ExportedCredential{}, err
+	}
+	defer loaded.Close()
+	return loaded.ExportCredential(selected)
+}

@@ -17,9 +17,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/PHPCraftdream/ssjack/internal/appstoreentry"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreref"
 	"github.com/PHPCraftdream/ssjack/internal/flakediag"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerarchive"
@@ -105,21 +102,6 @@ func TestCipherDigestChecksOnlyBoundedRegularCiphertext(t *testing.T) {
 func importManager() *Manager {
 	return &Manager{db: &vault.Session{}, jobs: make(chan string, 1), changed: make(chan struct{})}
 }
-func importRef(store, object, version, snapshot byte) appstoreref.Ref {
-	ref, err := appstoreref.New([16]byte{store}, [16]byte{object}, [16]byte{version}, [16]byte{snapshot})
-	if err != nil {
-		panic("invalid import ref fixture")
-	}
-	return ref
-}
-func refText(ref appstoreref.Ref) string {
-	raw, err := appstoreplaceholder.Encode(ref)
-	if err != nil {
-		panic("invalid import ref fixture")
-	}
-	return string(raw)
-}
-
 func TestInspectImportValidatesAndGatesBeforeQueueing(t *testing.T) {
 	for _, path := range []string{"", strings.Repeat("a", 4097), "bad\x00path", "bad\npath", "bad\rpath"} {
 		m := importManager()
@@ -238,7 +220,7 @@ func TestStopDiscardsStagedImportAndHelpersAreSafe(t *testing.T) {
 	if m.imp.phase != ImportIdle || m.imp.staged != nil || m.imp.password != nil {
 		t.Fatal("closing kept staged import material")
 	}
-	for err, want := range map[error]error{ownerarchive.ErrAuthentication: ownerarchive.ErrAuthentication, vault.ErrImportInvalid: ownerarchive.ErrArchive, context.DeadlineExceeded: errImportInterrupted, errors.New("secret-bearing"): errImportFailed, vault.ErrImportChanged: vault.ErrImportChanged, errImportEntries: errImportEntries} {
+	for err, want := range map[error]error{ownerarchive.ErrAuthentication: ownerarchive.ErrAuthentication, vault.ErrImportInvalid: ownerarchive.ErrArchive, context.DeadlineExceeded: errImportInterrupted, errors.New("secret-bearing"): errImportFailed, vault.ErrImportChanged: vault.ErrImportChanged} {
 		if got := safeImportError(err); got != want {
 			t.Fatal("import error was not mapped to fixed text")
 		}
@@ -251,17 +233,6 @@ func TestStopDiscardsStagedImportAndHelpersAreSafe(t *testing.T) {
 	}
 }
 
-func TestImportAliasOwnership(t *testing.T) {
-	secret := vault.ImportSecret{AliasID: "a", Name: "token", ServerID: "s"}
-	owned := func(name, scope, ref string, receipts map[string]string) bool {
-		return importAliasOwned(secret, vault.SecretBinding{Name: name, ServerID: scope, Ref: ref}, receipts)
-	}
-	r1 := map[string]string{"a": "r1"}
-	if owned("token", "s", "r1", nil) || !owned("token", "s", "r1", r1) || owned("token", "s", "r2", r1) || owned("other", "s", "r1", r1) || owned("token", "", "r1", r1) {
-		t.Fatal("alias ownership needs the exact receipt under the plan's name and scope")
-	}
-}
-
 func TestImportOwnsDestinationGatesEditSubmitAndStatus(t *testing.T) {
 	for _, phase := range []ImportPhase{ImportApplying, ImportPartial} {
 		m := importManager()
@@ -269,7 +240,7 @@ func TestImportOwnsDestinationGatesEditSubmitAndStatus(t *testing.T) {
 		if err := m.Edit(func(*vault.Vault) error { t.Fatal("edit callback ran"); return nil }); !errors.Is(err, ErrPending) {
 			t.Fatalf("edit ran while import was %q", phase)
 		}
-		if err := m.Submit(vault.OwnerChange{}); err == nil || (appstoreentry.Supported() && !errors.Is(err, ErrPending)) || m.busy || len(m.jobs) != 0 {
+		if err := m.Submit(vault.OwnerChange{}); !errors.Is(err, ErrPending) || m.busy || len(m.jobs) != 0 {
 			t.Fatalf("submit ran while import was %q", phase)
 		}
 	}
@@ -277,60 +248,10 @@ func TestImportOwnsDestinationGatesEditSubmitAndStatus(t *testing.T) {
 	m.db, m.imp.phase, m.imp.staged = nil, ImportStaged, new(vault.OwnerImport)
 	m.imp.preview = vault.ImportPreview{Secrets: []vault.ImportSecret{{AliasID: "a", Name: "token"}}}
 	staged := m.ImportStatus()
-	m.imp.published, m.imp.inflight = map[string]string{"a": "r1"}, "b"
-	if status := m.ImportStatus(); staged.Published != 0 || staged.Total != 1 || status.Published != 0 {
-		t.Fatal("staged plan reported published aliases or status counted without a readable destination")
+	m.imp.effects = true
+	if status := m.ImportStatus(); staged.Published != 0 || staged.Total != 1 || status.Published != 1 {
+		t.Fatal("secrets are not counted together with the directory change")
 	}
-	m.imp.reset()
-	if m.imp.published != nil || m.imp.inflight != "" {
-		t.Fatal("reset kept import receipts")
-	}
-}
-
-func TestImportReceiptsFollowOnlyAuthenticatedCommits(t *testing.T) {
-	plan := []vault.ImportSecret{{AliasID: "a", Name: "n1"}, {AliasID: "b", Name: "n2", ServerID: "s"}}
-	a1, a2, b2 := importRef(1, 1, 1, 1), importRef(1, 1, 9, 2), importRef(1, 2, 8, 2)
-	bind := func(name, scope string, ref appstoreref.Ref) vault.SecretBinding {
-		return vault.SecretBinding{Name: name, ServerID: scope, Ref: refText(ref)}
-	}
-	chA, chB := vault.OwnerChange{AliasID: "a", Name: "n1", ObjectID: "01" + strings.Repeat("0", 30)}, vault.OwnerChange{AliasID: "b", Name: "n2", ServerID: "s", ObjectID: "02" + strings.Repeat("0", 30)}
-	refs2, good, old := []appstoreref.Ref{a2, b2}, map[string]vault.SecretBinding{"a": bind("n1", "", a2), "b": bind("n2", "s", b2)}, refText(a1)
-	with := func(a vault.SecretBinding) map[string]vault.SecretBinding {
-		return map[string]vault.SecretBinding{"a": a, "b": good["b"]}
-	}
-	run := func(phase ImportPhase, receipts map[string]string, inflight string, change vault.OwnerChange, refs []appstoreref.Ref, meta map[string]vault.SecretBinding) *Manager {
-		m := importManager()
-		m.imp.phase, m.imp.preview.Secrets, m.imp.published, m.imp.inflight = phase, plan, receipts, inflight
-		m.importCommittedWith(change, refs, meta)
-		return m
-	}
-	for _, phase := range []ImportPhase{ImportApplying, ImportPartial} {
-		m := run(ImportApplying, nil, "a", chA, []appstoreref.Ref{a1}, map[string]vault.SecretBinding{"a": bind("n1", "", a1)})
-		first := m.imp.published["a"] == old && m.imp.inflight == ""
-		m.imp.phase, m.imp.inflight = phase, "b"
-		before := importPublished(plan, m.imp.published, good) == 0 && !importAliasOwned(plan[0], good["a"], m.imp.published)
-		m.importCommittedWith(chB, refs2, good)
-		p := m.imp.published
-		if !first || !before || p["a"] != refText(a2) || p["b"] != refText(b2) || m.imp.inflight != "" || importPublished(plan, p, good) != 2 || !importAliasOwned(plan[0], good["a"], p) || !importAliasOwned(plan[1], good["b"], p) {
-			t.Fatalf("commit hook did not follow the authenticated refs in phase %q", phase)
-		}
-	}
-	check := func(name string, phase ImportPhase, change vault.OwnerChange, refs []appstoreref.Ref, meta map[string]vault.SecretBinding, wantA string, wantB bool) {
-		m := run(phase, map[string]string{"a": old}, "b", change, refs, meta)
-		_, gotB := m.imp.published["b"]
-		if m.imp.published["a"] != wantA || gotB != wantB || (m.imp.inflight == "") != wantB {
-			t.Fatalf("%s: receipts moved without an authenticating commit", name)
-		}
-	}
-	check("version not in commit", ImportApplying, chB, refs2, with(bind("n1", "", importRef(1, 1, 7, 2))), old, true)
-	check("foreign store", ImportApplying, chB, []appstoreref.Ref{importRef(5, 1, 9, 2), b2}, good, old, true)
-	check("renamed", ImportApplying, chB, refs2, with(bind("x", "", a2)), old, true)
-	check("rescoped", ImportApplying, chB, refs2, with(bind("n1", "s", a2)), old, true)
-	check("missing", ImportApplying, chB, refs2, map[string]vault.SecretBinding{"b": good["b"]}, old, true)
-	check("own binding differs", ImportApplying, chB, refs2, map[string]vault.SecretBinding{"a": good["a"], "b": bind("n2", "s", importRef(1, 2, 7, 2))}, refText(a2), false)
-	check("not the import's intent", ImportApplying, chA, refs2, good, old, false)
-	check("staged", ImportStaged, chB, refs2, good, old, false)
-	check("complete", ImportComplete, chB, refs2, good, old, false)
 }
 
 func rotatingManager() *Manager {

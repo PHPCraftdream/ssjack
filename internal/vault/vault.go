@@ -43,6 +43,9 @@ type (
 	OwnerImport        = session.OwnerImport
 	ImportConflict     = session.ImportConflict
 	OwnerUnlock        = session.OwnerUnlock
+
+	CredentialID       = core.CredentialID
+	ExportedCredential = core.ExportedCredential
 )
 
 var (
@@ -53,6 +56,7 @@ var (
 	ErrImportInvalid           = session.ErrImportInvalid
 	ErrImportConflict          = session.ErrImportConflict
 	ErrImportChanged           = session.ErrImportChanged
+	ErrNoCredential            = core.ErrNoCredential
 )
 
 const (
@@ -66,7 +70,6 @@ const (
 	ConflictSecretLimit      = session.ConflictSecretLimit
 	ConflictPendingIntent    = session.ConflictPendingIntent
 	ConflictDirectoryVersion = session.ConflictDirectoryVersion
-	ConflictUnlinkedStore    = session.ConflictUnlinkedStore
 	ConflictValueUnsupported = session.ConflictValueUnsupported
 	ConflictMCPServerID      = session.ConflictMCPServerID
 	ConflictMCPServerName    = session.ConflictMCPServerName

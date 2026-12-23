@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"sort"
-	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
@@ -68,7 +67,7 @@ func (s *Session) PrepareOwnerExport(selection ExportSelection) (*OwnerExportPla
 	if len(selection.Servers) == 0 && !selection.GlobalSecrets && len(selection.RemoteMCP) == 0 {
 		return nil, errors.New("select an explicit owner export scope")
 	}
-	selected := &Vault{Version: 2, Targets: make(map[string]Target), Servers: make(map[string]Server), Secrets: make(map[string]SecretBinding)}
+	selected := &Vault{Version: 2, Targets: make(map[string]Target), Servers: make(map[string]Server), Secrets: make(map[string]SecretBinding), SecretValues: make(map[string][]byte)}
 	defer selected.Close()
 	for id, names := range selection.Servers {
 		server, exists := s.state.Servers[id]
@@ -129,6 +128,9 @@ func (s *Session) PrepareOwnerExport(selection ExportSelection) (*OwnerExportPla
 		_, server := selection.Servers[binding.ServerID]
 		if server || (selection.GlobalSecrets && binding.ServerID == "") {
 			selected.Secrets[id] = binding
+			if value, stored := s.state.SecretValues[id]; stored {
+				selected.SecretValues[id] = bytes.Clone(value)
+			}
 		}
 	}
 	encoded, err := core.Marshal(selected)
@@ -142,7 +144,9 @@ func (s *Session) PrepareOwnerExport(selection ExportSelection) (*OwnerExportPla
 	}
 	bindings := make(map[string]SecretBinding, len(selected.Secrets))
 	for id, binding := range selected.Secrets {
-		bindings[id] = binding
+		if binding.Ref != "" {
+			bindings[id] = binding
+		}
 	}
 	return &OwnerExportPlan{source: s, revision: s.revision, archive: archive, bindings: bindings}, nil
 }
@@ -344,11 +348,9 @@ type OwnerImport struct {
 	closed    bool
 }
 
-// importableValue: the owner store delivers and records values as text, so
-// bytes outside valid UTF-8 or containing NUL fit under no media label.
-func importableValue(value []byte) bool {
-	return utf8.Valid(value) && bytes.IndexByte(value, 0) < 0
-}
+// importableValue: an archive of an earlier version may hold a value that the
+// database does not accept.
+func importableValue(value []byte) bool { return core.ValidateSecretValue(value) == nil }
 
 // ParseOwnerImport deep-copies everything it needs; the caller still closes
 // opened. Archived secret refs are intentionally dropped.
@@ -362,12 +364,12 @@ func ParseOwnerImport(opened *ownerarchive.Opened) (*OwnerImport, error) {
 	}
 	defer parsed.Close()
 	ids := opened.SecretIDs()
-	if parsed.Version != 2 || parsed.OwnerStore != nil || parsed.Approvals != nil || len(ids) != len(parsed.Secrets) {
+	if parsed.Version != 2 || parsed.OwnerStore != nil || parsed.Approvals != nil || len(ids)+len(parsed.SecretValues) != len(parsed.Secrets) {
 		return nil, ErrImportInvalid
 	}
 	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
-		if _, bound := parsed.Secrets[id]; !bound || seen[id] {
+		if binding, bound := parsed.Secrets[id]; !bound || binding.Ref == "" || seen[id] {
 			return nil, ErrImportInvalid
 		}
 		seen[id] = true
@@ -398,6 +400,10 @@ func ParseOwnerImport(opened *ownerarchive.Opened) (*OwnerImport, error) {
 		}
 		binding := parsed.Secrets[id]
 		result.secrets = append(result.secrets, importSecret{aliasID: id, name: binding.Name, serverID: binding.ServerID, value: append([]byte{}, value...), supported: importableValue(value)})
+	}
+	for id, value := range parsed.SecretValues {
+		binding := parsed.Secrets[id]
+		result.secrets = append(result.secrets, importSecret{aliasID: id, name: binding.Name, serverID: binding.ServerID, value: bytes.Clone(value), supported: true})
 	}
 	sort.Slice(result.secrets, func(a, b int) bool {
 		x, y := result.secrets[a], result.secrets[b]
@@ -472,16 +478,6 @@ func (i *OwnerImport) SecretCount() int {
 	return len(i.secrets)
 }
 
-// SecretChange is only for the private owner coordinator: it hands out a COPY
-// of the value inside the returned change, which the caller must clear.
-func (i *OwnerImport) SecretChange(index int) (OwnerChange, error) {
-	if !i.live() || index < 0 || index >= len(i.secrets) || !i.secrets[index].supported {
-		return OwnerChange{}, ErrImportInvalid
-	}
-	secret := i.secrets[index]
-	return OwnerChange{Action: "add", AliasID: secret.aliasID, Name: secret.name, ServerID: secret.serverID, MediaType: "text/plain", Value: append([]byte{}, secret.value...)}, nil
-}
-
 // Close is idempotent and nil-safe.
 func (i *OwnerImport) Close() {
 	if i == nil || i.closed {
@@ -518,7 +514,6 @@ const (
 	ConflictSecretLimit      = "secret-limit"
 	ConflictPendingIntent    = "pending-intent"
 	ConflictDirectoryVersion = "directory-version"
-	ConflictUnlinkedStore    = "unlinked-store"
 	ConflictValueUnsupported = "value-unsupported"
 	ConflictMCPServerID      = "mcp-server-id"
 	ConflictMCPServerName    = "mcp-server-name"
@@ -545,9 +540,6 @@ func importConflicts(state *Vault, i *OwnerImport) []ImportConflict {
 	}
 	if state.OwnerStore != nil && state.OwnerStore.Pending != nil {
 		result = append(result, ImportConflict{Kind: ConflictPendingIntent, Subject: "pending owner intent"})
-	}
-	if len(i.secrets) > 0 && state.OwnerStore == nil {
-		result = append(result, ImportConflict{Kind: ConflictUnlinkedStore, Subject: "owner store is not linked"})
 	}
 	if len(state.Servers)+len(i.servers) > 64 {
 		result = append(result, ImportConflict{Kind: ConflictServerLimit, Subject: "64 servers"})
@@ -685,6 +677,11 @@ func (s *Session) VerifyOwnerImportDirectory(i *OwnerImport) error {
 			return ErrImportChanged
 		}
 	}
+	for _, secret := range i.secrets {
+		if s.state.Secrets[secret.aliasID] != (SecretBinding{Name: secret.name, ServerID: secret.serverID}) || !bytes.Equal(s.state.SecretValues[secret.aliasID], secret.value) {
+			return ErrImportChanged
+		}
+	}
 	if i.remoteMCP != nil {
 		if s.state.RemoteMCP == nil || !sameImportedMCP(s.state.RemoteMCP, i.remoteMCP) {
 			return ErrImportChanged
@@ -727,14 +724,13 @@ func sameMCPAccount(a, b mcpdirectory.Account) bool {
 	return true
 }
 
-// ApplyOwnerImportDirectory merges servers and credentials in one Apply. It
-// never touches secrets or the owner store: values are published later through
-// the owner path, which assigns fresh references.
+// ApplyOwnerImportDirectory merges servers, credentials and secrets in one
+// Apply, so an import is either complete or absent.
 func (s *Session) ApplyOwnerImportDirectory(i *OwnerImport) error {
 	if s == nil || !i.live() {
 		return ErrImportInvalid
 	}
-	if len(i.servers) == 0 && i.remoteMCP == nil {
+	if len(i.servers) == 0 && i.remoteMCP == nil && len(i.secrets) == 0 {
 		conflicts, err := s.ImportConflicts(i)
 		if err != nil {
 			return err
@@ -758,6 +754,13 @@ func (s *Session) ApplyOwnerImportDirectory(i *OwnerImport) error {
 		}
 		for id, target := range i.targets {
 			candidate.Targets[id] = record.OwnTarget(target)
+		}
+		if candidate.SecretValues == nil {
+			candidate.SecretValues = make(map[string][]byte)
+		}
+		for _, secret := range i.secrets {
+			candidate.Secrets[secret.aliasID] = SecretBinding{Name: secret.name, ServerID: secret.serverID}
+			candidate.SecretValues[secret.aliasID] = bytes.Clone(secret.value)
 		}
 		if i.remoteMCP != nil {
 			if candidate.RemoteMCP == nil {

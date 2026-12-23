@@ -19,12 +19,16 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/wire"
 )
 
-type sessionSignedAdapter struct{ secret string }
+type sessionSignedAdapter struct {
+	secret string
+	params any
+}
 
-func (a *sessionSignedAdapter) Invoke(_ context.Context, method string, _ any, out any) error {
+func (a *sessionSignedAdapter) Invoke(_ context.Context, method string, params any, out any) error {
 	if method != "tools/call" {
 		return nil
 	}
+	a.params = params
 	result := []byte(`{"content":[{"type":"text","text":"` + a.secret + `"}]}`)
 	_ = json.Unmarshal(result, out)
 	return nil
@@ -79,8 +83,9 @@ func TestSignedSupervisorRuntimeSessionIsHermetic(t *testing.T) {
 	}
 	defer capture.Close(context.Background())
 	closer := &sessionCloser{}
+	adapter := &sessionSignedAdapter{secret: secret + "|stored value"}
 	if err := capture.SetSignedMint(func(_ context.Context, _ mcpgrant.Record, got mcpdirectory.JackBinding) (mcpgrant.MintedUpstream, error) {
-		return mcpbridge.NewJackSignedMintedUpstream(&sessionSignedAdapter{secret: secret}, got, closer)
+		return mcpbridge.NewJackSignedMintedUpstream(adapter, got, closer)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +99,11 @@ func TestSignedSupervisorRuntimeSessionIsHermetic(t *testing.T) {
 	}
 	runtime, err := mcpbridge.Open(ctx, []mcpbridge.UpstreamHandle{&mcpbridge.SignedLaunchUpstream{Upstream: launch.Upstreams()[0]}}, guard, launch.Close, []mcpdirectory.Binding{selection})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.BindSecrets(func(context.Context) (map[string][]byte, error) {
+		return map[string][]byte{"KEY": []byte("stored value")}, nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	request, _ := wire.Encode(map[string]int{"ordinal": 0})
@@ -113,10 +123,14 @@ func TestSignedSupervisorRuntimeSessionIsHermetic(t *testing.T) {
 	if json.Unmarshal([]byte(inventory.Inventory), &listed) != nil || len(listed.Tools) != 1 || !strings.HasSuffix(listed.Tools[0].Name, "_ordinary_echo") {
 		t.Fatal("signed runtime inventory lacked the namespaced ordinary tool")
 	}
-	call, _ := wire.Encode(mcpbridge.CallInput{Ordinal: 0, Tool: listed.Tools[0].Name, Arguments: `{}`})
+	call, _ := wire.Encode(mcpbridge.CallInput{Ordinal: 0, Tool: listed.Tools[0].Name, Arguments: `{"command":"use {{KEY}} {{OTHER}}"}`})
 	called, handled := runtime.Handle(ctx, wire.Request{Operation: mcpbridge.OpCall, Data: call})
 	if !handled || !called.OK || !strings.Contains(called.Data, outputguard.Marker) {
 		t.Fatal("signed result lacked masking marker")
+	}
+	sent, err := json.Marshal(adapter.params)
+	if err != nil || !strings.Contains(string(sent), `"use stored value {{OTHER}}"`) || strings.Contains(called.Data, "stored value") {
+		t.Fatalf("the secret was not put into the call or came back: %s", sent)
 	}
 	for _, literal := range literals {
 		if strings.Contains(describe.Data, literal) || strings.Contains(called.Data, literal) {

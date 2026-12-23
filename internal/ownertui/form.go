@@ -303,7 +303,7 @@ func (m *Model) prepareImportForm(f *form) bool {
 		m.message = "Import is not ready to confirm."
 		return false
 	}
-	f.scopeLabel = "Archive: " + ownermcp.ArchiveCounts(m.imp.Preview) + ". Imports servers, SSH credentials and secret values into this database; secret values are published to the linked application store as new versions. Existing entries are never overwritten."
+	f.scopeLabel = "Archive: " + ownermcp.ArchiveCounts(m.imp.Preview) + ". Imports servers, SSH credentials and secret values into this database in one step. Existing entries are never overwritten."
 	f.fields = []field{input("Confirmation", "Type IMPORT to apply. Esc cancels; nothing was changed yet.", 16, false, "")}
 	return true
 }

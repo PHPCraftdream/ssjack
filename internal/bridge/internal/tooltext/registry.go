@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -334,12 +335,12 @@ func (transferTaskTools) CancelledText(jobID string) string {
 // AddCredentialImport registers the tools that add credentials to the owner
 // database. The keeper refuses them unless the owner enabled the import.
 func AddCredentialImport(server *mcp.Server, client *broker.Client) {
-	const rules = " The value stays in the file and in the encrypted database: name the file, do not read it and never put its content into a call. Nothing stored is replaced, shown or used in this session; the owner selects the new entry when starting the next one. The file is not deleted. Returns plain text: 'Stored <entry>' and a detail line."
+	const rules = " The value stays in the file and in the encrypted database: name the file, do not read it and never put its content into a call. Nothing stored is replaced or shown. A secret can be used at once; a new key or SSH account is selected by the owner when starting the next session. The file is not deleted. Returns plain text: 'Stored <entry>' and a detail line."
 	addTextTool(server, &mcp.Tool{Name: credentialimport.OpJack, Description: "Store the key of a remote mcp-jack server from a file. A client credential needs only server, account and key_file. A direct connection is checked with the server before the key is stored." + rules},
 		importTool[credentialimport.JackInput](client, credentialimport.OpJack))
 	addTextTool(server, &mcp.Tool{Name: credentialimport.OpSSH, Description: "Store an SSH account for agents: a private key or a password from a file. A new server also needs address and host_key." + rules},
 		importTool[credentialimport.SSHInput](client, credentialimport.OpSSH))
-	addTextTool(server, &mcp.Tool{Name: credentialimport.OpSecret, Description: "Store one named secret from a text file. It requires an application store that the owner has linked to the database." + rules},
+	addTextTool(server, &mcp.Tool{Name: credentialimport.OpSecret, Description: "Store one named secret from a text file. Its name becomes the key: write {{NAME}} where the value belongs, see secret_keys." + rules},
 		importTool[credentialimport.SecretInput](client, credentialimport.OpSecret))
 }
 
@@ -355,4 +356,23 @@ func importTool[In any](client *broker.Client, operation string) func(context.Co
 		}
 		return text, nil
 	}
+}
+
+// AddSecretKeys registers the list of keys that stand for stored values.
+func AddSecretKeys(server *mcp.Server, client *broker.Client) {
+	addTextTool(server, &mcp.Tool{Name: credentialimport.OpKeys, Description: "List the keys of stored secrets, never their values. Write {{KEY}} in the command of remote_exec or in a text argument of a tool of a signed mcp-jack server; the keeper puts the value there and masks it in the answer. An unknown {{WORD}} stays as it is. The value becomes part of the remote command line, so other users of that machine may see it while the command runs; prefer passing it through standard input, for example printf %s '{{KEY}}' | command. Returns plain text: one '- KEY (scope)' line per secret."},
+		func(ctx context.Context, _ struct{}) (string, error) {
+			var out credentialimport.KeysOutput
+			if err := client.Call(ctx, credentialimport.OpKeys, struct{}{}, &out); err != nil {
+				return "", err
+			}
+			if len(out.Keys) == 0 {
+				return "No secrets are stored for this session.", nil
+			}
+			lines := make([]string, len(out.Keys))
+			for i, key := range out.Keys {
+				lines[i] = "- " + key.Name + " (" + key.Scope + ")"
+			}
+			return strings.Join(lines, "\n"), nil
+		})
 }

@@ -36,7 +36,7 @@ violation fails the build. There is no baseline file and no list of allowed offe
 `go build ./cmd/ssjack` and tests with `go test ./cmd/ssjack/...`, and the facade holds only signal handling, exit
 status and thin command entry points. All CLI implementation and CLI test code lives in
 `cmd/ssjack/internal/*` subpackages, for example `agent`, `appstore`, `cli`,
-`clitest`, `credential`, `declarative`, `help`, `helpsuite`, `jackcmd`, `keys`,
+`clitest`, `credential`, `creds`, `declarative`, `help`, `helpsuite`, `jackcmd`, `keys`,
 `launchguard`, `ownercmd`, `ownertest`, `shell`, `startup`,
 `terminal`, `testsupport`,
 `textadapter`, `transfercmd`, `transfertest` and `vaultcmd`. New CLI code goes

@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"golang.org/x/term"
 
+	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/creds"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/startup"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/terminal"
 	"github.com/PHPCraftdream/ssjack/internal/ownercontrol"
@@ -40,6 +41,7 @@ func RunInteractive(ctx context.Context, path, server, account string) (int, err
 	}
 	defer control.Detach()
 	model := ownertui.New(ctx, control.Backend())
+	model.SetCredentialTools(creds.Menu{Owner: control})
 	model.SetJackProvider(func(revision uint64) ownerjack.SSHProvider {
 		return control.JackProvider(revision)
 	})

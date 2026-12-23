@@ -48,7 +48,10 @@ func (m *Model) describe() string {
 		}
 	}
 	if secret, exists := m.metadata.Secrets[at.secret]; exists {
-		label += "\nSecret " + escaped(secret.Name) + " / exact reference " + escaped(secret.Ref)
+		label += "\nSecret " + escaped(secret.Name) + " / write {{" + escaped(secret.Name) + "}} in an agent's SSH command or mcp-jack call"
+		if secret.Ref != "" {
+			label += "\nIts value is in an old application store; change it to keep it in this database."
+		}
 	}
 	if m.metadata.OwnerStore != nil && m.metadata.OwnerStore.PendingID != "" {
 		label += "\nPending change: " + escaped(m.metadata.OwnerStore.PendingPhase)
@@ -162,11 +165,33 @@ func (m *Model) openForm(action string) {
 			name = m.metadata.Secrets[m.at.secret].Name
 		}
 		f.fields = []field{
-			input("Secret name", "Unique in this explicit global or server scope.", 64, false, name),
-			input("Value", "New UTF-8 value; never displayed or sent to logs.", 16384, true, ""),
+			input("Secret name", "The key: {{NAME}} in a command stands for the value. Unique in this scope.", 64, false, name),
+			input("Value", "Text of 4 to 16384 bytes; never displayed or sent to logs.", 16384, true, ""),
 		}
 	case "remove-secret":
 		f.fields = []field{input("Confirmation", "Type REMOVE to remove the selected named secret.", 16, false, "")}
+	case "remove-server", "remove-account":
+		f.scopeLabel = "The stored key or password is deleted; the remote server is not changed."
+		f.fields = []field{input("Confirmation", "Type REMOVE. The last account of a server is removed with the server.", 16, false, "")}
+	case "export-ssh", "export-secret", "export-jack-key", "export-mcp-credential":
+		f.scopeLabel = "WARNING: the file is NOT encrypted. Everybody who can read it can use the credential."
+		f.fields = []field{
+			input("Destination", "A new private file; never overwritten.", 4096, false, ""),
+			input("Confirmation", "Type EXPORT PLAINTEXT.", 32, false, ""),
+		}
+	case "import-secret":
+		f.fields = []field{
+			input("Secret name", "The key: {{NAME}} in a command stands for the value. Must be new in this scope.", 64, false, ""),
+			input("Value file", "Text file with the value; one line break at the end is not part of it. The file stays on disk.", 4096, false, ""),
+		}
+	case "import-jack-key":
+		f.fields = []field{
+			input("MCP server name", "Entry for the mcp-jack server; it is added when missing.", 64, false, ""),
+			input("MCP account name", "New account entry for this key.", 64, false, ""),
+			input("Key file", "Client credential file. The server must accept the key before it is saved.", 4096, false, ""),
+			input("SSH server", "Optional: reach the server through this stored SSH server.", 64, false, ""),
+			input("SSH account", "Account of that SSH server; it must allow agent usage.", 64, false, ""),
+		}
 	case "pending":
 		f.fields = []field{input("Action", "retry-db, reconcile, resume-draft, cancel-draft, resume-import or abort-import; no automatic replay.", 32, false, "")}
 	case "import", "import-confirm":
@@ -252,6 +277,8 @@ func (m *Model) perform(f *form) error {
 		return err
 	case "pending":
 		return m.performPending(value(0))
+	case "remove-server", "remove-account", "import-secret", "import-jack-key", "export-ssh", "export-secret", "export-jack-key", "export-mcp-credential":
+		return m.performCredential(f)
 	case "add-secret", "edit-secret", "remove-secret":
 		return m.submitSecret(f)
 	}
@@ -649,6 +676,10 @@ func (m *Model) commandDone(message operationMsg) tea.Cmd {
 			var keyErr owneredit.KeyError
 			if errors.As(message.err, &keyErr) {
 				m.command.Err = fmt.Errorf("%w: %w", ownercommand.ErrOperation, keyErr)
+			}
+			var refused CredentialError
+			if errors.As(message.err, &refused) {
+				m.command.Err = fmt.Errorf("%w: %w", ownercommand.ErrOperation, refused)
 			}
 		}
 		return tea.Quit

@@ -506,10 +506,10 @@ func TestPickerListsEmptyHumanOnlyKeepsBackCtrlCEnterAndRefreshFocus(t *testing.
 	check(t, strings.ContainsAny(label, "\x1b\n") || !strings.Contains(label, escaped("production")) || !strings.Contains(label, escaped("prod.example:22")) || !strings.Contains(label, `\x1b`) || !strings.Contains(label, "password"), "connection label did not identify the escaped server and account")
 	b := &fakeBackend{metadata: pickerMetadata()}
 	m := testModel(b)
-	for account, want := range map[string]int{"deploy": 3, "agent": 2} {
+	for account, want := range map[string]int{"deploy": 5, "agent": 4} {
 		must(t, m.Select("production", account))
 		items := navigation(m.at, m.metadata)
-		check(t, len(items) != want || (items[0].action == "connect") != (want == 3) || items[want-2].action != "edit-account" || (want == 3 && items[0].label != "Connect via SSH"), "account screen Connect item is not human-only")
+		check(t, len(items) != want || (items[0].action == "connect") != (want == 5) || items[want-4].action != "edit-account" || (want == 5 && items[0].label != "Connect via SSH"), "account screen Connect item is not human-only")
 	}
 	_, ok := m.TakeConnection()
 	check(t, ok || b.closes != 0, "named selection created a connection")

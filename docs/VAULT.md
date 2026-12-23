@@ -8,7 +8,7 @@ ssjack uses one encrypted database for human SSH and coding-agent sessions. Addr
 
 Servers → Add server accepts name, `host:port`, named account, SSH login, `key` or `password`, credential, usage and independently verified server public keys. Passwords are hidden; a key credential is a file path, not multiline private-key paste. Add SSH account and Edit SSH account handle additional logins; accounts share their server's endpoint/pins. Renaming a server keeps its stable ID and secret scopes. **Edit SSH proxy** selects direct, SOCKS5 or HTTP CONNECT for every account, with optional encrypted proxy credentials. No environment routing or direct fallback. Proxy authentication itself is unencrypted on the proxy hop; see [proxy configuration](PROXY.md).
 
-Global secrets and Server secrets edit explicitly scoped values in a linked, already provisioned application store. There is no global/local fallback. Root/server/account/global export scopes include actual selected values; default encrypted ZIP, exact `EXPORT PLAINTEXT` for deliberate plaintext output. Import accepts either export format, shows metadata/conflicts and requires exact `IMPORT`. It never silently merges or overwrites. Destination secret values get fresh exact refs; archived installation unlock material is excluded. Linked private value operations are Linux-only.
+Global secrets and Server secrets edit explicitly scoped values in this database. There is no global/local fallback. Root/server/account/global export scopes include actual selected values; default encrypted ZIP, exact `EXPORT PLAINTEXT` for deliberate plaintext output. Import accepts either export format, shows metadata/conflicts and requires exact `IMPORT`. It never silently merges or overwrites.
 
 Validated edits remain in RAM with ordered encrypted autosave and visible persistence status. Exit waits for saves. Pending change offers explicit database retry, draft/reconciliation and import resume/abort; nothing replays at startup. A partial import is not success. Abort keeps already applied entries; remaining plan values are RAM-only and cannot be resumed after restart, although individual encrypted owner intents remain recoverable.
 
@@ -230,9 +230,13 @@ Keeper IPC listens only on `127.0.0.1`/`tcp4`; the bridge rejects DNS names, ali
 
 Unit tests, synthetic SSH servers, transaction failure fixtures, POSIX script tests, installer tests, race checks, and the dedicated real-1-GiB profile run belong in GitHub CI. Defining or writing a test is not a passed result. See [AUDIT.md](AUDIT.md) for the external-review boundary.
 
-## Separate application-secret store
+## Secrets
 
-Application-secret values live in the encrypted versioned application store, not as ordinary SSH credential fields. The directory holds names, explicit scopes and exact refs. A linked owner database additionally retains its store unlock material and durable pending intent under database encryption; portable owner exports exclude that unlock material. Setup, first-entry write, inspection, fixed delivery, owner CRUD/export/import and separately granted selected-text v1/v2 paths are implemented. Provisioning an installation is not service enrollment or application adoption. Start with [store entry](application-store/ENTRY.md) and [the capability map](README.md); [the format contract](application-store/FORMAT.md) and wider proposals do not replace the runtime's explicit boundaries.
+A secret is a key and a value in this database, next to the SSH and mcp-jack keys. See [Secrets and placeholders](OWNER-CLI.md#secrets-and-placeholders) and [`ssjack cred`](OWNER-CLI.md#all-credentials-ssjack-cred).
+
+## Separate application store
+
+The application store serves only deployment programs with root-approved grants. Databases of earlier versions may hold exact refs to its values instead of the values. A linked owner database retains its store unlock material and durable pending intent under database encryption; portable owner exports exclude that unlock material. Setup, first-entry write, inspection, fixed delivery, owner CRUD/export/import and separately granted selected-text v1/v2 paths are implemented. Provisioning an installation is not service enrollment or application adoption. Start with [store entry](application-store/ENTRY.md) and [the capability map](README.md); [the format contract](application-store/FORMAT.md) and wider proposals do not replace the runtime's explicit boundaries.
 
 ## Default profile selection
 

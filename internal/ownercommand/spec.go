@@ -14,6 +14,7 @@ func Specs() []Spec {
 	}
 	server := account()
 	server["name"], server["address"], server["host-keys"] = "Server name", "Address", "Host keys"
+	destination := map[string]string{"destination": "Destination"}
 	return []Spec{
 		{"add-server", "database", server},
 		{"rename-server", "server", map[string]string{"name": "Server name"}},
@@ -21,6 +22,14 @@ func Specs() []Spec {
 		{"add-account", "server", account()},
 		{"edit-account", "account", account()},
 		{"edit-proxy", "server", map[string]string{"type": "Proxy type", "address": "Proxy address", "login": "Proxy login"}},
+		{"remove-server", "server", nil},
+		{"remove-account", "account", nil},
+		{"export-ssh", "account", destination},
+		{"import-secret", "secrets", map[string]string{"name": "Secret name", "file": "Value file"}},
+		{"export-secret", "secret", destination},
+		{"import-jack-key", "mcp-directory", map[string]string{"mcp-server": "MCP server name", "mcp-account": "MCP account name", "file": "Key file", "ssh-server": "SSH server", "ssh-account": "SSH account"}},
+		{"export-jack-key", "mcp-account", destination},
+		{"export-mcp-credential", "mcp-account", destination},
 		{"add-secret", "secrets", map[string]string{"name": "Secret name"}},
 		{"edit-secret", "secret", nil},
 		{"remove-secret", "secret", nil},

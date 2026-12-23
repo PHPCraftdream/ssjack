@@ -21,6 +21,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/ownercontrol"
 	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
 	"github.com/PHPCraftdream/ssjack/internal/ownertui"
+	"github.com/PHPCraftdream/ssjack/internal/secretfill"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
 
@@ -29,6 +30,7 @@ type owner interface {
 	Backend() ownertui.Backend
 	JackProvider(revision uint64) ownerjack.SSHProvider
 	JackSignerAt(ctx context.Context, revision uint64, accountID string) (*mcpdirectory.JackSigner, error)
+	ExportCredentialAt(ctx context.Context, revision uint64, selected vault.CredentialID) (vault.ExportedCredential, error)
 }
 
 // Owner is an open owner database.
@@ -40,11 +42,14 @@ func State(ctx context.Context, o Owner) (vault.DirectoryMetadata, uint64, error
 	return state.DirectoryMetadata, state.revision, err
 }
 
-// Import stores an existing key for a new account, like "jack import --create".
-// Empty options are left out. A key that goes through SSH is not checked with
-// the server, because the caller may not be allowed to use that SSH account.
-func Import(ctx context.Context, o Owner, server, account string, options map[string]string) (kid string, checked bool, err error) {
+// Import stores an existing key, like "jack import". Empty options are left
+// out. Without replace the account must be new. A key that goes through SSH is
+// only checked with the server if checkTunnel allows the use of that account.
+func Import(ctx context.Context, o Owner, server, account string, options map[string]string, replace, checkTunnel bool) (kid string, checked bool, err error) {
 	args := []string{"import", "--create"}
+	if replace {
+		args[1] = "--replace"
+	}
 	for name, value := range options {
 		if value != "" {
 			args = append(args, "--"+name, value)
@@ -54,17 +59,19 @@ func Import(ctx context.Context, o Owner, server, account string, options map[st
 	if err != nil {
 		return "", false, errors.New("the names or options are invalid")
 	}
-	if checked = !r.has("ssh-server"); !checked {
+	if checked = checkTunnel || !r.has("ssh-server"); !checked {
 		r.values["no-check"] = "true"
 	}
 	var out bytes.Buffer
 	s := &session{ctx: ctx, owner: o, request: r, out: &out, notes: io.Discard}
-	state, err := s.read()
-	if err != nil {
-		return "", false, err
-	}
-	if _, err := state.account(server, account); err == nil {
-		return "", false, errors.New("this account exists already; it is never changed")
+	if !replace {
+		state, err := s.read()
+		if err != nil {
+			return "", false, err
+		}
+		if _, err := state.account(server, account); err == nil {
+			return "", false, errors.New("this account exists already")
+		}
 	}
 	if err := s.store(); err != nil {
 		return "", false, err
@@ -281,6 +288,11 @@ func (s *session) application() error {
 			return fmt.Errorf("--%s: want one JSON object", option)
 		}
 	}
+	arguments, inserted, err := s.fill(arguments)
+	if err != nil {
+		return err
+	}
+	defer inserted.Close()
 	server, signer, err := s.connect()
 	if err != nil {
 		return err
@@ -296,19 +308,79 @@ func (s *session) application() error {
 	}
 	result, err := server.RunTool(s.ctx, s.values["tool"], arguments)
 	if err != nil {
-		return replyError(err)
+		text, maskErr := inserted.Mask(replyError(err).Error())
+		if maskErr != nil || !inserted.Used() {
+			return replyError(err)
+		}
+		return errors.New(text.(string))
 	}
 	result, failed, err := readable(result)
 	if err != nil {
 		return err
 	}
-	if err := s.print(result); err != nil {
+	var shown any = result
+	if inserted.Used() {
+		if shown, err = decode(result); err == nil {
+			shown, err = inserted.Mask(shown)
+		}
+		if err != nil {
+			return errors.New("the tool ran, but its answer cannot be shown safely")
+		}
+	}
+	if err := s.print(shown); err != nil {
 		return err
 	}
 	if failed {
 		return errors.New("the tool reported an error")
 	}
 	return nil
+}
+
+// fill puts the values of global secrets in the place of {{KEY}}, as the
+// bridge does for a model. Arguments without a known key stay unchanged.
+func (s *session) fill(arguments json.RawMessage) (json.RawMessage, *secretfill.Filler, error) {
+	values := map[string][]byte{}
+	filler := secretfill.New(values)
+	if !bytes.Contains(arguments, []byte("{")) || s.command != "call" {
+		return arguments, filler, nil
+	}
+	object, err := decode(arguments)
+	if err != nil {
+		return nil, nil, err
+	}
+	plain, err := json.Marshal(object)
+	if err != nil {
+		return nil, nil, err
+	}
+	state, err := s.read()
+	if err != nil {
+		return nil, nil, err
+	}
+	for id, secret := range state.Secrets {
+		if secret.ServerID != "" || secret.Ref != "" || !bytes.Contains(plain, []byte("{{"+secret.Name+"}}")) {
+			continue
+		}
+		exported, err := s.owner.ExportCredentialAt(s.ctx, state.revision, vault.CredentialID{Kind: "secret", ID: id})
+		if err != nil {
+			filler.Close()
+			return nil, nil, errors.New("a secret cannot be read now; the database changed or is busy")
+		}
+		values[secret.Name] = exported.Value
+	}
+	object = filler.JSON(object)
+	if !filler.Used() {
+		return arguments, filler, nil
+	}
+	data, err := json.Marshal(object)
+	return data, filler, err
+}
+
+func decode(data []byte) (any, error) {
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	err := decoder.Decode(&value)
+	return value, err
 }
 
 func replyError(err error) error {

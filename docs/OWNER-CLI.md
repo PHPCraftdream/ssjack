@@ -67,6 +67,13 @@ There is no global fallback or ambiguous account inference in owner commands.
 | `add-secret` | Explicit secret scope | `--name` |
 | `edit-secret` | Explicit secret scope and `--secret NAME` | Value entered only in the form |
 | `remove-secret` | Explicit secret scope and `--secret NAME` | Exact `REMOVE` entered only in the form |
+| `import-secret` | Explicit secret scope | `--name`, `--file` |
+| `export-secret` | Explicit secret scope and `--secret NAME` | `--destination` |
+| `export-ssh` | `--server NAME --account NAME` | `--destination` |
+| `remove-account` | `--server NAME --account NAME` | None; exact `REMOVE` entered only in the form |
+| `remove-server` | `--server NAME` | None; exact `REMOVE` entered only in the form |
+| `import-jack-key` | Database | `--mcp-server`, `--mcp-account`, `--file`, `--ssh-server`, `--ssh-account` |
+| `export-jack-key`, `export-mcp-credential` | `--server NAME --account NAME` (remote MCP server/account) | `--destination` |
 | `export` | `--scope all\|global\|server\|account\|mcp` (default `all`) | `--destination`, `--format encrypted\|plaintext`, `--mcp-accounts ID[,ID…]` |
 | `import` | Whole archive | `--file` |
 | `link` | Database | `--directory` |
@@ -159,6 +166,53 @@ ssjack jack call --server pc --account agent --tool pc_process_logs --args '{"na
 
 An answer that does not arrive is reported as unknown and nothing is repeated. `key-rotate` then asks the server with both keys and keeps the one it knows. The key file given to `import` is unencrypted and is not deleted.
 
+## All credentials: `ssjack cred`
+
+`ssjack cred` does the same work from scripts and the plain console; no menu opens. It works next to a running session.
+
+| Command | Does |
+| --- | --- |
+| `cred list` | Shows all credentials without their values |
+| `cred set ssh\|secret\|mcp` | Asks for a password, a token or a secret value at a hidden prompt |
+| `cred import ssh\|jack\|secret\|mcp` | Reads the credential from a file |
+| `cred export ssh\|jack\|secret\|mcp` | Writes one credential to a new private file |
+| `cred delete ssh\|jack\|secret\|mcp` | Deletes one credential after `DELETE` is typed, or with `--yes` |
+
+```bash
+ssjack cred set secret --name DB_PASSWORD
+ssjack cred import secret --name DB_PASSWORD --server box --file password.txt
+ssjack cred import ssh --server box --account deploy --login deploy --address box.example:22 --host-key-file box.pub --key-file id_ed25519
+ssjack cred import jack --server pc --account agent --key-file agent.credential
+ssjack cred export ssh --server box --account deploy --to deploy.key
+ssjack cred delete secret --name DB_PASSWORD
+```
+
+- `set` and `import` add a new credential; `--replace` changes an existing one. A value is never an option, because other programs can read the command line.
+- `export` encrypts an SSH key with a new passphrase. Every other file is unencrypted and needs `--plaintext`. For an encrypted copy of many credentials use `ssjack owner export`.
+- `delete` changes only the database. The remote server still accepts the key until you revoke it there. The last SSH account takes its server entry with it. An SSH account that serves an mcp-jack key as its tunnel, and a server with secrets of its own, cannot be deleted before those.
+- A new mcp-jack key is made with `ssjack jack enroll` or `ssjack jack keygen`.
+
+The owner menu has the same actions: `import-secret`, `export-secret`, `export-ssh`, `remove-account`, `remove-server`, `import-jack-key`, `export-jack-key` and `export-mcp-credential`. Its single exports are always unencrypted and need `EXPORT PLAINTEXT` typed in the form.
+
+## Secrets and placeholders
+
+A secret is a key and a value in the encrypted database, next to the SSH and mcp-jack keys. The key is also the placeholder: the model writes `{{KEY}}`, ssjack puts the value there just before sending, and masks the value in everything that comes back.
+
+| Where `{{KEY}}` works | Which secrets |
+| --- | --- |
+| The command of `remote_exec` | Global secrets, and those of the SSH server the command runs on. The server's own secret wins over a global one with the same key |
+| Text arguments of a tool of a signed mcp-jack server | Global secrets |
+| The arguments of your own `ssjack jack call` | Global secrets |
+
+- Nothing is inserted anywhere else: not in transferred files, application commands, human SSH sessions or calls to a remote MCP server without mcp-jack.
+- An unknown `{{WORD}}` stays as it is, because it may be a template of another program. Spaces inside the braces are not accepted.
+- The model sees the keys through the tool `secret_keys`, never the values.
+- A value is text of 4 bytes to 16 KiB. All records of one database together have at most 64 KiB.
+
+What this does not protect against: a model that may run commands can make a command transform a value, for example encode or split it, and masking finds only the exact value. Give a session only the secrets it may use: bind a secret to its server where possible. In an SSH command the value is part of the remote command line, which other users of that machine may see while it runs; `printf %s '{{KEY}}' | command` keeps it out of the command's own arguments. A server that receives a value can store it: Process Compose, for example, writes it into its configuration file.
+
+A secret of an earlier version, whose value is in an application store, is listed but not inserted. Change its value to move it into the database.
+
 ## Import by the model
 
 `ssjack --allow-credential-import run HARNESS` lets the model add credentials to the database during that session. Without the option the tools are neither offered nor accepted.
@@ -167,11 +221,11 @@ An answer that does not arrive is reported as unknown and nothing is repeated. `
 | --- | --- | --- |
 | `credential_import_jack` | A key of a remote mcp-jack server | Client credential, private envelope or raw seed file; a direct connection is checked with the server first |
 | `credential_import_ssh` | An SSH account, and its server when it is new | Private key file (with an optional passphrase file) or password file; a new server also needs its address and public host key |
-| `credential_import_secret` | A global secret or a secret of one server | Text file of at most 16 KiB; needs an application store linked to the database |
+| `credential_import_secret` | A global secret or a secret of one server | Text file of 4 bytes to 16 KiB |
 
 - The model passes a file name. The keeper reads the file, and the answer contains only names, key ids and public fingerprints.
-- An import only adds. Stored entries are never replaced, removed, shown or used, and SSH accounts are always stored for agents only.
-- A new entry has no effect on the running session. You choose it when you start the next one. The model picked its address and host key, so compare them with a trusted source first.
+- An import only adds. Stored entries are never replaced, removed or shown, and SSH accounts are always stored for agents only.
+- A new secret can be used at once. A new key or SSH account has no effect on the running session: you choose it when you start the next one. The model picked its address and host key, so compare them with a trusted source first.
 - A key for a server behind an SSH tunnel is stored without a check: the model must not use an SSH account that you did not give to the session.
 - The source file stays where it is. A harness that can read files can read it too; delete it after the import.
 

@@ -665,8 +665,8 @@ func TestNavigationKeepsServerSecretScopesSeparateAndNamedStartupStaysScoped(t *
 	}}
 	for scope, want := range map[string]string{"": "global", "first-server": "first", "second-server": "second"} {
 		items := navigation(location{screen: secretsScreen, server: scope}, metadata)
-		count := map[bool]int{true: 3, false: 2}[scope == ""]
-		check(t, len(items) != count || items[1].target.secret != want || items[1].target.server != scope, "navigation selected another server's secret or a global fallback")
+		count := map[bool]int{true: 4, false: 3}[scope == ""]
+		check(t, len(items) != count || items[2].target.secret != want || items[2].target.server != scope, "navigation selected another server's secret or a global fallback")
 	}
 	b := &fakeBackend{metadata: vault.DirectoryMetadata{Servers: []vault.ServerMetadata{
 		{ID: "first", Name: "production", Accounts: []vault.AccountMetadata{{Name: "deploy"}, {Name: "maintenance"}}},

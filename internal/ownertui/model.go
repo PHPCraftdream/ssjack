@@ -102,6 +102,7 @@ type Model struct {
 	jackEnroll     func(context.Context, ownerjack.SSHProvider, ownerjack.EnrollmentConfig) (ownerjack.Result, error)
 	jackController *ownerjackflow.Controller
 	orphanKID      string
+	credentials    CredentialTools
 	// notice is a fixed warning about the applied change, for after the program ends.
 	notice string
 }
@@ -367,7 +368,7 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.refresh()
 		}
-		if strings.HasPrefix(msg.action, "import") {
+		if msg.action == "import" || msg.action == "import-confirm" {
 			m.importDone(msg.action, msg.err)
 			return m, nil
 		}
@@ -381,9 +382,14 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.message = "Operation failed; changes may still need saving or reconciliation."
 			var keyErr owneredit.KeyError
+			var refused CredentialError
 			if errors.As(msg.err, &keyErr) {
 				m.message = "Change not applied: " + keyErr.Error() + "."
+			} else if errors.As(msg.err, &refused) {
+				m.message = "Not done: " + escaped(refused.Error()) + "."
 			}
+		} else if strings.HasPrefix(msg.action, "export-") {
+			m.message = msg.notice
 		} else {
 			m.message = "Change applied. Check persistence status below."
 			if msg.notice != "" {

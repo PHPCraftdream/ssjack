@@ -12,6 +12,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/mcpexchange"
 	"github.com/PHPCraftdream/ssjack/internal/mcpgrant"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
+	"github.com/PHPCraftdream/ssjack/internal/secretfill"
 	"github.com/PHPCraftdream/ssjack/internal/wire"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -44,6 +45,7 @@ type Runtime struct {
 	cancel          context.CancelFunc
 	guard           *outputguard.Snapshot
 	outputSource    OutputSource
+	secrets         secretfill.Source
 	closeLaunch     func(context.Context) error
 	mu              sync.Mutex
 	slots           []*slot
@@ -219,6 +221,34 @@ func (r *Runtime) BindOutputSource(source OutputSource) error {
 	}
 	r.outputSource = source
 	return nil
+}
+
+// BindSecrets lets calls to signed servers name stored secrets as {{KEY}}.
+// It is only available before the first keeper message.
+func (r *Runtime) BindSecrets(source secretfill.Source) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if source == nil || r.closing || r.messages != 0 {
+		return ErrBridge
+	}
+	r.secrets = source
+	return nil
+}
+
+// filler returns the secrets for one binding, or none for a server that is not
+// signed: its address and answers are not proven by a pinned key.
+func (r *Runtime) filler(ctx context.Context, s *slot) (*secretfill.Filler, error) {
+	r.mu.Lock()
+	source := r.secrets
+	r.mu.Unlock()
+	if _, signed := s.handle.(interface{ Signed() }); !signed || source == nil {
+		return secretfill.New(nil), nil
+	}
+	values, err := source(ctx)
+	if err != nil {
+		return nil, ErrBridge
+	}
+	return secretfill.New(values), nil
 }
 
 // currentGuard unions the configured snapshot with the live one, failing closed.

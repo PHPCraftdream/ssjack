@@ -278,6 +278,16 @@ func (r *Runtime) call(ctx context.Context, input CallInput) (CallOutput, error)
 		}
 		args = decoded
 	}
+	fill, err := r.filler(opCtx, s)
+	if err != nil {
+		return CallOutput{}, errCallFailed
+	}
+	defer fill.Close()
+	args = fill.JSON(args)
+	inserted, err := fill.Guard()
+	if err != nil {
+		return CallOutput{}, errCallFailed
+	}
 	argBytes, err := json.Marshal(args)
 	if err != nil || len(argBytes) > MaxUpstreamArguments {
 		return CallOutput{}, errArguments
@@ -309,6 +319,9 @@ func (r *Runtime) call(ctx context.Context, input CallInput) (CallOutput, error)
 	}
 	// Taken again so values added during the call are masked too.
 	guard, err := r.currentGuard(opCtx)
+	if err == nil {
+		guard, err = outputguard.Union(guard, inserted)
+	}
 	if err != nil {
 		return CallOutput{}, errCallFailed
 	}

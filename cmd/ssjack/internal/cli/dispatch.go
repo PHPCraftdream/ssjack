@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 
+	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/creds"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/jackcmd"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/ownercmd"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/shell"
@@ -89,6 +90,8 @@ func dispatchStartupCommand(ctx context.Context, flags *flag.FlagSet, vaultPath,
 		return handledStartup(ownercmd.Run(ctx, flags, vaultPath, server, account, command[1:]))
 	case "jack":
 		return handledStartup(jackcmd.Run(ctx, flags, vaultPath, server, account, command[1:]))
+	case "cred":
+		return handledStartup(creds.Run(ctx, flags, vaultPath, server, account, command[1:]))
 	case "text-adapter":
 		return handledStartup(textadapter.Run(ctx, vaultPath, profile, command[1:]))
 	case "ssh":

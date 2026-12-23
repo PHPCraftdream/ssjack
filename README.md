@@ -33,14 +33,15 @@ has separate, finite authorization; unrestricted SSH output is **not** secret-sa
 | Native SSH | Human PTY shell with terminal resize; no external SSH client or forwarded SSH agent. `check` verifies pins/authentication without a remote command. |
 | Coding-agent access | One selected credential, pinned loopback TLS, single-use bootstrap, bounded `remote_*` jobs, read/cancel, compatible project-local command/result cards. |
 | Application operations | Opt-in registration of applications that ship an `ssjack-app.json` descriptor, and finite `app_*` jobs; optional fixed Incus route. This remains trusted shell-capable application code, not a sandbox. |
-| Application secrets | Separate encrypted versioned store, exact placeholder refs, private owner CRUD, global/server-local bindings and controlled value export/import. |
+| Secrets | A key and a value in the same encrypted database as the SSH and mcp-jack keys, global or for one server. `{{KEY}}` in an agent's SSH command or mcp-jack call becomes the value just before sending ([docs](docs/OWNER-CLI.md#secrets-and-placeholders)). |
+| Credential commands | `ssjack cred` lists, sets, imports, exports and deletes SSH accounts, mcp-jack keys, secrets and other MCP credentials ([docs](docs/OWNER-CLI.md#all-credentials-ssjack-cred)). |
 | Text deploy/backup | Separately granted hydration and reference-only reverse copy; v1 bounded text or opt-in v2 streaming up to 64 MiB. Consumer conformance kit with real keeper/SSH acceptance ([docs](docs/CONSUMER-CONFORMANCE.md)). |
 | Declarative slice | Separate Linux/amd64 root-granted synthetic metadata and delivery paths. The general declarative driver/enrollment contract remains a proposal. |
 | Distribution | Windows/Linux/macOS installers, verified release/local candidates, embedded build identity and third-party license notices. |
 
 The database-password holder owns its contents. Multiple SSH accounts do **not**
-create a multi-owner RBAC system. Credentials remain in the encrypted database;
-named application-secret bindings point to values in the separate store.
+create a multi-owner RBAC system. Credentials and secret values are stored only in
+the encrypted database.
 
 ## Start with the terminal menu
 
@@ -80,7 +81,7 @@ In the menu:
   For key authentication, select an existing private-key file; direct multiline
   private-key paste is not implemented.
 - Use **Global secrets** or a server's **Server secrets** for explicit scopes.
-  Value operations require a linked, already provisioned application store.
+  Values are kept in this database; nothing else has to be set up.
 - Use **Export all credentials and values** or scoped export from server/account/global pages.
 - Use **Import credentials and values** for archive inspection, preview and exact `IMPORT` confirmation.
 - Use arrows, Tab/Shift+Tab, Escape and the Apply/Cancel buttons. Exit waits for saves;
@@ -146,12 +147,10 @@ secret values**, not just refs. It is encrypted by default. Plaintext export
 requires exact `EXPORT PLAINTEXT`, uses exclusive protected output, and is an
 intentional final artifact. Import accepts both formats, uses RAM-only inspection,
 shows metadata/conflicts and requires exact `IMPORT`. No silent overwrite or
-merge by endpoint/name occurs. Linked installation unlock material is not exported.
+merge by endpoint/name occurs.
 
-A partial import is not success. Resolve its pending owner intent, then explicitly
-resume or abort. Abort keeps already applied entries. Remaining plan values are
-RAM-only and cannot be resumed after process restart; individual queued owner
-intents remain encrypted and recoverable. Linked-value operations are Linux-only.
+An import is applied as one change: either all of it is saved or nothing.
+To move a single credential use `ssjack cred export` and `ssjack cred import`.
 
 For whole-database recovery and key maintenance:
 
@@ -177,12 +176,14 @@ Rotation is key-only, retains old remote keys and requires explicit approval bef
 remote addition. `doctor` is local/read-only; host-key replacement is never TOFU.
 See [the full credential guide](docs/VAULT.md).
 
-## Application secrets and selected-text delivery
+## Separate application store and selected-text delivery
+
+This part is only for deployment programs with root-approved grants. Your own
+secrets do not need it.
 
 The [application-store guide](docs/application-store/ENTRY.md) covers provisioning,
 `appstore setup|put|inspect|unlock`, private owner changes and exact references.
-Setup does not enroll a service; `put` is first-entry only. Owner editing links an
-existing authenticated installation, not an automatically created backend.
+Setup does not enroll a service; `put` is first-entry only.
 
 The [text adapter](docs/application-store/TEXT-ADAPTER.md) has its own root-approved
 grants. `text-adapter serve` serves v1; `serve-stream` serves separate forward or

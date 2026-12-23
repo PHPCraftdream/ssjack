@@ -76,12 +76,15 @@ func serveMCP(ctx context.Context, life *lifelog.Log) (int, string, error) {
 	if err != nil {
 		return 1, "describe", errors.New("keeper descriptor unavailable or invalid; refusing MCP startup")
 	}
-	confirmation, credentialImport := resolveSessionConfig(ctx, client, descriptor, life)
+	confirmation, offered := resolveSessionConfig(ctx, client, descriptor, life)
 	server, err := bridge.NewRegistryForDescriptorWithConfirm(client, descriptor, confirmation)
 	if err != nil {
 		return 1, "registry", errors.New("keeper descriptor unavailable or invalid; refusing MCP startup")
 	}
-	if credentialImport {
+	if offered.SecretKeys {
+		bridge.AddSecretKeys(server, client)
+	}
+	if offered.CredentialImport {
 		bridge.AddCredentialImport(server, client)
 		life.Event("credential-import")
 	}
@@ -104,27 +107,32 @@ func serveMCP(ctx context.Context, life *lifelog.Log) (int, string, error) {
 	return 0, "stdio-closed", nil
 }
 
+// optionalTools are the tools this session offers besides the fixed ones.
+type optionalTools struct{ CredentialImport, SecretKeys bool }
+
 // resolveSessionConfig asks the keeper once what the owner enabled:
 // --confirm-elicitation and --allow-credential-import. Only the authenticated
 // keeper wire channel can answer yes; a failed or unavailable answer defaults
 // to OFF. The keeper refuses the import operations itself, so that answer only
 // decides whether the tools are offered.
-func resolveSessionConfig(ctx context.Context, client *broker.Client, descriptor broker.Descriptor, life *lifelog.Log) (*bridge.ConfirmManager, bool) {
+func resolveSessionConfig(ctx context.Context, client *broker.Client, descriptor broker.Descriptor, life *lifelog.Log) (*bridge.ConfirmManager, optionalTools) {
 	if descriptor.Mode != broker.ModeFull {
-		return nil, false
+		return nil, optionalTools{}
 	}
 	var config struct {
 		Confirm bool `json:"confirm_elicitation"`
 		Import  bool `json:"credential_import"`
+		Keys    bool `json:"secret_keys"`
 	}
 	if err := client.Call(ctx, "confirm_config", struct{}{}, &config); err != nil {
 		life.Event("confirm-config-unavailable")
-		return nil, false
+		return nil, optionalTools{}
 	}
+	offered := optionalTools{CredentialImport: config.Import, SecretKeys: config.Keys}
 	if !config.Confirm {
-		return nil, config.Import
+		return nil, offered
 	}
-	return bridge.NewConfirmManager(client, nil, nil), config.Import
+	return bridge.NewConfirmManager(client, nil, nil), offered
 }
 
 // stdioCause names the bridge's own stdio refusals, which the generic classes

@@ -6,6 +6,8 @@ const (
 	OpJack   = "credential_import_jack"
 	OpSSH    = "credential_import_ssh"
 	OpSecret = "credential_import_secret"
+	// OpKeys lists the keys that may stand for a value; it is always allowed.
+	OpKeys = "secret_keys"
 )
 
 type JackInput struct {
@@ -35,6 +37,16 @@ type SecretInput struct {
 	Name   string `json:"name" jsonschema:"name of the new secret; an existing one is refused"`
 	File   string `json:"file" jsonschema:"text file with the value; one line break at the end is not part of the value"`
 	Server string `json:"server,omitempty" jsonschema:"SSH server entry the secret belongs to; without it the secret is global"`
+}
+
+// Key is the name of a stored secret, never its value.
+type Key struct {
+	Name  string `json:"name"`
+	Scope string `json:"scope"` // "global" or the SSH server
+}
+
+type KeysOutput struct {
+	Keys []Key `json:"keys"`
 }
 
 // Output is public: names, key ids and fingerprints.

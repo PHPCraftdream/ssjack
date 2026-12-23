@@ -30,7 +30,7 @@ func traceOperation(operation string) string {
 		"app_list", "app_classify", "app_start", "app_read", "app_cancel",
 		"transfer_upload", "transfer_download", "transfer_status", "transfer_cancel",
 		"mcp_remote_bindings", "mcp_remote_describe", "mcp_remote_call",
-		"credential_import_jack", "credential_import_ssh", "credential_import_secret",
+		"credential_import_jack", "credential_import_ssh", "credential_import_secret", "secret_keys",
 		"describe", "call":
 		return operation
 	}

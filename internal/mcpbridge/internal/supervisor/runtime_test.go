@@ -669,3 +669,26 @@ func TestMaskResultMasksSecretNumbers(t *testing.T) {
 		t.Fatalf("unexpected masked numbers: %s", encoded)
 	}
 }
+
+type signedTestHandle struct{ testHandle }
+
+func (*signedTestHandle) Signed() {}
+
+func TestOnlySignedServersGetSecrets(t *testing.T) {
+	r := &Runtime{secrets: func(context.Context) (map[string][]byte, error) {
+		return map[string][]byte{"KEY": []byte("stored value")}, nil
+	}}
+	for _, check := range []struct {
+		handle UpstreamHandle
+		want   string
+	}{{&testHandle{}, "{{KEY}}"}, {&LaunchUpstream{}, "{{KEY}}"}, {&signedTestHandle{}, "stored value"}} {
+		fill, err := r.filler(t.Context(), &slot{handle: check.handle})
+		if err != nil || fill.Text("{{KEY}}") != check.want {
+			t.Errorf("%T: %v, want %q", check.handle, err, check.want)
+		}
+	}
+	r.secrets = func(context.Context) (map[string][]byte, error) { return nil, errors.New("synthetic") }
+	if _, err := r.filler(t.Context(), &slot{handle: &signedTestHandle{}}); !errors.Is(err, ErrBridge) {
+		t.Errorf("unavailable secrets: %v", err)
+	}
+}

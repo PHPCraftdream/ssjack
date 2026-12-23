@@ -1,11 +1,9 @@
 package credimport
 
 import (
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,98 +16,22 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/testsupport/jackgateway"
+	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/testsupport/memowner"
 	"github.com/PHPCraftdream/ssjack/internal/credentialimport"
-	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
-	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
-	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
-	"github.com/PHPCraftdream/ssjack/internal/ownertui"
-	"github.com/PHPCraftdream/ssjack/internal/vault"
 	"github.com/PHPCraftdream/ssjack/internal/wire"
 )
 
-// memoryOwner is a database in memory whose changes need the current revision.
-type memoryOwner struct {
-	ownertui.Backend
-	vault     *vault.Vault
-	linked    bool
-	submitted []vault.OwnerChange
-	revision  uint64
-}
-
-func (o *memoryOwner) JackProvider(uint64) ownerjack.SSHProvider { return nil }
-func (o *memoryOwner) JackSignerAt(context.Context, uint64, string) (*mcpdirectory.JackSigner, error) {
-	return nil, errors.New("not used")
-}
-
-type backend struct {
-	*memoryOwner
-	at uint64
-}
-
-func (b backend) AtRevision(revision uint64) ownertui.Backend {
-	return backend{b.memoryOwner, revision}
-}
-func (b backend) Flush(context.Context) error { return nil }
-func (b backend) Status() ownerdb.Status {
-	var status ownerdb.Status
-	status.Database.Revision, status.Database.SavedRevision = b.revision, b.revision
-	return status
-}
-func (b backend) Metadata() (vault.DirectoryMetadata, error) {
-	metadata := vault.DirectoryMetadata{RemoteMCP: b.vault.RemoteMCP.Metadata(), Secrets: map[string]vault.SecretBinding{}}
-	for id, server := range b.vault.Servers {
-		entry := vault.ServerMetadata{ID: id, Name: server.Name}
-		for name := range server.Accounts {
-			entry.Accounts = append(entry.Accounts, vault.AccountMetadata{Name: name, Usage: "agent"})
-		}
-		metadata.Servers = append(metadata.Servers, entry)
-	}
-	if b.linked {
-		metadata.OwnerStore = &vault.OwnerStoreMetadata{}
-	}
-	for i, change := range b.submitted {
-		metadata.Secrets[fmt.Sprint(i)] = vault.SecretBinding{Name: change.Name, ServerID: change.ServerID}
-	}
-	return metadata, nil
-}
-func (b backend) Edit(edit func(*vault.Vault) error) error {
-	if b.at != b.revision {
-		return errors.New("stale revision")
-	}
-	if err := edit(b.vault); err != nil {
-		return err
-	}
-	b.revision++
-	return nil
-}
-func (b backend) AddMCPJackBinding(id string, binding mcpdirectory.JackBinding) error {
-	return b.Edit(func(v *vault.Vault) error { return v.AddRemoteMCPJackBinding(id, binding) })
-}
-func (b backend) ReplaceMCPJackBinding(string, mcpdirectory.BindingToken, mcpdirectory.JackBinding) error {
-	return errors.New("an import never replaces a key")
-}
-func (b backend) Submit(change vault.OwnerChange) error {
-	change.Value = append([]byte(nil), change.Value...)
-	return b.Edit(func(*vault.Vault) error { b.submitted = append(b.submitted, change); return nil })
-}
-
-type owner struct{ *memoryOwner }
-
-func (o owner) Backend() ownertui.Backend { return backend{o.memoryOwner, 0} }
-
 type fixture struct {
 	t     *testing.T
-	owner *memoryOwner
+	owner *memowner.Owner
 	dir   string
 	i     *Importer
 }
 
 func newFixture(t *testing.T) *fixture {
-	v := vault.NewDirectory()
-	t.Cleanup(v.Close)
-	v.RemoteMCP = mcpdirectory.New()
-	o := &memoryOwner{vault: v, revision: 1}
-	return &fixture{t: t, owner: o, dir: t.TempDir(), i: &Importer{owner: owner{o}}}
+	owner := memowner.New()
+	t.Cleanup(func() { owner.Vault.Close() })
+	return &fixture{t: t, owner: owner, dir: t.TempDir(), i: NewFor(owner)}
 }
 
 func (f *fixture) file(name, text string) string {
@@ -142,11 +64,11 @@ func (f *fixture) call(operation string, input any) (credentialimport.Output, st
 
 func (f *fixture) refuse(want, operation string, input any) {
 	f.t.Helper()
-	before := f.owner.revision
+	before := f.owner.Revision
 	if output, failure := f.call(operation, input); !strings.Contains(failure, want) || want == "" {
 		f.t.Errorf("%+v: %+v, %q; want an error with %q", input, output, failure, want)
 	}
-	if f.owner.revision != before && operation != credentialimport.OpJack {
+	if f.owner.Revision != before && operation != credentialimport.OpJack {
 		f.t.Errorf("%+v changed the database", input)
 	}
 }
@@ -173,7 +95,7 @@ func TestJackCredentialIsCheckedAndStored(t *testing.T) {
 	}
 	input := credentialimport.JackInput{Server: "pc", Account: "agent", KeyFile: f.file("credential", string(issued.CredentialBytes()))}
 	f.refuse("did not accept the key", credentialimport.OpJack, input)
-	if len(f.owner.vault.RemoteMCP.Accounts) != 0 {
+	if len(f.owner.Vault.RemoteMCP.Accounts) != 0 {
 		t.Fatal("a refused key left an entry")
 	}
 	kid := issued.PublicIdentity.KID()
@@ -184,7 +106,7 @@ func TestJackCredentialIsCheckedAndStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	output, failure := f.call(credentialimport.OpJack, input)
-	if failure != "" || output.Stored != "mcp-jack key for pc/agent" || !strings.Contains(output.Detail, kid) || len(f.owner.vault.RemoteMCP.JackBindings) != 1 {
+	if failure != "" || output.Stored != "mcp-jack key for pc/agent" || !strings.Contains(output.Detail, kid) || len(f.owner.Vault.RemoteMCP.JackBindings) != 1 {
 		t.Fatalf("%+v, %q", output, failure)
 	}
 	f.refuse("exists already", credentialimport.OpJack, input)
@@ -249,13 +171,13 @@ func TestSSHAccountsAreOnlyAddedAndOnlyForAgents(t *testing.T) {
 	if _, failure := f.call(credentialimport.OpSSH, second); failure != "" {
 		t.Fatal(failure)
 	}
-	id, err := f.owner.vault.ServerID("box")
+	id, err := f.owner.Vault.ServerID("box")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, account := range []string{"deploy", "backup"} {
-		profile, err := f.owner.vault.AccountProfile(id, account)
-		target := f.owner.vault.Targets[profile]
+		profile, err := f.owner.Vault.AccountProfile(id, account)
+		target := f.owner.Vault.Targets[profile]
 		if err != nil || target.Usage != "agent" || target.Address != "box.invalid:22" || (account == "backup") != (string(target.Password) == password) || (account == "deploy") != (len(target.PrivateKey) != 0) {
 			t.Fatalf("%s: usage %q, address %q, %v", account, target.Usage, target.Address, err)
 		}
@@ -268,14 +190,14 @@ func TestSSHAccountsAreOnlyAddedAndOnlyForAgents(t *testing.T) {
 		return input
 	}
 	for want, input := range map[string]credentialimport.SSHInput{
-		"leave address and host_key out": func() credentialimport.SSHInput { i := first; i.Account = "third"; return i }(),
-		"either key_file or":             change(func(i *credentialimport.SSHInput) { i.PasswordFile = i.KeyFile }),
-		"passphrase_file belongs":        change(func(i *credentialimport.SSHInput) { i.PasswordFile, i.KeyFile = i.PassphraseFile, "" }),
-		"host_key: want":                 change(func(i *credentialimport.SSHInput) { i.HostKey = "" }),
-		"wrong key passphrase":           change(func(i *credentialimport.SSHInput) { i.PassphraseFile = f.file("wrong", "wrong") }),
-		"cannot read the SSH":            change(func(i *credentialimport.SSHInput) { i.KeyFile = filepath.Join(f.dir, "none") }),
-		"was not stored":                 change(func(i *credentialimport.SSHInput) { i.Address = "no port" }),
-		"passphrase_file: not a":         change(func(i *credentialimport.SSHInput) { i.PassphraseFile = f.dir }),
+		"leave the address and the host key out": func() credentialimport.SSHInput { i := first; i.Account = "third"; return i }(),
+		"either key_file or":                     change(func(i *credentialimport.SSHInput) { i.PasswordFile = i.KeyFile }),
+		"passphrase_file belongs":                change(func(i *credentialimport.SSHInput) { i.PasswordFile, i.KeyFile = i.PassphraseFile, "" }),
+		"public host key":                        change(func(i *credentialimport.SSHInput) { i.HostKey = "" }),
+		"wrong key passphrase":                   change(func(i *credentialimport.SSHInput) { i.PassphraseFile = f.file("wrong", "wrong") }),
+		"cannot read the SSH":                    change(func(i *credentialimport.SSHInput) { i.KeyFile = filepath.Join(f.dir, "none") }),
+		"refused the change":                     change(func(i *credentialimport.SSHInput) { i.Address = "no port" }),
+		"passphrase_file: not a":                 change(func(i *credentialimport.SSHInput) { i.PassphraseFile = f.dir }),
 	} {
 		f.refuse(want, credentialimport.OpSSH, input)
 	}
@@ -285,14 +207,9 @@ func TestSecretsAreAddedFromFiles(t *testing.T) {
 	f := newFixture(t)
 	const value = "synthetic secret\nof two lines"
 	input := credentialimport.SecretInput{Name: "token", File: f.file("secret", value+"\n")}
-	f.refuse("linked application store", credentialimport.OpSecret, input)
-	f.owner.linked = true
 	output, failure := f.call(credentialimport.OpSecret, input)
-	if failure != "" || output.Stored != "global secret token" || len(f.owner.submitted) != 1 {
+	if failure != "" || output.Stored != "global secret token" || !strings.Contains(output.Detail, "{{token}}") || string(f.owner.Vault.UsableSecrets("")["token"]) != value {
 		t.Fatalf("%+v, %q", output, failure)
-	}
-	if change := f.owner.submitted[0]; change.Action != "add" || string(change.Value) != value || change.ServerID != "" || change.MediaType != "text/plain" {
-		t.Fatalf("change %q %q", change.Action, change.Value)
 	}
 	f.refuse("exists already", credentialimport.OpSecret, input)
 	for want, file := range map[string]string{"not a readable": f.dir, "not empty": f.file("empty", "\n"), "text file": f.file("binary", "\xff\xfe"), "too large": f.file("large", strings.Repeat("x", maxSecret+1))} {
@@ -302,7 +219,7 @@ func TestSecretsAreAddedFromFiles(t *testing.T) {
 	if _, failure := f.call(credentialimport.OpSSH, credentialimport.SSHInput{Server: "box", Account: "a", Login: "a", Address: "box.invalid:22", HostKey: hostKey(t), PasswordFile: input.File}); failure != "" {
 		t.Fatal(failure)
 	}
-	if output, failure := f.call(credentialimport.OpSecret, credentialimport.SecretInput{Name: "token", File: input.File, Server: "box"}); failure != "" || output.Stored != "secret of server box: token" || f.owner.submitted[1].ServerID == "" {
+	if output, failure := f.call(credentialimport.OpSecret, credentialimport.SecretInput{Name: "token", File: input.File, Server: "box"}); failure != "" || output.Stored != "secret token of server box" || len(f.owner.Vault.UsableSecrets("")) != 1 {
 		t.Fatalf("server secret: %+v, %q", output, failure)
 	}
 }

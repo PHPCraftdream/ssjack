@@ -29,7 +29,8 @@ opening a database; global flags precede commands.
 | Launch a coding harness with one selected credential | `run HARNESS [ARGS...]` | [Bootstrap](BOOTSTRAP.md), [architecture](../SSJACK.md) |
 | Register finite application operations | `--app DIR [--app-route incus:C:U] run HARNESS` | [Application contract](APP-CONTRACT.md) |
 | Provision/unlock a separate secret-store installation | `appstore setup`, `put`, `inspect`, `unlock` | [Store entry](application-store/ENTRY.md) |
-| Edit named application-secret values | Link secret store, then Global secrets / Server secrets | [Owner editor](application-store/OWNER-EDITOR.md), [coordinator](application-store/OWNER-COORDINATOR.md) |
+| Set, import, export, delete or list any credential | `cred list`, `cred set`, `cred import`, `cred export`, `cred delete`, or the owner menu | [All credentials](OWNER-CLI.md#all-credentials-ssjack-cred) |
+| Give an agent a secret it does not see | Store it under a key, let the agent write `{{KEY}}` | [Secrets and placeholders](OWNER-CLI.md#secrets-and-placeholders) |
 | Export selected credentials/settings/actual values | Export menu: all/server/account/global plus explicit MCP accounts | [Archive format](application-store/OWNER-EXPORT-FORMAT.md) |
 | Import an owner export without overwriting entries | Import menu → inspect → preview → exact `IMPORT` | [Import lifecycle](application-store/OWNER-TUI.md#owner-import) |
 | Hydrate bounded selected text | Root `text-adapter register`, non-root `serve` | [Text adapter v1](application-store/TEXT-ADAPTER.md) |
@@ -52,19 +53,17 @@ project-local UI plugin when supported. [UI source and compatibility](../plugins
 - **Owner administration:** the database-password holder owns the directory and
   linked owner operations. No multi-owner RBAC or automatic user provisioning.
 - **Platform:** core SSH/credential/menu functionality targets Linux, macOS and
-  Windows. Linked private app-store values are Linux-only; root-granted delivery
+  Windows, secrets included; root-granted delivery
   and text-adapter CLI runtimes are Linux/amd64. A Windows VT console that cannot
   release SSH stdin fails closed and requires a restart rather than menu resume.
 - **Persistence:** one unlocked owner RAM session, ordered encrypted autosave and
-  explicit pending-intent recovery. The full remaining import plan is RAM-only;
-  abort does not undo published entries, and full-plan resume after restart is
-  not provided. See [coordinator](application-store/OWNER-COORDINATOR.md).
+  explicit recovery of a failed save. An archive import is one change: all of it
+  is saved or nothing.
 - **Import:** existing encrypted or deliberate plaintext export ZIPs; strict
-  bounds; metadata-only preview; no silent merge/overwrite; fresh destination refs
-  and MCP identities. MCP directories use archive manifest v2 while legacy archives
+  bounds; metadata-only preview; no silent merge/overwrite; fresh MCP identities. MCP directories use archive manifest v2 while legacy archives
   without MCP retain v1; vault schema remains v2. MCP selection is explicit and
-  opt-in; older archive readers refuse MCP-containing archives. Unlinked stores and
-  unsupported selected values refuse rather than silently dropping data.
+  opt-in; older archive readers refuse MCP-containing archives. Unsupported
+  selected values refuse rather than silently dropping data.
 - **MCP:** full `remote_*` / registered `app_*` can expose command output. They are
   not restricted declarative execution or universal secret redaction.
 - **Delivery:** exact refs and finite grants, separate direction/version scopes,

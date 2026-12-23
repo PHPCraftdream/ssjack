@@ -117,9 +117,9 @@ func navigation(at location, metadata vault.DirectoryMetadata) []item {
 				}
 			}
 		}
-		return append(result, item{label: "[Edit SSH proxy]", action: "edit-proxy"}, item{label: "Export server credentials and values", action: "export"})
+		return append(result, item{label: "[Edit SSH proxy]", action: "edit-proxy"}, item{label: "[Remove server]", action: "remove-server"}, item{label: "Export server credentials and values", action: "export"})
 	case accountScreen:
-		result := []item{{label: "[Edit SSH account]", action: "edit-account"}, {label: "Export account and server secrets", action: "export"}}
+		result := []item{{label: "[Edit SSH account]", action: "edit-account"}, {label: "[Export SSH key or password to a file]", action: "export-ssh"}, {label: "[Remove SSH account]", action: "remove-account"}, {label: "Export account and server secrets", action: "export"}}
 		for _, server := range metadata.Servers {
 			for _, account := range server.Accounts {
 				if server.ID == at.server && account.Name == at.account && humanUsage(account.Usage) {
@@ -130,7 +130,7 @@ func navigation(at location, metadata vault.DirectoryMetadata) []item {
 		}
 		return result
 	case secretsScreen:
-		result := []item{{label: "[Add secret]", action: "add-secret"}}
+		result := []item{{label: "[Add secret]", action: "add-secret"}, {label: "[Import secret from a file]", action: "import-secret"}}
 		var ids []string
 		for id, secret := range metadata.Secrets {
 			if secret.ServerID == at.server {
@@ -146,9 +146,12 @@ func navigation(at location, metadata vault.DirectoryMetadata) []item {
 		}
 		return result
 	case secretScreen:
-		return []item{{label: "[Change secret value]", action: "edit-secret"}, {label: "[Remove secret]", action: "remove-secret"}}
+		return []item{{label: "[Change secret value]", action: "edit-secret"}, {label: "[Export secret to a file]", action: "export-secret"}, {label: "[Remove secret]", action: "remove-secret"}}
 	case mcpDirectoryScreen, mcpServerScreen, mcpAccountScreen:
 		result := mcpItems(at, metadata)
+		if at.screen == mcpDirectoryScreen {
+			result = append(result, item{label: "[Import MCP-JACK key from a file]", action: "import-jack-key"})
+		}
 		if at.screen == mcpAccountScreen {
 			hasBinding := false
 			for _, binding := range metadata.RemoteMCP.JackBindings {
@@ -158,9 +161,9 @@ func navigation(at location, metadata vault.DirectoryMetadata) []item {
 				}
 			}
 			if hasBinding {
-				result = append(result, item{label: "[Replace MCP-JACK binding]", action: "replace-jack-binding"}, item{label: "[Remove MCP-JACK binding]", action: "remove-jack-binding"})
+				result = append(result, item{label: "[Export MCP-JACK key to a file]", action: "export-jack-key"}, item{label: "[Replace MCP-JACK binding]", action: "replace-jack-binding"}, item{label: "[Remove MCP-JACK binding]", action: "remove-jack-binding"})
 			} else {
-				result = append(result, item{label: "[Enroll MCP-JACK binding]", action: "add-jack-binding"})
+				result = append(result, item{label: "[Enroll MCP-JACK binding]", action: "add-jack-binding"}, item{label: "[Export MCP credential to a file]", action: "export-mcp-credential"})
 			}
 		}
 		return append(result, item{label: "Export selected MCP accounts", action: "export"})

@@ -89,9 +89,10 @@ func TestPublicExportCommandAndMenuShareCapturedMCPBindings(t *testing.T) {
 					key(model, tea.KeyDown)
 				}
 				key(model, tea.KeyEnter) // Remote MCP directory
-				key(model, tea.KeyDown)
-				key(model, tea.KeyDown)
-				key(model, tea.KeyEnter) // Export selected MCP accounts
+				for i := 0; i < 10 && !strings.Contains(model.View().Content, "> Export selected MCP accounts"); i++ {
+					key(model, tea.KeyDown)
+				}
+				key(model, tea.KeyEnter)
 				if !strings.Contains(model.View().Content, "MCP accounts: \"\"") {
 					t.Fatal("menu export did not default to excluding MCP accounts")
 				}

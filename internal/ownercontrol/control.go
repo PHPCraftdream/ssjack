@@ -147,13 +147,45 @@ func (c *Control) JackSignerAt(ctx context.Context, revision uint64, accountID s
 	if c.manager != nil {
 		return c.manager.MCPJackSignerAt(revision, accountID)
 	}
+	digest, err := c.savedDigest(ctx, revision)
+	if err != nil {
+		return nil, err
+	}
+	return c.unlock.MCPJackSignerAt(c.path, digest, accountID)
+}
+
+// ExportCredentialAt returns one credential of the revision, for an export the
+// owner asked for. An attached helper reads it from the file it has unlocked
+// itself; the running keeper never sends one.
+func (c *Control) ExportCredentialAt(ctx context.Context, revision uint64, selected vault.CredentialID) (vault.ExportedCredential, error) {
+	none := vault.ExportedCredential{}
+	if ctx == nil || ctx.Err() != nil {
+		return none, ErrControl
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return none, ErrControl
+	}
+	if c.manager != nil {
+		return c.manager.ExportCredentialAt(revision, selected)
+	}
+	digest, err := c.savedDigest(ctx, revision)
+	if err != nil {
+		return none, err
+	}
+	return c.unlock.ExportCredentialAt(c.path, digest, selected)
+}
+
+// savedDigest proves that the attached keeper has saved exactly this revision.
+func (c *Control) savedDigest(ctx context.Context, revision uint64) ([32]byte, error) {
 	bounded, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	snapshot, err := c.client.Execute(bounded, ownerpacket.Command{Operation: "flush"})
 	if err != nil || snapshot.Status.Database.Revision != revision || snapshot.Status.Database.SavedRevision != revision || snapshot.Status.Database.Err != nil || snapshot.CipherDigest == ([32]byte{}) || c.unlock == nil {
-		return nil, ErrControl
+		return [32]byte{}, ErrControl
 	}
-	return c.unlock.MCPJackSignerAt(c.path, snapshot.CipherDigest, accountID)
+	return snapshot.CipherDigest, nil
 }
 
 func (c *Control) HumanSSH(ctx context.Context, selected ownertui.Connection) (*ssh.ClientConfig, string, error) {

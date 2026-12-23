@@ -2,14 +2,12 @@ package ownertui
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"strconv"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
 	"github.com/PHPCraftdream/ssjack/internal/owneredit"
@@ -225,13 +223,7 @@ func (m *Model) submitSecret(f *form) error {
 		if !exists || alias.ServerID != f.origin.server {
 			return errForm
 		}
-		ref, err := appstoreplaceholder.Parse([]byte(alias.Ref))
-		if err != nil {
-			return errForm
-		}
-		object := ref.ObjectID()
-		change.AliasID, change.ObjectID = f.origin.secret, hex.EncodeToString(object[:])
-		change.PreviousReference = alias.Ref
+		change.AliasID, change.PreviousReference = f.origin.secret, alias.Ref
 		change.Action = "update"
 		if f.action == "remove-secret" {
 			if string(f.fields[0].value) != "REMOVE" {
@@ -310,6 +302,69 @@ func (m *Model) applyForm() tea.Cmd {
 		}
 		return operationMsg{err: err, action: f.action, kid: kid, notice: operation.notice}
 	}
+}
+
+// CredentialRequest is one confirmed credential action of the menu, with the
+// names of the selected entries.
+type CredentialRequest struct {
+	Revision                        uint64 // the state the owner has seen
+	Action, Server, Account, Secret string
+	Values                          map[string]string // form values by label, without secrets
+}
+
+// CredentialTools does the credential actions that the menu shares with the
+// command line.
+type CredentialTools interface {
+	Credential(context.Context, CredentialRequest) (notice string, err error)
+}
+
+// CredentialError is a reason without any stored value; the menu shows it.
+type CredentialError string
+
+func (e CredentialError) Error() string { return string(e) }
+
+func (m *Model) SetCredentialTools(tools CredentialTools) { m.credentials = tools }
+
+func (m *Model) performCredential(f *form) error {
+	if m.credentials == nil {
+		return errForm
+	}
+	request := CredentialRequest{Revision: f.revision, Action: f.action, Values: make(map[string]string)}
+	for i := range f.fields {
+		request.Values[f.fields[i].label] = string(f.fields[i].value)
+	}
+	wanted := ""
+	switch {
+	case strings.HasPrefix(f.action, "remove-"):
+		wanted = "REMOVE"
+	case strings.HasPrefix(f.action, "export-"):
+		wanted = "EXPORT PLAINTEXT"
+	}
+	if request.Values["Confirmation"] != wanted {
+		return CredentialError("type " + wanted + " to confirm")
+	}
+	switch f.action {
+	case "export-jack-key", "export-mcp-credential":
+		for _, server := range m.metadata.RemoteMCP.Servers {
+			if server.ID == f.origin.server {
+				request.Server = server.Name
+			}
+		}
+		if account, ok := m.jackBindingAccount(f.origin.account); ok {
+			request.Account = account.Name
+		}
+	default:
+		for _, server := range m.metadata.Servers {
+			if server.ID == f.origin.server {
+				request.Server = server.Name
+			}
+		}
+		request.Account = f.origin.account
+	}
+	request.Secret = m.metadata.Secrets[f.origin.secret].Name
+	notice, err := m.credentials.Credential(m.ctx, request)
+	m.notice = notice
+	return err
 }
 
 // AtRevision binds the next change to the revision its caller has read.

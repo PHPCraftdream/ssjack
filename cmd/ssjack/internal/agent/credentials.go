@@ -36,6 +36,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/ownerservice"
 	"github.com/PHPCraftdream/ssjack/internal/ownerssh"
 	"github.com/PHPCraftdream/ssjack/internal/remote"
+	"github.com/PHPCraftdream/ssjack/internal/secretfill/secretjobs"
 	"github.com/PHPCraftdream/ssjack/internal/sshlive"
 	"github.com/PHPCraftdream/ssjack/internal/sshtunnel"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
@@ -326,6 +327,9 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 				}
 				credentials.mcpBridge = runtime
 				credentials.mcpLaunchUsed = true // ownership transferred to the bridge
+				if runtime.BindSecrets(func(context.Context) (map[string][]byte, error) { return owner.UsableSecrets("") }) != nil {
+					return credentials, errors.New("remote MCP launch preparation failed")
+				}
 				origins := remoteOrigins(metadata.RemoteMCP, choice.Bindings)
 				if runtime.ConfigureOrigins(origins) != nil {
 					return credentials, errors.New("remote MCP launch preparation failed")
@@ -749,17 +753,19 @@ func (h remoteChannelHandler) Call(ctx context.Context, tool string, raw []byte)
 	return []byte(output.Result), nil
 }
 
-// agentSSHSetup pairs the runner with an optional live SSH admission runtime.
+// agentSSHSetup pairs the runner with an optional live SSH admission runtime
+// and the secrets that a command may name as {{KEY}}.
 type agentSSHSetup struct {
 	runner  remote.Runner
 	runtime *sshlive.Runtime
+	secrets secretjobs.Source
 }
 
 func (setup agentSSHSetup) manager(ctx context.Context, targets []string, guard remote.GuardProvider, noOutputFilter bool) *remote.Manager {
 	if setup.runtime == nil {
-		return remote.NewGuardedManager(ctx, targets, setup.runner, guard)
+		return remote.NewGuardedManager(ctx, targets, secretjobs.Runner(setup.runner, setup.secrets), guard)
 	}
-	return remote.NewAdmittedManager(ctx, targets, func(admitCtx context.Context, target, command string) (remote.AdmittedOperation, error) {
+	return remote.NewAdmittedManager(ctx, targets, secretjobs.Admission(func(admitCtx context.Context, target, command string) (remote.AdmittedOperation, error) {
 		if guard == nil {
 			return remote.AdmittedOperation{}, remote.ErrAdmission
 		}
@@ -782,7 +788,7 @@ func (setup agentSSHSetup) manager(ctx context.Context, targets []string, guard 
 		}
 		operation.Guard = merged
 		return operation, nil
-	})
+	}, setup.secrets, !noOutputFilter))
 }
 
 // Manager builds the session remote manager: a guarded manager when no live
@@ -790,5 +796,8 @@ func (setup agentSSHSetup) manager(ctx context.Context, targets []string, guard 
 // or bypassing the known-literal output filter as requested.
 func (credentials *Credentials) Manager(ctx context.Context, targets []string, guard remote.GuardProvider, noOutputFilter bool) *remote.Manager {
 	setup := agentSSHSetup{runner: credentials.runner, runtime: credentials.ssh}
+	if database := credentials.OwnerDatabase(); database != nil {
+		setup.secrets = database.UsableSecrets
+	}
 	return setup.manager(ctx, targets, guard, noOutputFilter)
 }
