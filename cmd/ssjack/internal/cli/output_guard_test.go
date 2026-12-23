@@ -428,3 +428,74 @@ func TestMCPBootstrapOutputSetupBindsLiveGuardToBridge(t *testing.T) {
 		t.Fatal("bridge did not consult the live output guard")
 	}
 }
+
+func TestSessionWithoutSSH(t *testing.T) {
+	oldLoad, oldLaunch := cliLoadAgentCredentials, cliLaunchRun
+	t.Cleanup(func() { cliLoadAgentCredentials, cliLaunchRun = oldLoad, oldLaunch })
+	refused := errors.New("synthetic stop")
+	var selection string
+	var targets []string
+	cliLoadAgentCredentials = func(_ context.Context, _, name string) (keeperCredentials, error) {
+		selection = name
+		if targets == nil {
+			return nil, refused
+		}
+		return &stubKeeperCredentials{targets: targets}, nil
+	}
+	launched := false
+	cliLaunchRun = func(ctx context.Context, options launch.Options) (int, error) {
+		launched = true
+		if reply := options.Handler(ctx, wire.Request{Operation: "targets", Data: "{}"}); !reply.OK || strings.Contains(reply.Data, "main") {
+			t.Fatalf("targets: %+v", reply)
+		}
+		if reply := options.Handler(ctx, wire.Request{Operation: "start", Data: mustEncode(t, map[string]any{"target": "main", "command": "true"})}); reply.OK {
+			t.Fatal("a session without SSH started a command")
+		}
+		return 0, nil
+	}
+	for _, test := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"run", "synthetic"}, ""},
+		{[]string{"--no-ssh", "run", "synthetic"}, agent.NoSSH},
+		{[]string{"-p", "main", "run", "synthetic"}, "main"},
+		{[]string{"--server", "production", "run", "synthetic"}, "@production"},
+	} {
+		selection = "unset"
+		if _, err := Run(t.Context(), test.args); !errors.Is(err, refused) || selection != test.want {
+			t.Fatalf("%q: selection %q, error %v", test.args, selection, err)
+		}
+	}
+	for _, args := range [][]string{
+		{"--no-ssh", "-p", "main", "run", "synthetic"},
+		{"--no-ssh", "--server", "production", "run", "synthetic"},
+		{"--no-ssh", "--mode", string(broker.ModeDeclarative), "run", "synthetic"},
+		{"--no-ssh", "ssh"},
+		{"--no-ssh", "list"},
+		{"--no-ssh", "--transfer-root", t.TempDir(), "run", "synthetic"},
+	} {
+		selection = "unset"
+		if code, err := Run(t.Context(), args); code == 0 || err == nil || selection != "unset" {
+			t.Fatalf("%q was accepted: %v", args, err)
+		}
+	}
+	targets = []string{}
+	if code, err := Run(t.Context(), []string{"run", "synthetic"}); code != 0 || err != nil || !launched {
+		t.Fatalf("session without SSH: code %d, error %v", code, err)
+	}
+	// The database decides after unlock, so these flags are refused there too.
+	launched = false
+	if _, err := Run(t.Context(), []string{"--transfer-root", t.TempDir(), "run", "synthetic"}); !errors.Is(err, errSSHOnly) || launched {
+		t.Fatalf("transfer root without SSH: %v", err)
+	}
+}
+
+func mustEncode(t *testing.T, value any) string {
+	t.Helper()
+	data, err := wire.Encode(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}

@@ -17,6 +17,12 @@ import (
 var namePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 var headerPattern = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$")
 
+// NoSSH is the Last context of a session without an SSH account. No profile
+// can have this name.
+const NoSSH = "@mcp"
+
+func validContext(name string) bool { return name == NoSSH || namePattern.MatchString(name) }
+
 func validID(id string) bool {
 	raw, err := hex.DecodeString(id)
 	return err == nil && len(raw) == 16 && hex.EncodeToString(raw) == id && !bytes.Equal(raw, make([]byte, 16))
@@ -129,7 +135,7 @@ func (d *Directory) Validate() error {
 		names[key] = true
 	}
 	for context, selected := range d.Last {
-		if !namePattern.MatchString(context) || len(selected) > MaxSelections {
+		if !validContext(context) || len(selected) > MaxSelections {
 			return ErrInvalid
 		}
 		seen := make(map[string]bool)
@@ -173,6 +179,9 @@ func (d *Directory) Record() map[string]any {
 		bindings := make(map[string]any, len(d.JackBindings))
 		for id, b := range d.JackBindings {
 			bindings[id] = map[string]any{"server_id": b.ServerID, "account_name": b.AccountName, "seed": append([]byte(nil), b.Seed...), "user_kid": b.UserKID, "server_key": append([]byte(nil), b.ServerKey...), "server_kid": b.ServerKID, "audience": b.Audience, "port": b.Port, "ssh_server_id": b.SSHServerID, "ssh_account": b.SSHAccount, "era": b.Era, "revision": b.Revision, "generation": append([]byte(nil), b.Generation...)}
+			if b.Direct() {
+				bindings[id].(map[string]any)["url"] = b.URL
+			}
 		}
 		result["jack_bindings"] = bindings
 	}
@@ -310,7 +319,15 @@ func ValidateFields(raw any) error {
 			return ErrInvalid
 		}
 		for id, raw := range bindings {
-			binding, ok := object(raw, "server_id", "account_name", "seed", "user_kid", "server_key", "server_kid", "audience", "port", "ssh_server_id", "ssh_account", "era", "revision", "generation")
+			keys := []string{"server_id", "account_name", "seed", "user_kid", "server_key", "server_kid", "audience", "port", "ssh_server_id", "ssh_account", "era", "revision", "generation"}
+			binding, ok := object(raw, keys...)
+			address := ""
+			if !ok {
+				if binding, ok = object(raw, append(keys, "url")...); ok {
+					address, _ = binding["url"].(string)
+					ok = address != ""
+				}
+			}
 			if !ok || !validID(id) {
 				return ErrInvalid
 			}
@@ -319,15 +336,11 @@ func ValidateFields(raw any) error {
 				if !ok {
 					return ErrInvalid
 				}
-				if key == "account_name" || key == "ssh_account" {
-					if !namePattern.MatchString(value) {
-						return ErrInvalid
-					}
+				if key == "account_name" && !namePattern.MatchString(value) {
+					return ErrInvalid
 				}
-				if key == "server_id" || key == "ssh_server_id" {
-					if !validID(value) {
-						return ErrInvalid
-					}
+				if key == "server_id" && !validID(value) {
+					return ErrInvalid
 				}
 				if key == "user_kid" || key == "server_kid" {
 					if len(value) != 43 || strings.Trim(value, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
@@ -354,7 +367,7 @@ func ValidateFields(raw any) error {
 				}
 			}
 			port, ok := integerInt(binding["port"])
-			if !ok || port < 1 || port > 65535 {
+			if !ok || !validRoute(address, port, binding["ssh_server_id"].(string), binding["ssh_account"].(string)) {
 				return ErrInvalid
 			}
 			revision, ok := integerUint(binding["revision"])

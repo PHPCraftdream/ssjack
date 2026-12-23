@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -381,5 +382,104 @@ func TestJackBindingChangesInvalidateRememberedSelection(t *testing.T) {
 		if err != nil || after.AccountRevision != before.AccountRevision+1 || len(d.Suggested("deploy")) != 0 {
 			t.Fatal(step.name, "kept the previous selection confirmed")
 		}
+	}
+}
+
+func TestDirectBindingIsStoredWithoutSSH(t *testing.T) {
+	d, id, binding, servers := jackFixture(t)
+	before := bindingToken(id, binding)
+	binding.URL, binding.Port, binding.SSHServerID, binding.SSHAccount = "https://pc.example/mcp", 0, "", ""
+	if bindingToken(id, binding) == before {
+		t.Error("the route does not change the token")
+	}
+	for name, change := range map[string]func(*JackBinding){
+		"both routes": func(b *JackBinding) { b.Port = 1 },
+		"SSH account": func(b *JackBinding) { b.SSHAccount = "main" },
+		"plain http":  func(b *JackBinding) { b.URL = "http://pc.example/mcp" },
+		"no route":    func(b *JackBinding) { b.URL = "" },
+	} {
+		bad := ownJackBinding(binding)
+		change(&bad)
+		if err := d.AddJackBinding(id, bad, servers); err == nil {
+			t.Fatalf("%s was accepted", name)
+		}
+	}
+	if err := d.AddJackBinding(id, binding, map[string]map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	summary := d.Metadata().JackBindings[0]
+	if summary.URL != binding.URL || ValidateBindingMetadata(summary) != nil || !d.JackBindings[id].ValidFor(id, d.Accounts, map[string]map[string]string{}) {
+		t.Fatalf("metadata: %+v", summary)
+	}
+
+	// The record goes through the same generic decoding as in the database.
+	encoded, err := json.Marshal(d.Record())
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(change func(map[string]any)) error {
+		var raw map[string]any
+		if err := json.Unmarshal(encoded, &raw); err != nil {
+			t.Fatal(err)
+		}
+		stored := raw["jack_bindings"].(map[string]any)[id].(map[string]any)
+		for _, key := range []string{"port", "revision"} {
+			stored[key] = uint64(stored[key].(float64))
+		}
+		change(stored)
+		return ValidateFields(raw)
+	}
+	if err := decode(func(map[string]any) {}); err != nil {
+		t.Fatalf("a stored direct binding is refused: %v", err)
+	}
+	for name, change := range map[string]func(map[string]any){
+		"empty url":   func(b map[string]any) { b["url"] = "" },
+		"url type":    func(b map[string]any) { b["url"] = 1 },
+		"missing url": func(b map[string]any) { delete(b, "url") },
+		"with port":   func(b map[string]any) { b["port"] = uint64(5) },
+	} {
+		if decode(change) == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	copied := d.CloneOwned()
+	if !reflect.DeepEqual(copied.JackBindings[id].URL, binding.URL) {
+		t.Error("a copy lost the address")
+	}
+}
+
+func TestJackSignerSignsWithoutShowingTheKey(t *testing.T) {
+	_, _, binding, _ := jackFixture(t)
+	seed := bytes.Clone(binding.Seed)
+	signer, err := NewJackSigner(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(binding.Seed, seed) {
+		t.Error("the caller's seed was changed")
+	}
+	signature, err := signer.Sign([]byte("message"))
+	if err != nil || !ed25519.Verify(signer.PublicKey(), []byte("message"), signature) || signer.KID() != binding.UserKID || UserKeyID(seed) != signer.KID() {
+		t.Fatalf("signature is wrong: %v", err)
+	}
+	shown := signer.Binding()
+	if len(shown.Seed) != 0 || shown.Audience != binding.Audience || !bytes.Equal(shown.ServerKey, binding.ServerKey) {
+		t.Errorf("binding: seed of %d bytes", len(shown.Seed))
+	}
+	for _, format := range []string{"%v", "%+v", "%#v", "%s"} {
+		if text := fmt.Sprintf(format, signer); text != "<private MCP-JACK signer>" {
+			t.Errorf("%s shows %q", format, text)
+		}
+	}
+	signer.Close()
+	if _, err := signer.Sign([]byte("message")); err == nil {
+		t.Error("a closed signer signs")
+	}
+	binding.UserKID = binding.ServerKID
+	if _, err := NewJackSigner(binding); err == nil {
+		t.Error("a foreign key id was accepted")
+	}
+	if UserKeyID(seed[1:]) != "" {
+		t.Error("a short seed has a key id")
 	}
 }

@@ -814,7 +814,7 @@ func remoteMCPDeterministicSSHKeyPEM(private ed25519.PrivateKey, comment string)
 }
 
 func remoteMCPConnectedScenario(scenario string) bool {
-	return scenario == "connected-basic" || scenario == "connected-bypass" || scenario == "connected-active-cancel" || scenario == "connected-cancel" || scenario == "connected-empty"
+	return scenario == "connected-basic" || scenario == "connected-bypass" || scenario == "connected-active-cancel" || scenario == "connected-cancel" || scenario == "connected-empty" || scenario == "connected-no-ssh"
 }
 
 func remoteMCPConnectedNamespace(binding mcpdirectory.Binding) string {

@@ -240,7 +240,7 @@ jobs:
           set -o pipefail
           python3 scripts/ci/remote_mcp/remote_mcp_connected.py | tee "$RUNNER_TEMP/remote-mcp-connected.log"
           grep -q '^--- PASS: TestVaultRemoteMCPStartupFullProfile ' "$RUNNER_TEMP/remote-mcp-connected.log"
-          for name in connected-basic connected-bypass connected-active-cancel connected-empty connected-cancel; do
+          for name in connected-basic connected-bypass connected-active-cancel connected-empty connected-cancel connected-no-ssh; do
             grep -q -- "--- PASS: TestVaultRemoteMCPStartupFullProfile/$name " "$RUNNER_TEMP/remote-mcp-connected.log" || { echo "Mandatory connected remote MCP acceptance did not report PASS: $name"; exit 1; }
           done
       - name: Scoped app-store CLI acceptance (Linux private overlay)

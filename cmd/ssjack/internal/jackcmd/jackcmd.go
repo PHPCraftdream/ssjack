@@ -1,0 +1,235 @@
+package jackcmd
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+	"unicode/utf16"
+
+	"github.com/PHPCraftdream/mcp-jack/client"
+
+	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/startup"
+	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/terminal"
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
+	"github.com/PHPCraftdream/ssjack/internal/ownercontrol"
+	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
+	"github.com/PHPCraftdream/ssjack/internal/ownertui"
+)
+
+// owner is the part of ownercontrol.Control the commands use.
+type owner interface {
+	Backend() ownertui.Backend
+	JackProvider(revision uint64) ownerjack.SSHProvider
+	JackSignerAt(ctx context.Context, revision uint64, accountID string) (*mcpdirectory.JackSigner, error)
+}
+
+// Run executes one command. It asks for the database password; results are
+// public data on stdout.
+func Run(ctx context.Context, flags *flag.FlagSet, path, server, account string, args []string) (int, error) {
+	invalid := false
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "vault", "server", "account", "vault-password":
+		default:
+			invalid = true
+		}
+	})
+	if invalid {
+		return 1, ErrArguments
+	}
+	r, err := parse(args, server, account)
+	if err != nil {
+		return 1, err
+	}
+	password, err := startup.ReadVaultPassword(ctx, "Vault secret: ", terminal.Secret)
+	if err != nil {
+		return 1, err
+	}
+	control, err := ownercontrol.Open(ctx, path, password)
+	clear(password)
+	if err != nil {
+		return 1, ownercontrol.ErrControl
+	}
+	defer control.Detach()
+	s := &session{ctx: ctx, owner: control, request: r, out: os.Stdout, notes: os.Stderr}
+	err = s.run()
+	closeCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if closeErr := control.Close(closeCtx); closeErr != nil && err == nil {
+		err = errors.New("the database did not close cleanly")
+	}
+	if err != nil {
+		return 1, err
+	}
+	return 0, nil
+}
+
+type session struct {
+	ctx   context.Context
+	owner owner
+	request
+	out, notes io.Writer
+}
+
+func (s *session) run() error {
+	switch s.command {
+	case "enroll", "import", "keygen":
+		return s.store()
+	case "public":
+		return s.public()
+	case "key-rotate":
+		return s.rotate()
+	}
+	return s.remote()
+}
+
+// connect opens the stored binding of the selected account.
+func (s *session) connect() (*ownerjack.Remote, *mcpdirectory.JackSigner, error) {
+	signer, revision, err := s.signer()
+	if err != nil {
+		return nil, nil, err
+	}
+	remote, err := ownerjack.Connect(s.ctx, s.owner.JackProvider(revision), signer.Binding(), signer)
+	if err != nil {
+		signer.Close()
+		return nil, nil, err
+	}
+	return remote, signer, nil
+}
+
+func (s *session) signer() (*mcpdirectory.JackSigner, uint64, error) {
+	state, err := s.read()
+	if err != nil {
+		return nil, 0, err
+	}
+	account, err := state.account(s.server, s.account)
+	if err != nil {
+		return nil, 0, err
+	}
+	if _, bound := state.binding(account.ID); !bound {
+		return nil, 0, errors.New("this account has no mcp-jack key; use jack enroll, import or keygen")
+	}
+	signer, err := s.owner.JackSignerAt(s.ctx, state.revision, account.ID)
+	if err != nil {
+		return nil, 0, errors.New("the stored mcp-jack key cannot be used now; the database changed or is busy")
+	}
+	return signer, state.revision, nil
+}
+
+func (s *session) public() error {
+	signer, _, err := s.signer()
+	if err != nil {
+		return err
+	}
+	defer signer.Close()
+	file, err := createFile("public-file", s.values["public-file"])
+	if err != nil {
+		return err
+	}
+	defer file.close()
+	envelope, err := publicEnvelope(signer)
+	if err != nil {
+		return err
+	}
+	if err := file.finish(envelope); err != nil {
+		return errors.New("--public-file: writing failed")
+	}
+	return s.print(map[string]any{"kid": signer.KID()})
+}
+
+// remote runs the commands that only ask or change the server.
+func (s *session) remote() error {
+	var file *newFile
+	var publicKey string
+	var err error
+	switch s.command {
+	case "invite-create":
+		if file, err = createFile("invite-file", s.values["invite-file"]); err != nil {
+			return err
+		}
+		defer file.close()
+	case "user-create":
+		if publicKey, err = userPublic(s.values["public"]); err != nil {
+			return err
+		}
+	}
+	server, signer, err := s.connect()
+	if err != nil {
+		return err
+	}
+	defer signer.Close()
+	defer server.Close()
+	if s.command == "user-revoke" && s.values["kid"] == signer.KID() {
+		return errors.New("this is the key of the selected account; revoke it with another administrator key")
+	}
+	admin := s.flag("admin")
+	var result any
+	switch s.command {
+	case "whoami":
+		result, err = server.WhoAmI(s.ctx)
+	case "user-list":
+		result, err = server.AdminUserList(s.ctx)
+	case "user-get":
+		result, err = server.AdminUserGet(s.ctx, s.values["kid"])
+	case "user-create":
+		result, err = server.AdminUserCreate(s.ctx, client.UserCreateParams{Name: s.values["name"], PublicKey: publicKey, Admin: &admin,
+			NotBefore: s.optional("not-before"), NotAfter: s.optional("not-after")})
+	case "user-set-admin":
+		result, err = server.AdminUserSetAdmin(s.ctx, s.values["kid"], admin)
+	case "user-revoke":
+		result, err = server.AdminUserRevoke(s.ctx, s.values["kid"])
+	case "invite-create":
+		var invite client.InviteCreateResult
+		invite, err = server.AdminInviteCreate(s.ctx, client.InviteCreateParams{Admin: &admin,
+			TTLSeconds: s.optional("ttl-seconds"), KeyTTLSeconds: s.optional("key-ttl-seconds")})
+		if err == nil {
+			if file.finish([]byte(invite.Code)) != nil {
+				return fmt.Errorf("--invite-file: writing failed; revoke the invite %s", printable(invite.InviteID))
+			}
+			result = map[string]any{"invite_id": invite.InviteID, "expires_at": invite.ExpiresAt}
+		}
+	case "invite-list":
+		result, err = server.AdminInviteList(s.ctx)
+	case "invite-list-used":
+		result, err = server.AdminUsedInviteList(s.ctx)
+	case "invite-revoke":
+		result, err = server.AdminInviteRevoke(s.ctx, s.values["invite-id"])
+	default:
+		return ErrArguments
+	}
+	if err != nil {
+		return server.Explain(err)
+	}
+	return s.print(result)
+}
+
+func (s *session) print(value any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(s.out, printable(string(data)))
+	return err
+}
+
+// printable escapes everything a terminal could interpret; inside JSON the
+// result stays valid JSON.
+func printable(text string) string {
+	var out strings.Builder
+	for _, c := range text {
+		if c >= 0x20 && c < 0x7f {
+			out.WriteRune(c)
+			continue
+		}
+		for _, unit := range utf16.Encode([]rune{c}) {
+			fmt.Fprintf(&out, `\u%04x`, unit)
+		}
+	}
+	return out.String()
+}

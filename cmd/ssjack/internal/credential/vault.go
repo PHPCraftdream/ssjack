@@ -25,42 +25,52 @@ func ReadVaultCredential(ctx context.Context, path, name, usage string) (*ssh.Cl
 	return config, address, selected, nil
 }
 
-func OpenVaultCredential(ctx context.Context, path, name, usage string) (_ *vault.Vault, _ *ssh.ClientConfig, _ string, _ string, err error) {
+func OpenVaultCredential(ctx context.Context, path, name, usage string) (*vault.Vault, *ssh.ClientConfig, string, string, error) {
 	if name != "" {
 		if err := ValidateCredentialSelection(name); err != nil {
 			return nil, nil, "", "", err
 		}
 	}
+	v, err := OpenVault(ctx, path)
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	config, address, selected, err := SSHCredential(v, name, usage)
+	if err != nil {
+		v.Close()
+		return nil, nil, "", "", err
+	}
+	return v, config, address, selected, nil
+}
+
+// OpenVault unlocks the database with the startup or typed secret.
+func OpenVault(ctx context.Context, path string) (*vault.Vault, error) {
 	secret, err := startup.ReadVaultPassword(ctx, "Vault secret: ", terminal.Secret)
 	if err != nil {
-		return nil, nil, "", "", err
+		return nil, err
 	}
-	v, err := vault.Load(path, secret)
-	clear(secret)
+	defer clear(secret)
+	return vault.Load(path, secret)
+}
+
+// SSHCredential resolves one SSH account of an open database for a usage.
+func SSHCredential(v *vault.Vault, name, usage string) (*ssh.ClientConfig, string, string, error) {
+	name, err := ChooseCredential(v, name)
 	if err != nil {
-		return nil, nil, "", "", err
-	}
-	defer func() {
-		if err != nil {
-			v.Close()
-		}
-	}()
-	name, err = ChooseCredential(v, name)
-	if err != nil {
-		return nil, nil, "", "", err
+		return nil, "", "", err
 	}
 	target := v.Targets[name]
 	if usage != "" {
 		if err := target.RequireUsage(usage); err != nil {
-			return nil, nil, "", "", err
+			return nil, "", "", err
 		}
 	}
 	config, err := target.ClientConfig()
 	if err != nil {
-		return nil, nil, "", "", err
+		return nil, "", "", err
 	}
 	fmt.Fprintln(os.Stderr, "Using credentials:", name)
-	return v, config, target.Address, name, nil
+	return config, target.Address, name, nil
 }
 
 func CredentialCipherDigest(path string) ([sha256.Size]byte, error) {

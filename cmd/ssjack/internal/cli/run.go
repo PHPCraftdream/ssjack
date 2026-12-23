@@ -150,6 +150,7 @@ func runWithStartupPassword(ctx context.Context, args []string) (code int, resul
 	interactive := flags.Bool("interactive", false, "Open the trusted-terminal connection picker and owner database editor")
 	server := flags.String("server", "", "Select a named server from the directory database")
 	account := flags.String("account", "", "Select a named SSH account on --server")
+	noSSH := flags.Bool("no-ssh", false, "Start the harness with remote MCP connections only, without an SSH account (full mode)")
 	version := flags.Bool("version", false, "Print version, commit, and platform")
 	licenses := flags.Bool("licenses", false, "Print project licenses and third-party notices")
 	var profile string
@@ -220,6 +221,23 @@ func runWithStartupPassword(ctx context.Context, args []string) (code int, resul
 	selectorProfile, named, selectionErr := startupSelection(flags, profile, *server, *account)
 	if selectionErr != nil {
 		return 1, selectionErr
+	}
+	defaultProfile := true
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "profile" || f.Name == "p" || f.Name == "server" {
+			defaultProfile = false
+		}
+	})
+	if *noSSH && !*interactive {
+		if !defaultProfile {
+			return 1, errors.New("--no-ssh conflicts with --profile/-p and --server")
+		}
+		if *modeFlag != string(broker.ModeFull) || len(command) < 2 || command[0] != "run" || *version || *licenses || *generatePath != "" || *protectPath != "" || *keyOutput != "" {
+			return 1, errors.New("--no-ssh is only available for a full-mode run HARNESS")
+		}
+		if len(appDirectories) != 0 || *appRoute != "" || len(appRouteFlags.Overrides()) != 0 || len(transferRootSpecs) != 0 {
+			return 1, errSSHOnly
+		}
 	}
 	if *interactive {
 		conflict := len(command) != 0
@@ -313,6 +331,8 @@ func runWithStartupPassword(ctx context.Context, args []string) (code int, resul
 			confirmElicitation: *confirmElicitation,
 			noOutputFilter:     *noOutputFilter,
 			named:              named,
+			noSSH:              *noSSH,
+			defaultProfile:     defaultProfile,
 			ttl:                *ttl,
 		})
 		defer cleanup(&code, &result)

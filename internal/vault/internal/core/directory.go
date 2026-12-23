@@ -224,6 +224,32 @@ func (v *Vault) applyDirectory(copy *Vault) error {
 	return nil
 }
 
+// AddProfile adds one server with a single account "main" whose credential
+// profile has the server name, as InitializeDirectory does.
+func (v *Vault) AddProfile(name string, target Target) error {
+	copy, err := v.directoryCopy()
+	if err != nil {
+		return err
+	}
+	if _, exists := copy.Targets[name]; exists {
+		return errors.New("profile already exists")
+	}
+	id, err := directoryID()
+	if err != nil {
+		return err
+	}
+	owned := record.OwnTarget(target)
+	copy.Targets[name] = owned
+	copy.Servers[id] = Server{Name: name, Accounts: map[string]string{"main": name}}
+	if err := v.applyDirectory(copy); err != nil {
+		clear(owned.PrivateKey)
+		clear(owned.Password)
+		owned.Proxy.Clear()
+		return err
+	}
+	return nil
+}
+
 func (v *Vault) AddServer(name, account string, target Target) (string, error) {
 	copy, err := v.directoryCopy()
 	if err != nil {
@@ -388,6 +414,13 @@ func (v *Vault) SetServerProxy(serverID string, route *sshproxy.Config) error {
 	return nil
 }
 
+// HasMCPContext reports whether remote MCP choices can belong to this name: an
+// existing SSH profile, or the session without one.
+func (v *Vault) HasMCPContext(name string) bool {
+	_, exists := v.Targets[name]
+	return exists || name == mcpdirectory.NoSSH
+}
+
 func (v *Vault) validateRemoteMCP() error {
 	if err := v.RemoteMCP.Validate(); err != nil {
 		return err
@@ -403,7 +436,7 @@ func (v *Vault) validateRemoteMCP() error {
 			}
 		}
 		for profile := range v.RemoteMCP.Last {
-			if _, exists := v.Targets[profile]; !exists {
+			if !v.HasMCPContext(profile) {
 				return mcpdirectory.ErrInvalid
 			}
 		}
@@ -635,7 +668,7 @@ func (v *Vault) remoteMCPCapture(ctx context.Context, path string, digest [32]by
 	if v.OwnerStore != nil && v.OwnerStore.Pending != nil {
 		return nil, mcpgrant.ErrGrant
 	}
-	if _, exists := v.Targets[profile]; !exists {
+	if !v.HasMCPContext(profile) {
 		return nil, mcpgrant.ErrGrant
 	}
 	if v.RemoteMCP == nil {

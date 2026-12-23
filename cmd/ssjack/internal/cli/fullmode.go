@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,6 +49,8 @@ func loadKeeperCredentials(ctx context.Context, path, profile string) (keeperCre
 	return credentials, err
 }
 
+var errSSHOnly = errors.New("--app, --app-route, --app-route-for and --transfer-root need an SSH account")
+
 type fullModeOptions struct {
 	vaultPath, profile    string
 	appRoute              string
@@ -57,6 +60,8 @@ type fullModeOptions struct {
 	transferMaxBytes      int64
 	transferMaxEntries    int
 	noOutputFilter, named bool
+	noSSH                 bool // start with remote MCP connections only
+	defaultProfile        bool // the owner named no SSH account
 	confirmElicitation    bool
 	ttl                   time.Duration
 }
@@ -95,7 +100,13 @@ func startFullMode(ctx context.Context, opts fullModeOptions) (fullModeSession, 
 	if err != nil {
 		return session, cleanup, err
 	}
-	credentials, err := cliLoadAgentCredentials(ctx, opts.vaultPath, opts.profile)
+	selection := opts.profile
+	if opts.noSSH {
+		selection = agent.NoSSH
+	} else if opts.defaultProfile {
+		selection = ""
+	}
+	credentials, err := cliLoadAgentCredentials(ctx, opts.vaultPath, selection)
 	if credentials != nil {
 		cleanups = append(cleanups, func(code *int, result *error) { credentials.Finish(code, result) })
 	}
@@ -104,6 +115,10 @@ func startFullMode(ctx context.Context, opts fullModeOptions) (fullModeSession, 
 	}
 	if credentials == nil {
 		return session, cleanup, errors.New("credential session is unavailable")
+	}
+	noSSH := len(credentials.Targets()) == 0
+	if noSSH && (applicationOptions != nil || len(opts.transferRoots) != 0) {
+		return session, cleanup, errSSHOnly
 	}
 	approvals, approvalErr := credentials.ApplicationApprovals()
 	if approvalErr != nil {
@@ -117,7 +132,14 @@ func startFullMode(ctx context.Context, opts fullModeOptions) (fullModeSession, 
 	if err != nil {
 		return session, cleanup, err
 	}
-	discover.PostUnlock(statuses, os.Stderr)
+	if noSSH {
+		if len(discovered) != 0 {
+			fmt.Fprintln(os.Stderr, "Approved applications stay disabled: this session has no SSH account.")
+		}
+		discovered = nil
+	} else {
+		discover.PostUnlock(statuses, os.Stderr)
+	}
 	discoveredNames := make(map[string]bool, len(discovered))
 	for _, app := range discovered {
 		discoveredNames[app.Name] = true

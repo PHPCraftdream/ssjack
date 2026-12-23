@@ -15,7 +15,7 @@ SCRIPT = Path(__file__).resolve()
 POLICY = ROOT / "internal" / "mcphttp" / "policy.go"
 ROUTE_TEST = ROOT / "cmd" / "ssjack" / "internal" / "agent" / "remote_mcp_connected_route_test.go"
 CONNECTED = ROOT / "cmd" / "ssjack" / "internal" / "agent" / "remote_mcp_connected_harness_test.go"
-SCENARIOS = ("connected-basic", "connected-bypass", "connected-active-cancel", "connected-empty", "connected-cancel")
+SCENARIOS = ("connected-basic", "connected-bypass", "connected-active-cancel", "connected-empty", "connected-cancel", "connected-no-ssh")
 SUPPORTED_PLATFORMS = ("linux", "darwin", "win32")
 
 

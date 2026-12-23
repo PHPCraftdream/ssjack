@@ -5,13 +5,17 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -590,5 +594,63 @@ func TestLoopbackRefusalsAndDialFailuresCloseRequestBody(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDirectRouteVerifiesTheCertificateAndFollowsNothing(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Location", "https://elsewhere.invalid/")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+		_, _ = io.WriteString(w, r.Host+" "+r.URL.Path+" "+string(body))
+	}))
+	server.StartTLS()
+	defer server.Close()
+	server.Config.ErrorLog = nil
+	send := func(endpoint string, config *tls.Config) (*http.Response, error) {
+		t.Helper()
+		route, err := newDirectRoute(endpoint, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader("hello"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return route.RoundTrip(request)
+	}
+	endpoint := server.URL + "/mcp"
+	if _, err := send(endpoint, nil); err != errLoopbackRoute || hits.Load() != 0 {
+		t.Fatalf("an unknown certificate: err=%v, %d requests", err, hits.Load())
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	response, err := send(endpoint, &tls.Config{RootCAs: roots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if want := server.Listener.Addr().String() + " /mcp hello"; err != nil || string(body) != want || response.StatusCode != http.StatusTemporaryRedirect || hits.Load() != 1 {
+		t.Fatalf("status=%d body=%q err=%v hits=%d", response.StatusCode, body, err, hits.Load())
+	}
+	// The certificate must also be for this name.
+	if _, err := send(strings.Replace(endpoint, "127.0.0.1", "127.0.0.2", 1), &tls.Config{RootCAs: roots}); err == nil {
+		t.Error("a certificate for another address was accepted")
+	}
+
+	other, _ := newDirectRoute(endpoint, nil)
+	for _, target := range []string{"https://elsewhere.invalid/mcp", strings.Replace(endpoint, "https", "http", 1)} {
+		request, _ := http.NewRequest(http.MethodPost, target, nil)
+		if _, err := other.RoundTrip(request); err != errLoopbackInvalid {
+			t.Errorf("%s: %v", target, err)
+		}
+	}
+	for _, bad := range []string{"", "http://192.0.2.1/mcp", "https:///mcp", "https://host/mcp#x"} {
+		if _, err := NewDirectRoute(bad); err != errLoopbackInvalid {
+			t.Errorf("%q: %v", bad, err)
+		}
 	}
 }

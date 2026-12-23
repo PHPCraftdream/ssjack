@@ -115,6 +115,34 @@ application value is short or easily guessed: output masking replaces the exact
 stored value, so a correct guess printed by a remote command can be confirmed. The
 export form also warns that an encrypted archive opens with the database password.
 
+## Remote mcp-jack servers: `ssjack jack`
+
+`ssjack jack COMMAND --server NAME --account NAME` keeps keys of remote mcp-jack servers in the encrypted database and manages users and invites on those servers. It asks for the database password and prints one line of public JSON. The model and the MCP bridge cannot use it: `jack.*` tools stay refused there. `ssjack help jack COMMAND` lists the options.
+
+| Command | Effect |
+| --- | --- |
+| `enroll` | Create a key here and register it with an invite file |
+| `import` | Store an existing key: raw 32-byte seed, private envelope or client credential; the server must accept it first (`--no-check` skips that) |
+| `keygen` | Create a key and write its public file, for an administrator to register |
+| `public`, `whoami`, `key-rotate` | Write the public file, ask the server who this key is, replace the key on both sides |
+| `user-list`, `user-get`, `user-create`, `user-set-admin`, `user-revoke` | Users of the server (administrator key, remote administration enabled) |
+| `invite-create`, `invite-list`, `invite-list-used`, `invite-revoke` | Invites; a code is written only to a new private file |
+
+A key is stored with one of two routes. `--url` connects directly: `https` to any host whose certificate this computer trusts, or `http` to a literal loopback address. `--ssh-server`, `--ssh-account` and `--port` use an SSH account for agents as a tunnel to the server's loopback port. Requests and answers are signed in both cases, and the server key is pinned with `--server-public`. A credential file already contains the address, the audience and the server key. `--create` adds the remote MCP server and account entry; its HTTPS endpoint is a placeholder that is never contacted. `--replace` changes the key or the route.
+
+An older ssjack cannot open a database that contains a direct connection or a remembered choice of a session without SSH.
+
+No SSH account is needed for direct connections. `ssjack vault init --no-ssh` creates a database without one, and `ssjack run HARNESS` then offers only the remote MCP connections. When the database also has SSH accounts, `ssjack --no-ssh run HARNESS` starts the same kind of session: it gives the harness no SSH command, transfer or registered application.
+
+```console
+ssjack vault init --no-ssh
+ssjack jack import --server pc --account agent --create --key-file agent.credential
+ssjack jack enroll --server pc --account root --create --invite-file invite --admin true --url http://127.0.0.1:3000/mcp --audience process-compose --server-public server.public.json
+ssjack jack invite-create --server pc --account root --invite-file new.invite --admin false
+```
+
+An answer that does not arrive is reported as unknown and nothing is repeated. `key-rotate` then asks the server with both keys and keeps the one it knows. The key file given to `import` is unencrypted and is not deleted.
+
 ## MCP-JACK binding enrollment
 
 Binding enrollment runs only from the trusted owner terminal. Select a remote MCP account, an agent-eligible SSH route, audience and gateway port, then manually pin the server's Ed25519 public key. The hidden invite is used for one enrollment attempt; the owner generates a fresh signing seed locally and verifies the returned KID, name and asserted admin status before binding data can be saved. Confirm the displayed account, audience, server-key fingerprint and trust warning before continuing. If saving fails, press R to retry the save only: it reuses the RAM-only binding, first reads the current binding back to learn whether the earlier attempt was applied, and never reruns enrollment or repeats an applied change. While a verified enrollment is unsaved, only R (retry save) and A (abandon) are accepted; abandoning, cancelling or exiting clears the secrets and reports the KID. The gateway administrator may need to remove an orphan key. Uncertain outcomes are not retried automatically. The invite code is never sent: the request carries a proof that works only for this new key, audience, name and time. After an uncertain outcome ask the gateway administrator to remove the reported KID if it was registered and to revoke the invite if it is still unused. Replacement and removal capture the binding token shown when their trusted-terminal confirmation opens, require typing REPLACE or REMOVE respectively, and refuse if the binding changed since the token was captured. These actions share the owner-menu lifecycle and are available through both menu and command; a command never supplies confirmation or binding data. Success requires a flush and a confirmed saved revision.

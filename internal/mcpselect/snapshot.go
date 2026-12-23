@@ -23,7 +23,11 @@ func New(profile string, revision uint64, metadata mcpdirectory.Metadata) (*Mode
 	}
 	signed := make(map[string]mcpdirectory.JackBindingMetadata, len(metadata.JackBindings))
 	for _, binding := range metadata.JackBindings {
-		if binding.SSHServerID == "" || len(binding.SSHServerID) > 64 || binding.SSHAccount == "" || len(binding.SSHAccount) > 64 || binding.Port < 1 || binding.Port > 65535 {
+		if binding.URL != "" {
+			if !mcpdirectory.ValidJackURL(binding.URL) || binding.SSHServerID != "" || binding.SSHAccount != "" || binding.Port != 0 {
+				return nil, ErrSelection
+			}
+		} else if binding.SSHServerID == "" || len(binding.SSHServerID) > 64 || binding.SSHAccount == "" || len(binding.SSHAccount) > 64 || binding.Port < 1 || binding.Port > 65535 {
 			return nil, ErrSelection
 		}
 		signed[binding.AccountID] = binding
@@ -40,6 +44,7 @@ func New(profile string, revision uint64, metadata mcpdirectory.Metadata) (*Mode
 		entry := item{binding: binding, server: server.Name, account: account.Name, endpoint: server.URL, enabled: server.Enabled && account.Enabled}
 		if route, ok := signed[account.ID]; ok {
 			entry.sshServer, entry.sshAccount, entry.port = route.SSHServerID, route.SSHAccount, route.Port
+			entry.direct = route.URL
 		}
 		for _, previous := range metadata.Last[profile] {
 			if previous == binding && entry.enabled {

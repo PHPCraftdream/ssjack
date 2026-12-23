@@ -49,12 +49,21 @@ func Kid(err error) string {
 
 type Config struct {
 	AccountID, AccountName, ServerID, SSHServerID, SSHAccount string
+	URL                                                       string // direct address instead of the SSH account and the port
 	Audience                                                  string
 	Port                                                      int
 	ExpectedAdmin                                             bool
 	Token                                                     mcpdirectory.BindingToken
 	Replace                                                   bool
 	Invite, ServerKey                                         []byte
+}
+
+// routed reports exactly one of the two routes.
+func (cfg Config) routed() bool {
+	if cfg.URL != "" {
+		return cfg.SSHServerID == "" && cfg.SSHAccount == "" && cfg.Port == 0
+	}
+	return cfg.SSHServerID != "" && cfg.SSHAccount != "" && cfg.Port >= 1 && cfg.Port <= 65535
 }
 
 // Session retains an enrolled private seed only in process memory until saved or cleared.
@@ -85,10 +94,21 @@ func (s *Session) KID() string {
 	return s.binding.UserKID
 }
 
+// TakeBinding hands the enrolled binding over to the caller, who clears it.
+func (s *Session) TakeBinding() mcpdirectory.JackBinding {
+	if s == nil || !s.enrolled {
+		return mcpdirectory.JackBinding{}
+	}
+	binding := s.binding
+	s.binding = mcpdirectory.JackBinding{}
+	s.Clear()
+	return binding
+}
+
 func Enroll(ctx context.Context, provider ownerjack.SSHProvider, e Enroller, cfg Config) (*Session, error) {
 	defer clear(cfg.Invite)
 	defer clear(cfg.ServerKey)
-	if ctx == nil || ctx.Err() != nil || provider == nil || e == nil || cfg.AccountID == "" || cfg.AccountName == "" || cfg.ServerID == "" || cfg.SSHServerID == "" || cfg.SSHAccount == "" || cfg.Audience == "" || len(cfg.ServerKey) != 32 || len(cfg.Invite) == 0 || cfg.Port < 1 || cfg.Port > 65535 || (cfg.Replace && cfg.Token.IsZero()) || (!cfg.Replace && !cfg.Token.IsZero()) {
+	if ctx == nil || ctx.Err() != nil || provider == nil && cfg.URL == "" || e == nil || cfg.AccountID == "" || cfg.AccountName == "" || cfg.ServerID == "" || !cfg.routed() || cfg.Audience == "" || len(cfg.ServerKey) != 32 || len(cfg.Invite) == 0 || (cfg.Replace && cfg.Token.IsZero()) || (!cfg.Replace && !cfg.Token.IsZero()) {
 		return nil, ErrFlow
 	}
 	seed, kid, err := ownerjack.NewSeed()
@@ -104,7 +124,7 @@ func Enroll(ctx context.Context, provider ownerjack.SSHProvider, e Enroller, cfg
 	defer clear(enrollKey)
 	enrollInvite := append([]byte(nil), cfg.Invite...)
 	defer clear(enrollInvite)
-	result, err := e.Enroll(ctx, provider, ownerjack.EnrollmentConfig{GatewayPort: cfg.Port, Audience: cfg.Audience, Name: cfg.AccountName, Invite: enrollInvite, Seed: enrollSeed, ServerKey: enrollKey, SSHServerID: cfg.SSHServerID, SSHAccount: cfg.SSHAccount, Timeout: time.Minute})
+	result, err := e.Enroll(ctx, provider, ownerjack.EnrollmentConfig{GatewayPort: cfg.Port, Audience: cfg.Audience, Name: cfg.AccountName, Invite: enrollInvite, Seed: enrollSeed, ServerKey: enrollKey, SSHServerID: cfg.SSHServerID, SSHAccount: cfg.SSHAccount, URL: cfg.URL, Timeout: time.Minute})
 	if err != nil {
 		switch {
 		case errors.Is(err, ownerjack.ErrDefinite):
@@ -121,7 +141,7 @@ func Enroll(ctx context.Context, provider ownerjack.SSHProvider, e Enroller, cfg
 	if result.Admin != cfg.ExpectedAdmin {
 		return nil, diagnosticError{kid: kid, identity: ErrAdminMismatch}
 	}
-	binding := mcpdirectory.JackBinding{ServerID: cfg.ServerID, AccountName: cfg.AccountName, Seed: append([]byte(nil), seed...), UserKID: kid, ServerKey: append([]byte(nil), key...), ServerKID: ownerjack.BindingFingerprint(key), Audience: cfg.Audience, Port: cfg.Port, SSHServerID: cfg.SSHServerID, SSHAccount: cfg.SSHAccount, Era: "legacy", Revision: 0, Generation: make([]byte, 16)}
+	binding := mcpdirectory.JackBinding{ServerID: cfg.ServerID, AccountName: cfg.AccountName, Seed: append([]byte(nil), seed...), UserKID: kid, ServerKey: append([]byte(nil), key...), ServerKID: ownerjack.BindingFingerprint(key), Audience: cfg.Audience, Port: cfg.Port, SSHServerID: cfg.SSHServerID, SSHAccount: cfg.SSHAccount, URL: cfg.URL, Era: "legacy", Revision: 0, Generation: make([]byte, 16)}
 	if _, err = rand.Read(binding.Generation); err != nil {
 		binding.Clear()
 		return nil, ErrDefinite

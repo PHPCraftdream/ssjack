@@ -149,6 +149,15 @@ func TestMCPJackBindingFirstAndSubsequentMutationDurability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if signer, err := s.MCPJackSignerAt(1, accountID); err != nil || signer.KID() != syntheticJackBinding(remoteServer, sshServer).UserKID || len(signer.Binding().Seed) != 0 {
+		t.Fatal("saved binding did not give its signer:", err)
+	}
+	if _, err := s.MCPJackSignerAt(0, accountID); err != ErrOwnerRevision {
+		t.Fatal("signer was given for another revision")
+	}
+	if _, err := s.MCPJackSignerAt(1, remoteServer); err == nil {
+		t.Fatal("signer was given for an account without a binding")
+	}
 	binding = syntheticJackBinding(remoteServer, sshServer)
 	if err := s.ReplaceMCPJackBinding(context.Background(), path, 1, accountID, token, binding); err != nil {
 		t.Fatal("replacement failed:", err)
@@ -698,6 +707,19 @@ func TestRememberMCPPreferenceOwnsExactConfirmedChoiceAndEmptyScope(t *testing.T
 	metadata, err = s.Metadata()
 	if err != nil || metadata.RemoteMCP.Last[other] == nil || len(metadata.RemoteMCP.Last[other]) != 0 || len(metadata.RemoteMCP.Last[profile]) != 1 {
 		t.Fatal("explicit empty preference was lost or changed another profile")
+	}
+	if err := s.RememberRemoteMCPAt(ctx, 2, digest, mcpdirectory.NoSSH, []mcpdirectory.Binding{binding}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	capture, err := s.RemoteMCPCaptureAt(ctx, 3, digest, mcpdirectory.NoSSH, []mcpdirectory.Binding{binding})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := capture.Close(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -36,7 +36,7 @@ func TestVaultRemoteMCPStartupFullProfile(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 	if os.Getenv("SSJACK_TEST_REMOTE_MCP_CONNECTED") == "1" {
-		for _, scenario := range []string{"connected-basic", "connected-bypass", "connected-active-cancel", "connected-empty", "connected-cancel"} {
+		for _, scenario := range []string{"connected-basic", "connected-bypass", "connected-active-cancel", "connected-empty", "connected-cancel", "connected-no-ssh"} {
 			t.Run(scenario, func(t *testing.T) { remoteMCPConnectedStartupPTY(t, ctx, scenario) })
 		}
 		return
@@ -139,7 +139,7 @@ func remoteMCPConnectedStartupPTY(t *testing.T, parent context.Context, scenario
 	}
 	defer loaded.Close()
 	switch scenario {
-	case "connected-basic", "connected-bypass", "connected-active-cancel":
+	case "connected-basic", "connected-bypass", "connected-active-cancel", "connected-no-ssh":
 		// Compare the raw persisted map: Suggested filters stale entries, so
 		// it would let an extra stale remembered binding slip through.
 		got, exists := loaded.RemoteMCP.Last[fixture.profile]
@@ -293,6 +293,9 @@ func remoteMCPStartupDrive(t *testing.T, ctx context.Context, scenario string, f
 		screen := newRemoteMCPStartupScreen()
 		defer screen.reset()
 		title := "Select MCP connections for SSH profile " + strconv.Quote(fixture.profile)
+		if fixture.profile == mcpdirectory.NoSSH {
+			title = "Select MCP connections for a session without SSH"
+		}
 		d.wait(t, ctx, capture, "selector", &d.selector, func(data []byte) bool {
 			screen.observe(data, title, &d.selector)
 			return d.selector.title && d.selector.action && d.selector.marker
@@ -317,7 +320,7 @@ func remoteMCPStartupDrive(t *testing.T, ctx context.Context, scenario string, f
 		t.Fatal("cancelled selection contacted or called an upstream")
 	}
 	switch scenario {
-	case "connected-basic", "connected-bypass", "connected-active-cancel":
+	case "connected-basic", "connected-bypass", "connected-active-cancel", "connected-no-ssh":
 		if err := d.write(terminal, "toggle", []byte(" ")); err != nil {
 			t.Fatal("cannot toggle confirmed account")
 		}
@@ -407,7 +410,11 @@ func newRemoteMCPStartupFixture(t *testing.T, ctx context.Context, scenario stri
 		if scenario == "connected-active-cancel" {
 			waitAck = filepath.Join(t.TempDir(), "upstream-wait")
 		}
-		connected, route := newRemoteMCPConnectedServer(t, []byte(sshfixture.ConnectPassword), waitAck)
+		known := []byte(sshfixture.ConnectPassword)
+		if scenario == "connected-no-ssh" {
+			known = []byte("synthetic-unselected-account-secret") // no SSH password in the database to mask
+		}
+		connected, route := newRemoteMCPConnectedServer(t, known, waitAck)
 		endpoint := remoteMCPConnectedEndpoint
 		server, err := v.RemoteMCP.AddServer("coordinator", endpoint)
 		if err != nil {
@@ -465,6 +472,11 @@ func newRemoteMCPStartupFixture(t *testing.T, ctx context.Context, scenario stri
 			t.Fatal("remembered fixture did not carry an exact nonempty binding")
 		}
 	}
+	if scenario == "connected-no-ssh" {
+		clear(v.Servers)
+		clear(v.Targets)
+		profile = mcpdirectory.NoSSH
+	}
 	path := filepath.Join(t.TempDir(), "remote-mcp-startup.ktav")
 	if err := vault.CreateWithRecords(ctx, path, v, password); err != nil {
 		t.Fatal(err)
@@ -499,6 +511,9 @@ func newRemoteMCPStartupFixture(t *testing.T, ctx context.Context, scenario stri
 		args = []string{"-test.run=^TestNativeRemoteMCPConnectedStartupChild$", "--", "--vault", path, "--profile", profile, "run", executable, "-test.run=^TestNativeRemoteMCPConnectedHarness$"}
 		if scenario == "connected-bypass" {
 			args = append(args[:2], append([]string{"--no-output-filter"}, args[2:]...)...)
+		}
+		if scenario == "connected-no-ssh" {
+			args = append(args[:4:4], args[6:]...) // no --profile
 		}
 	}
 	if scenario == "connected-cancel" {

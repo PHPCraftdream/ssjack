@@ -39,13 +39,16 @@ func confirmValue(prompt, expected string) error {
 }
 
 // RunVaultMaintenance executes the `vault` maintenance surface:
-// migrate, init [--generate-key], passwd, upgrade, backup, check, restore.
+// migrate, init [--generate-key | --no-ssh], passwd, upgrade, backup, check, restore.
 func RunVaultMaintenance(ctx context.Context, path, profile string, args []string) (int, error) {
 	if len(args) == 2 && args[0] == "migrate" {
 		return runLegacyMigration(ctx, path, profile, args[1])
 	}
 	if len(args) == 2 && args[0] == "init" && args[1] == "--generate-key" {
 		return runInitProfileWithKey(ctx, path, profile, true)
+	}
+	if len(args) == 2 && args[0] == "init" && args[1] == "--no-ssh" {
+		return runInitEmpty(ctx, path)
 	}
 	if len(args) == 1 && args[0] == "init" {
 		return runInitProfile(ctx, path, profile)

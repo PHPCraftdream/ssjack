@@ -3,12 +3,17 @@ package mcpjack
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 )
 
 const maxLoopbackResponseHeaderBytes = 16 << 10
@@ -21,8 +26,10 @@ var errLoopbackUncertain = errors.New("loopback_route_uncertain")
 type ContextDialFunc func(context.Context, string, string) (net.Conn, error)
 
 type loopbackRoute struct {
-	target string
-	dial   ContextDialFunc
+	scheme  string
+	target  string // authority of the request URL
+	address string // what is dialed
+	dial    ContextDialFunc
 }
 
 // NewLoopbackRoute creates a non-retrying, non-reusing route to one literal loopback authority.
@@ -33,7 +40,7 @@ func NewLoopbackRoute(target string, dial ContextDialFunc) (http.RoundTripper, e
 	if err != nil || ip == nil || !ip.IsLoopback() || portErr != nil || p < 1 || p > 65535 || dial == nil {
 		return nil, errLoopbackInvalid
 	}
-	return &loopbackRoute{target: target, dial: dial}, nil
+	return &loopbackRoute{scheme: "http", target: target, address: target, dial: dial}, nil
 }
 
 func closeRequestBody(req *http.Request) {
@@ -60,12 +67,12 @@ func (r *loopbackRoute) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req == nil {
 		return nil, errLoopbackInvalid
 	}
-	if req.URL == nil || req.URL.Scheme != "http" || req.URL.Host != r.target || req.URL.Opaque != "" ||
+	if req.URL == nil || req.URL.Scheme != r.scheme || req.URL.Host != r.target || req.URL.Opaque != "" ||
 		(req.Host != "" && req.Host != r.target) || !validHostHeaders(req.Header, r.target) {
 		closeRequestBody(req)
 		return nil, errLoopbackInvalid
 	}
-	conn, err := r.dial(req.Context(), "tcp", r.target)
+	conn, err := r.dial(req.Context(), "tcp", r.address)
 	if err != nil || conn == nil {
 		if conn != nil {
 			_ = conn.Close()
@@ -169,4 +176,42 @@ func (b *connectionBody) Read(p []byte) (int, error) {
 		return n, errLoopbackUncertain
 	}
 	return n, err
+}
+
+const directDialTimeout = 10 * time.Second
+
+// NewDirectRoute creates a route to one address without SSH: https with a
+// verified certificate, or http on this computer. It has the rules of the
+// loopback route: no proxy, no redirect, no retry, one connection per request.
+func NewDirectRoute(endpoint string) (http.RoundTripper, error) {
+	return newDirectRoute(endpoint, nil)
+}
+
+func newDirectRoute(endpoint string, config *tls.Config) (http.RoundTripper, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || !mcpdirectory.ValidJackURL(endpoint) {
+		return nil, errLoopbackInvalid
+	}
+	port := u.Port()
+	dialer := &net.Dialer{Timeout: directDialTimeout}
+	dial := dialer.DialContext
+	if u.Scheme == "https" {
+		if port == "" {
+			port = "443"
+		}
+		if config == nil {
+			config = &tls.Config{}
+		}
+		config = config.Clone()
+		config.MinVersion, config.ServerName, config.NextProtos = tls.VersionTLS12, u.Hostname(), []string{"http/1.1"}
+		secure := &tls.Dialer{NetDialer: dialer, Config: config}
+		dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, directDialTimeout)
+			defer cancel()
+			return secure.DialContext(ctx, network, address)
+		}
+	} else if port == "" {
+		port = "80"
+	}
+	return &loopbackRoute{scheme: u.Scheme, target: u.Host, address: net.JoinHostPort(u.Hostname(), port), dial: dial}, nil
 }

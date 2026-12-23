@@ -50,6 +50,7 @@ type JackBindingChange struct {
 	Port        int    `json:"port"`
 	SSHServerID string `json:"ssh_server_id"`
 	SSHAccount  string `json:"ssh_account"`
+	URL         string `json:"url,omitempty"` // direct route instead of SSH
 	Era         string `json:"era"`
 	Token       string `json:"token,omitempty"`
 }
@@ -361,12 +362,15 @@ func (r Reply) valid() bool {
 func (c Command) Valid() bool { return c.valid() }
 
 func validJackBindingChange(operation string, change *JackBindingChange) bool {
-	if change == nil || len(change.AccountID) != 32 || (operation != "jack-binding-remove" && (len(change.ServerID) != 32 || len(change.SSHServerID) != 32)) {
+	if change == nil || len(change.AccountID) != 32 || (operation != "jack-binding-remove" && (len(change.ServerID) != 32 || change.URL == "" && len(change.SSHServerID) != 32)) {
 		return false
 	}
 	ids := []string{change.AccountID}
 	if operation != "jack-binding-remove" {
-		ids = append(ids, change.ServerID, change.SSHServerID)
+		ids = append(ids, change.ServerID)
+		if change.URL == "" {
+			ids = append(ids, change.SSHServerID)
+		}
 	}
 	for _, id := range ids {
 		decoded, err := hex.DecodeString(id)
@@ -375,17 +379,17 @@ func validJackBindingChange(operation string, change *JackBindingChange) bool {
 		}
 	}
 	if operation == "jack-binding-remove" {
-		if change.Action != "remove" || change.Seed != nil || change.ServerKey != nil || change.ServerID != "" || change.AccountName != "" || change.UserKID != "" || change.ServerKID != "" || change.Audience != "" || change.Port != 0 || change.SSHServerID != "" || change.SSHAccount != "" || change.Era != "" {
+		if change.Action != "remove" || change.Seed != nil || change.ServerKey != nil || change.ServerID != "" || change.AccountName != "" || change.UserKID != "" || change.ServerKID != "" || change.Audience != "" || change.Port != 0 || change.SSHServerID != "" || change.SSHAccount != "" || change.URL != "" || change.Era != "" {
 			return false
 		}
 		_, err := mcpdirectory.ParseBindingToken(change.Token)
 		return err == nil
 	}
-	if change.Action != operation[len("jack-binding-"):] || len(change.Seed) != 32 || len(change.ServerKey) != 32 || len(change.AccountName) == 0 || len(change.AccountName) > 64 || len(change.UserKID) != 43 || len(change.ServerKID) != 43 || len(change.Audience) == 0 || len(change.Audience) > 256 || len(change.SSHAccount) == 0 || len(change.SSHAccount) > 64 || change.Era != "legacy" || change.Port < 1 || change.Port > 65535 {
+	if change.Action != operation[len("jack-binding-"):] || len(change.Seed) != 32 || len(change.ServerKey) != 32 || len(change.AccountName) == 0 || len(change.AccountName) > 64 || len(change.UserKID) != 43 || len(change.ServerKID) != 43 || len(change.Audience) == 0 || len(change.Audience) > 256 || change.Era != "legacy" || change.URL == "" && (len(change.SSHAccount) == 0 || len(change.SSHAccount) > 64 || change.Port < 1 || change.Port > 65535) {
 		return false
 	}
-	binding := mcpdirectory.JackBinding{ServerID: change.ServerID, AccountName: change.AccountName, Seed: change.Seed, UserKID: change.UserKID, ServerKey: change.ServerKey, ServerKID: change.ServerKID, Audience: change.Audience, Port: change.Port, SSHServerID: change.SSHServerID, SSHAccount: change.SSHAccount, Era: change.Era}
-	if mcpdirectory.ValidateJackBinding(binding) != nil || !namePatternOwner(change.AccountName) || !namePatternOwner(change.SSHAccount) {
+	binding := mcpdirectory.JackBinding{ServerID: change.ServerID, AccountName: change.AccountName, Seed: change.Seed, UserKID: change.UserKID, ServerKey: change.ServerKey, ServerKID: change.ServerKID, Audience: change.Audience, Port: change.Port, SSHServerID: change.SSHServerID, SSHAccount: change.SSHAccount, URL: change.URL, Era: change.Era}
+	if mcpdirectory.ValidateJackBinding(binding) != nil || !namePatternOwner(change.AccountName) || change.URL == "" && !namePatternOwner(change.SSHAccount) {
 		return false
 	}
 	if operation == "jack-binding-add" {

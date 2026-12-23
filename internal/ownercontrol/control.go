@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerbackend"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
 	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
@@ -131,6 +132,28 @@ func (c *Control) OwnerJackSSHAt(ctx context.Context, revision uint64, server, a
 		return nil, "", nil, ErrControl
 	}
 	return c.unlock.AgentMCPJackSSHAt(c.path, revision, snapshot.CipherDigest, server, account)
+}
+
+// JackSignerAt returns the signing identity of one binding at the revision.
+func (c *Control) JackSignerAt(ctx context.Context, revision uint64, accountID string) (*mcpdirectory.JackSigner, error) {
+	if ctx == nil || ctx.Err() != nil {
+		return nil, ErrControl
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, ErrControl
+	}
+	if c.manager != nil {
+		return c.manager.MCPJackSignerAt(revision, accountID)
+	}
+	bounded, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	snapshot, err := c.client.Execute(bounded, ownerpacket.Command{Operation: "flush"})
+	if err != nil || snapshot.Status.Database.Revision != revision || snapshot.Status.Database.SavedRevision != revision || snapshot.Status.Database.Err != nil || snapshot.CipherDigest == ([32]byte{}) || c.unlock == nil {
+		return nil, ErrControl
+	}
+	return c.unlock.MCPJackSignerAt(c.path, snapshot.CipherDigest, accountID)
 }
 
 func (c *Control) HumanSSH(ctx context.Context, selected ownertui.Connection) (*ssh.ClientConfig, string, error) {

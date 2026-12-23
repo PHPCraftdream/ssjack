@@ -83,7 +83,9 @@ the selection. A fresh session still requires explicit owner confirmation.
 
 - First use has no selected MCP, even when only one account exists.
 - An explicitly confirmed empty list remains empty.
-- Different SSH accounts retain separate selections.
+- Different SSH accounts retain separate selections. A session without SSH
+  (`--no-ssh`, or a database without SSH accounts) has its own, and must select
+  at least one connection.
 - Display-only renames retain stable identity and preselection.
 - Changing an endpoint, enabled state or account credentials invalidates the old
   suggestion. It never silently changes a running session's endpoint or identity.

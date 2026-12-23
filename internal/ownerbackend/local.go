@@ -181,6 +181,7 @@ func cloneJackBinding(binding mcpdirectory.JackBinding) mcpdirectory.JackBinding
 		Port:        binding.Port,
 		SSHServerID: binding.SSHServerID,
 		SSHAccount:  binding.SSHAccount,
+		URL:         binding.URL,
 		Era:         binding.Era,
 	}
 }

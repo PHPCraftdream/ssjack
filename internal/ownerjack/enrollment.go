@@ -7,18 +7,16 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
-	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/client"
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/mcpjack"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
-	"github.com/PHPCraftdream/ssjack/internal/sshtunnel"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -35,6 +33,7 @@ type EnrollmentConfig struct {
 	Audience, Name          string
 	Invite, Seed, ServerKey []byte
 	SSHServerID, SSHAccount string
+	URL                     string // direct address instead of the SSH account and the port
 	Timeout                 time.Duration
 }
 type Result struct {
@@ -135,7 +134,7 @@ func Enroll(ctx context.Context, provider SSHProvider, cfg EnrollmentConfig) (Re
 	defer clear(cfg.Invite)
 	defer clear(cfg.Seed)
 	defer clear(cfg.ServerKey)
-	if ctx == nil || ctx.Err() != nil || provider == nil || cfg.GatewayPort < 1 || cfg.GatewayPort > 65535 || cfg.Timeout <= 0 || cfg.Timeout > time.Minute || len(cfg.Invite) == 0 || len(cfg.Invite) > 4096 || len(cfg.Seed) != ed25519.SeedSize || len(cfg.ServerKey) != ed25519.PublicKeySize || cfg.Name == "" || cfg.Audience == "" {
+	if ctx == nil || ctx.Err() != nil || cfg.URL == "" && (provider == nil || cfg.GatewayPort < 1 || cfg.GatewayPort > 65535) || cfg.Timeout <= 0 || cfg.Timeout > time.Minute || len(cfg.Invite) == 0 || len(cfg.Invite) > 4096 || len(cfg.Seed) != ed25519.SeedSize || len(cfg.ServerKey) != ed25519.PublicKeySize || cfg.Name == "" || cfg.Audience == "" {
 		return Result{}, ErrDefinite
 	}
 	invite, decodeErr := base64.RawURLEncoding.Strict().DecodeString(string(cfg.Invite))
@@ -144,29 +143,14 @@ func Enroll(ctx context.Context, provider SSHProvider, cfg EnrollmentConfig) (Re
 		return Result{}, ErrDefinite
 	}
 	clear(invite)
-	target := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.GatewayPort))
-	sshConfig, address, pins, err := provider.AgentSSH(ctx, cfg.SSHServerID, cfg.SSHAccount)
-	if err != nil || sshConfig == nil || address == "" || len(pins) == 0 {
-		return Result{}, ErrDefinite
-	}
-	return enroll(ctx, cfg, target, address, sshConfig, pins)
-}
-
-func enroll(ctx context.Context, cfg EnrollmentConfig, target, address string, sshConfig *ssh.ClientConfig, pins []ssh.PublicKey) (Result, error) {
 	callCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
-	if callCtx.Err() != nil {
-		return Result{}, ErrDefinite
-	}
-	tunnel, err := sshtunnel.Open(callCtx, sshtunnel.Config{Address: address, ClientConfig: sshConfig, HostKeys: pins, Target: target, MaxOpens: 1, OpenTimeout: cfg.Timeout})
+	connection := mcpdirectory.JackBinding{URL: cfg.URL, Port: cfg.GatewayPort, SSHServerID: cfg.SSHServerID, SSHAccount: cfg.SSHAccount}
+	route, closeRoute, err := openRoute(callCtx, provider, connection, cfg.Timeout)
 	if err != nil {
 		return Result{}, ErrDefinite
 	}
-	defer tunnel.Close()
-	loopback, err := mcpjack.NewLoopbackRoute(target, tunnel.Dial)
-	if err != nil {
-		return Result{}, ErrDefinite
-	}
+	defer closeRoute()
 	signer, err := mcpjack.NewSeedSigner(cfg.Seed)
 	if err != nil {
 		return Result{}, ErrDefinite
@@ -180,11 +164,10 @@ func enroll(ctx context.Context, cfg EnrollmentConfig, target, address string, s
 	}
 	// The gateway signs nothing for an unregistered key without a live invite, so
 	// the listener on the port stays unauthenticated until the invite is sent.
-	state := &routeState{next: loopback}
+	state := &routeState{next: route}
 	serverKey := append([]byte(nil), cfg.ServerKey...)
 	defer clear(serverKey)
-	base := "http://" + target + "/mcp"
-	c, err := client.NewClient(client.Config{BaseURL: base, Aud: cfg.Audience, ServerKey: serverKey, Signer: signer, HTTP: &http.Client{Transport: state}, Era: client.EraLegacy})
+	c, err := client.NewClient(client.Config{BaseURL: connection.Endpoint(), Aud: cfg.Audience, ServerKey: serverKey, Signer: signer, HTTP: &http.Client{Transport: state}, Era: client.EraLegacy})
 	if err != nil {
 		return Result{}, ErrDefinite
 	}

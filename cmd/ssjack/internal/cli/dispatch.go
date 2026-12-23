@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 
+	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/jackcmd"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/ownercmd"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/shell"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/textadapter"
@@ -86,6 +87,8 @@ func dispatchStartupCommand(ctx context.Context, flags *flag.FlagSet, vaultPath,
 	switch command[0] {
 	case "owner":
 		return handledStartup(ownercmd.Run(ctx, flags, vaultPath, server, account, command[1:]))
+	case "jack":
+		return handledStartup(jackcmd.Run(ctx, flags, vaultPath, server, account, command[1:]))
 	case "text-adapter":
 		return handledStartup(textadapter.Run(ctx, vaultPath, profile, command[1:]))
 	case "ssh":

@@ -28,6 +28,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/store"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/vaulttest"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestSessionAdoptionRequiresAuthenticatedState(t *testing.T) {
@@ -686,5 +687,64 @@ func TestCredentialGuardCapturesJackSeedsAndBasicForms(t *testing.T) {
 		if _, err := writer.Write([]byte(value)); err != nil || writer.Close() != nil || result.String() != outputguard.Marker {
 			t.Fatal("jack seed or basic credential form was not masked")
 		}
+	}
+}
+
+func TestDirectoryWithoutSSHKeepsMCPChoiceAndAcceptsAProfile(t *testing.T) {
+	v := core.NewDirectory()
+	defer v.Close()
+	v.RemoteMCP = mcpdirectory.New()
+	server, err := v.RemoteMCP.AddServer("remote", "https://remote.invalid/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := v.RemoteMCP.AddAccount(mcpdirectory.Account{ServerID: server, Name: "main", Enabled: true, Auth: mcpdirectory.Authentication{Kind: "none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := v.RemoteMCP.CurrentBinding(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.RemoteMCP.Remember("@other", nil); err == nil {
+		t.Fatal("a selector was accepted as a context")
+	}
+	if err := v.RemoteMCP.Remember(mcpdirectory.NoSSH, []mcpdirectory.Binding{binding}); err != nil {
+		t.Fatal(err)
+	}
+	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{3}, ed25519.SeedSize))
+	host, err := ssh.NewPublicKey(private.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := core.Target{Address: "example.invalid:22", User: "deploy", Password: []byte("synthetic"), HostKeys: []string{string(ssh.MarshalAuthorizedKey(host))}}
+	for _, profiles := range []int{0, 1} {
+		encoded, err := core.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := core.Unmarshal(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(loaded.Targets) != profiles || !reflect.DeepEqual(loaded.RemoteMCP.Suggested(mcpdirectory.NoSSH), []mcpdirectory.Binding{binding}) {
+			t.Fatalf("round trip with %d profiles lost the choice", profiles)
+		}
+		loaded.Close()
+		if profiles == 0 {
+			if err := v.AddProfile("main", target); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := v.AddProfile("main", target); err == nil {
+		t.Fatal("an existing profile was replaced")
+	}
+	id, err := v.ServerID("main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profile, err := v.AccountProfile(id, "main"); err != nil || profile != "main" {
+		t.Fatalf("profile %q: %v", profile, err)
 	}
 }

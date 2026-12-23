@@ -105,6 +105,7 @@ type JackBindingMetadata struct {
 	SSHAccount  string
 	Audience    string
 	Port        int
+	URL         string `json:",omitempty"` // direct route; then there is no SSH account and port
 	Era         string
 	UserKID     string
 	ServerKID   string
@@ -144,7 +145,7 @@ func (d *Directory) Metadata() Metadata {
 		}
 		result.JackBindings = append(result.JackBindings, JackBindingMetadata{
 			AccountID: accountID, ServerID: binding.ServerID, SSHServerID: binding.SSHServerID,
-			SSHAccount: binding.SSHAccount, Audience: binding.Audience, Port: binding.Port,
+			SSHAccount: binding.SSHAccount, Audience: binding.Audience, Port: binding.Port, URL: binding.URL,
 			Era: binding.Era, UserKID: binding.UserKID, ServerKID: binding.ServerKID,
 			Revision: binding.Revision, Token: token.Encode(),
 		})
@@ -197,7 +198,7 @@ func (d *Directory) CurrentBinding(accountID string) (Binding, error) {
 
 // Remember records an explicitly confirmed list, including an empty selection.
 func (d *Directory) Remember(profile string, selected []Binding) error {
-	if d == nil || d.Validate() != nil || !namePattern.MatchString(profile) || len(selected) > MaxSelections {
+	if d == nil || d.Validate() != nil || !validContext(profile) || len(selected) > MaxSelections {
 		return ErrInvalid
 	}
 	if _, exists := d.Last[profile]; !exists && len(d.Last) >= 64 {

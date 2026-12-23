@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/credential"
@@ -145,6 +148,20 @@ func FixedOutputGuard(snapshot *outputguard.Snapshot) remote.GuardProvider {
 	}
 }
 
+// NoSSH is the selection of a session without an SSH account. No server or
+// profile selector can have this form.
+const NoSSH = "@"
+
+var errNoSSH = errors.New("this session has no SSH account")
+
+func refuseSSH(context.Context, string, string, io.Writer, io.Writer) (int, error) {
+	return -1, errNoSSH
+}
+
+func refuseSSHStream(context.Context, string, string, io.Reader, io.Writer, io.Writer) (int, error) {
+	return -1, errNoSSH
+}
+
 // Load opens the vault credential and assembles the agent session state in
 // the original package-main ordering: runner, stream, remote MCP selection
 // and capture, owner adoption, launch/bridge preparation, merged output
@@ -152,8 +169,17 @@ func FixedOutputGuard(snapshot *outputguard.Snapshot) remote.GuardProvider {
 // Partial-start semantics are preserved: a non-nil credentials value may be
 // returned together with an error and Finish still closes everything
 // acquired so far.
+//
+// NoSSH as the name starts a session with remote MCP connections only. An empty
+// name means that the owner named no account: it is "main", or a session
+// without SSH when the database has no SSH account at all.
 func Load(ctx context.Context, path, name string) (*Credentials, error) {
-	v, config, address, selected, err := credential.OpenVaultCredential(ctx, path, name, "agent")
+	if name != "" && name != NoSSH {
+		if err := credential.ValidateCredentialSelection(name); err != nil {
+			return nil, err
+		}
+	}
+	v, err := credential.OpenVault(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -163,15 +189,29 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 			v.Close()
 		}
 	}()
-	runner, err := remote.NewCredentialRunner(selected, address, config)
-	if err != nil {
-		return nil, err
+	credentials := &Credentials{guard: FixedOutputGuard(nil)}
+	noSSH := name == NoSSH || name == "" && v.Version == 2 && len(v.Targets) == 0
+	selected := mcpdirectory.NoSSH
+	if noSSH {
+		if v.Version != 2 || v.RemoteMCP == nil {
+			return nil, errors.New("a session without SSH needs a remote MCP connection in the database; add one with ssjack jack or --interactive")
+		}
+		credentials.runner, credentials.stream = refuseSSH, refuseSSHStream
+	} else {
+		var config *ssh.ClientConfig
+		var address string
+		config, address, selected, err = credential.SSHCredential(v, name, "agent")
+		if err != nil {
+			return nil, err
+		}
+		if credentials.runner, err = remote.NewCredentialRunner(selected, address, config); err != nil {
+			return nil, err
+		}
+		if credentials.stream, err = remote.NewCredentialStreamRunner(selected, address, config); err != nil {
+			return nil, err
+		}
+		credentials.targets = []string{selected}
 	}
-	stream, err := remote.NewCredentialStreamRunner(selected, address, config)
-	if err != nil {
-		return nil, err
-	}
-	credentials := &Credentials{runner: runner, stream: stream, targets: []string{selected}, guard: FixedOutputGuard(nil)}
 	liveSSH := false
 	if v.Version == 2 {
 		selectedTarget, exists := v.Targets[selected]
@@ -206,6 +246,9 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 			choice, confirmed = model.Result()
 			if !confirmed || choice.Profile != selected || choice.Revision != 0 {
 				return nil, errors.New("remote MCP selection cancelled; no database changes were made")
+			}
+			if noSSH && len(choice.Bindings) == 0 {
+				return nil, errors.New("a session without SSH needs at least one selected MCP connection; no database changes were made")
 			}
 			if len(choice.Bindings) != 0 {
 				capture, err = v.RemoteMCPCapture(ctx, path, originDigest, selected, choice.Bindings)
@@ -371,29 +414,14 @@ func ownerSignedMintFactory(owner OwnerSession) SignedMintFactory {
 		if ctx == nil || ctx.Err() != nil {
 			return fail()
 		}
-		_, status, _, err := manager.MetadataSnapshot()
-		if err != nil || status.Pending || status.Err != nil {
+		route, tunnel, err := signedRoute(ctx, manager, binding)
+		if err != nil {
 			return fail()
 		}
-		config, address, hostKeys, err := manager.AgentAccountSSHAt(status.Revision, binding.SSHServerID, binding.SSHAccount)
-		if err != nil || config == nil || len(hostKeys) == 0 {
-			config, hostKeys = nil, nil
-			return fail()
-		}
-		target := net.JoinHostPort("127.0.0.1", strconv.Itoa(binding.Port))
-		tunnel, err := sshtunnel.Open(ctx, sshtunnel.Config{Address: address, ClientConfig: config, HostKeys: hostKeys, Target: target, MaxOpens: 4, OpenTimeout: 10 * time.Second, CloseGrace: 3 * time.Second})
-		config = nil
-		hostKeys = nil
-		if err != nil || ctx.Err() != nil {
+		closeTunnel := func() {
 			if tunnel != nil {
 				_ = tunnel.Close()
 			}
-			return fail()
-		}
-		route, err := mcpjack.NewLoopbackRoute(target, tunnel.Dial)
-		if err != nil {
-			_ = tunnel.Close()
-			return fail()
 		}
 		seed := append([]byte(nil), binding.Seed...)
 		serverKey := append([]byte(nil), binding.ServerKey...)
@@ -402,14 +430,14 @@ func ownerSignedMintFactory(owner OwnerSession) SignedMintFactory {
 		clear(seed)
 		if err != nil {
 			clear(serverKey)
-			_ = tunnel.Close()
+			closeTunnel()
 			return fail()
 		}
-		adapter, err := mcpjack.New(mcpjack.Config{Endpoint: "http://" + target + "/mcp", Audience: binding.Audience, ServerKey: serverKey, Signer: signer, Route: route, Timeout: 30 * time.Second})
+		adapter, err := mcpjack.New(mcpjack.Config{Endpoint: binding.Endpoint(), Audience: binding.Audience, ServerKey: serverKey, Signer: signer, Route: route, Timeout: 30 * time.Second})
 		clear(serverKey)
 		if err != nil {
 			signer.Close()
-			_ = tunnel.Close()
+			closeTunnel()
 			return fail()
 		}
 		closer := &signedTunnelCloser{tunnel: tunnel, signer: signer}
@@ -424,6 +452,39 @@ func ownerSignedMintFactory(owner OwnerSession) SignedMintFactory {
 		}
 		return upstream, nil
 	}
+}
+
+// signedRoute opens the direct route of a binding, or its pinned SSH tunnel.
+func signedRoute(ctx context.Context, manager *ownerdb.Manager, binding mcpdirectory.JackBinding) (http.RoundTripper, *sshtunnel.Tunnel, error) {
+	if binding.Direct() {
+		route, err := mcpjack.NewDirectRoute(binding.URL)
+		return route, nil, err
+	}
+	_, status, _, err := manager.MetadataSnapshot()
+	if err != nil || status.Pending || status.Err != nil {
+		return nil, nil, errUnsupportedLaunchKind
+	}
+	config, address, hostKeys, err := manager.AgentAccountSSHAt(status.Revision, binding.SSHServerID, binding.SSHAccount)
+	if err != nil || config == nil || len(hostKeys) == 0 {
+		config, hostKeys = nil, nil
+		return nil, nil, errUnsupportedLaunchKind
+	}
+	target := net.JoinHostPort("127.0.0.1", strconv.Itoa(binding.Port))
+	tunnel, err := sshtunnel.Open(ctx, sshtunnel.Config{Address: address, ClientConfig: config, HostKeys: hostKeys, Target: target, MaxOpens: 4, OpenTimeout: 10 * time.Second, CloseGrace: 3 * time.Second})
+	config = nil
+	hostKeys = nil
+	if err != nil || ctx.Err() != nil {
+		if tunnel != nil {
+			_ = tunnel.Close()
+		}
+		return nil, nil, errUnsupportedLaunchKind
+	}
+	route, err := mcpjack.NewLoopbackRoute(target, tunnel.Dial)
+	if err != nil {
+		_ = tunnel.Close()
+		return nil, nil, errUnsupportedLaunchKind
+	}
+	return route, tunnel, nil
 }
 
 type signedTunnelCloser struct {

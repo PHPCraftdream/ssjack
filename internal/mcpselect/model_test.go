@@ -138,3 +138,18 @@ func TestSuggestionsRequireExactEnabledBindingsForThisProfile(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionWithoutSSHKeepsItsOwnContext(t *testing.T) {
+	metadata := fixture()
+	metadata.Last[mcpdirectory.NoSSH] = []mcpdirectory.Binding{current()}
+	model, err := New(mcpdirectory.NoSSH, 42, metadata)
+	if err != nil || !model.items[0].checked {
+		t.Fatalf("remembered choice: %v", err)
+	}
+	if view := model.View().Content; !strings.Contains(view, "for a session without SSH\n") || strings.Contains(view, mcpdirectory.NoSSH) {
+		t.Fatalf("selector title: %s", view)
+	}
+	if newModel(t, metadata).items[0].checked {
+		t.Fatal("an SSH profile took the choice of a session without SSH")
+	}
+}

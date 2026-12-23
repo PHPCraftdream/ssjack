@@ -242,6 +242,14 @@ jobs:
           set -o pipefail
           go test -v -mod=readonly -p 1 -run '^TestVaultOwnerArchiveFullProfile$' -count=1 -timeout 600s ./cmd/ssjack/... | tee "$RUNNER_TEMP/native-owner-archive.log"
           grep -q '^--- PASS: TestVaultOwnerArchiveFullProfile ' "$RUNNER_TEMP/native-owner-archive.log"
+      - name: Remote mcp-jack command with production KDF
+        shell: bash
+        env:
+          SSJACK_TEST_FULL_KDF: '1'
+        run: |
+          set -o pipefail
+          go test -v -mod=readonly -p 1 -run '^TestVaultJackCommandFullProfile$' -count=1 -timeout 600s ./cmd/ssjack/internal/jackcmd | tee "$RUNNER_TEMP/jack-command.log"
+          grep -q '^--- PASS: TestVaultJackCommandFullProfile ' "$RUNNER_TEMP/jack-command.log"
       - name: Native remote MCP startup with production KDF
         shell: bash
         env:
@@ -264,7 +272,7 @@ jobs:
           set -o pipefail
           python3 scripts/ci/remote_mcp/remote_mcp_connected.py | tee "$RUNNER_TEMP/remote-mcp-connected.log"
           grep -q '^--- PASS: TestVaultRemoteMCPStartupFullProfile ' "$RUNNER_TEMP/remote-mcp-connected.log"
-          for name in connected-basic connected-bypass connected-active-cancel connected-empty connected-cancel; do
+          for name in connected-basic connected-bypass connected-active-cancel connected-empty connected-cancel connected-no-ssh; do
             grep -q -- "--- PASS: TestVaultRemoteMCPStartupFullProfile/$name " "$RUNNER_TEMP/remote-mcp-connected.log" || { echo "Mandatory connected remote MCP acceptance did not report PASS: $name"; exit 1; }
           done
       - name: Repeat SSH cancellation regression

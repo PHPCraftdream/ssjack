@@ -8,10 +8,15 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"net"
+	"net/url"
+	"strconv"
+	"sync"
 	"unicode/utf8"
 )
 
-// JackBinding is keeper-private configuration for one SSH-routed signed binding.
+// JackBinding is keeper-private configuration for one signed binding. Its server
+// is reached at URL, or, without a URL, at a loopback port through SSH.
 type JackBinding struct {
 	ServerID    string `json:"server_id"`
 	AccountName string `json:"account_name"`
@@ -23,6 +28,7 @@ type JackBinding struct {
 	Port        int    `json:"port"`
 	SSHServerID string `json:"ssh_server_id"`
 	SSHAccount  string `json:"ssh_account"`
+	URL         string `json:"url,omitempty"`
 	Era         string `json:"era"`
 	Revision    uint64 `json:"revision"`
 	Generation  []byte `json:"generation"`
@@ -31,6 +37,14 @@ type JackBinding struct {
 func kid(key []byte) string {
 	sum := sha256.Sum256(key)
 	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// UserKeyID returns the key id of a seed, or nothing for a seed of a wrong size.
+func UserKeyID(seed []byte) string {
+	if len(seed) != ed25519.SeedSize {
+		return ""
+	}
+	return userKID(seed)
 }
 
 func userKID(seed []byte) string {
@@ -44,6 +58,9 @@ func (b JackBinding) ValidFor(accountID string, accounts map[string]Account, ssh
 	if !b.validFor(accountID, accounts) || sshServers == nil {
 		return false
 	}
+	if b.Direct() {
+		return true
+	}
 	sshAccounts, ok := sshServers[b.SSHServerID]
 	if !ok {
 		return false
@@ -53,7 +70,7 @@ func (b JackBinding) ValidFor(accountID string, accounts map[string]Account, ssh
 }
 
 func (b JackBinding) validFor(accountID string, accounts map[string]Account) bool {
-	if !validID(accountID) || !validID(b.ServerID) || b.Revision == 0 || len(b.Generation) != 16 || len(b.Seed) != ed25519.SeedSize || b.UserKID != userKID(b.Seed) || len(b.ServerKey) != ed25519.PublicKeySize || b.ServerKID != kid(b.ServerKey) || b.Port < 1 || b.Port > 65535 || b.Era != "legacy" || !validText(b.Audience, 1, 256) || !validID(b.SSHServerID) || !namePattern.MatchString(b.SSHAccount) {
+	if !validID(accountID) || !validID(b.ServerID) || b.Revision == 0 || len(b.Generation) != 16 || len(b.Seed) != ed25519.SeedSize || b.UserKID != userKID(b.Seed) || len(b.ServerKey) != ed25519.PublicKeySize || b.ServerKID != kid(b.ServerKey) || b.Era != "legacy" || !validText(b.Audience, 1, 256) || !validRoute(b.URL, b.Port, b.SSHServerID, b.SSHAccount) {
 		return false
 	}
 	account, ok := accounts[accountID]
@@ -145,9 +162,8 @@ func (t BindingToken) IsZero() bool { return t.revision == 0 }
 
 // ValidateBindingMetadata checks the redacted wire summary without requiring private key material.
 func ValidateBindingMetadata(summary JackBindingMetadata) error {
-	if !validID(summary.AccountID) || !validID(summary.ServerID) || !validID(summary.SSHServerID) ||
-		!namePattern.MatchString(summary.SSHAccount) || !validText(summary.Audience, 1, 256) ||
-		summary.Port < 1 || summary.Port > 65535 || summary.Era != "legacy" ||
+	if !validID(summary.AccountID) || !validID(summary.ServerID) || !validText(summary.Audience, 1, 256) ||
+		!validRoute(summary.URL, summary.Port, summary.SSHServerID, summary.SSHAccount) || summary.Era != "legacy" ||
 		!validKID(summary.UserKID) || !validKID(summary.ServerKID) || summary.Revision == 0 {
 		return ErrInvalid
 	}
@@ -210,6 +226,9 @@ func bindingToken(accountID string, binding JackBinding) BindingToken {
 	h := sha256.New()
 	h.Write(binding.Generation)
 	values := []string{accountID, binding.ServerID, binding.AccountName, binding.UserKID, binding.ServerKID, binding.Audience, binding.SSHServerID, binding.SSHAccount, binding.Era}
+	if binding.Direct() { // SSH-routed bindings keep the tokens they had
+		values = append(values, binding.URL)
+	}
 	h.Write(binding.Generation)
 	for _, value := range values {
 		var size [8]byte
@@ -290,12 +309,10 @@ func (d *Directory) setJackBinding(accountID string, binding JackBinding, sshSer
 	if sshServers == nil {
 		return ErrInvalid
 	}
-	accounts, ok := sshServers[binding.SSHServerID]
-	if !ok {
-		return ErrInvalid
-	}
-	if _, ok := accounts[binding.SSHAccount]; !ok {
-		return ErrInvalid
+	if !binding.Direct() {
+		if _, ok := sshServers[binding.SSHServerID][binding.SSHAccount]; !ok {
+			return ErrInvalid
+		}
 	}
 	if err := d.advanceAccountRevision(accountID); err != nil {
 		return err
@@ -345,8 +362,100 @@ func (d *Directory) advanceAccountRevision(accountID string) error {
 }
 
 func ValidateJackBinding(binding JackBinding) error {
-	if len(binding.Seed) != ed25519.SeedSize || len(binding.ServerKey) != ed25519.PublicKeySize || binding.UserKID != userKID(binding.Seed) || binding.ServerKID != kid(binding.ServerKey) || !validText(binding.Audience, 1, 256) || binding.Port < 1 || binding.Port > 65535 || binding.Era != "legacy" {
+	if len(binding.Seed) != ed25519.SeedSize || len(binding.ServerKey) != ed25519.PublicKeySize || binding.UserKID != userKID(binding.Seed) || binding.ServerKID != kid(binding.ServerKey) || !validText(binding.Audience, 1, 256) || binding.Era != "legacy" {
+		return ErrInvalid
+	}
+	if binding.Direct() && !validRoute(binding.URL, binding.Port, binding.SSHServerID, binding.SSHAccount) || !binding.Direct() && (binding.Port < 1 || binding.Port > 65535) {
 		return ErrInvalid
 	}
 	return nil
 }
+
+// Direct reports a binding that reaches its server at URL without SSH.
+func (b JackBinding) Direct() bool { return b.URL != "" }
+
+// Endpoint is the MCP address: the direct one, or the server's loopback
+// address on the far side of the SSH route.
+func (b JackBinding) Endpoint() string {
+	if b.Direct() {
+		return b.URL
+	}
+	return "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(b.Port)) + "/mcp"
+}
+
+// validRoute accepts exactly one of the two routes.
+func validRoute(address string, port int, sshServerID, sshAccount string) bool {
+	if address != "" {
+		return port == 0 && sshServerID == "" && sshAccount == "" && ValidJackURL(address)
+	}
+	return port >= 1 && port <= 65535 && validID(sshServerID) && namePattern.MatchString(sshAccount)
+}
+
+// ValidJackURL accepts https to any host, and http only to a literal loopback
+// address, because signed requests are not encrypted by themselves.
+func ValidJackURL(address string) bool {
+	if !validText(address, 1, 2048) {
+		return false
+	}
+	u, err := url.Parse(address)
+	if err != nil || u.String() != address || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Hostname() == "" || u.Path == "" {
+		return false
+	}
+	if text := u.Port(); text != "" {
+		if port, err := strconv.Atoi(text); err != nil || port < 1 || port > 65535 {
+			return false
+		}
+	}
+	switch u.Scheme {
+	case "https":
+		return true
+	case "http":
+		ip := net.ParseIP(u.Hostname())
+		return ip != nil && ip.IsLoopback()
+	}
+	return false
+}
+
+// JackSigner signs as the user key of one binding. The key has no getter.
+type JackSigner struct {
+	mu      sync.Mutex
+	private ed25519.PrivateKey
+	public  []byte
+	binding JackBinding // without the seed
+}
+
+// NewJackSigner copies what it needs; the caller keeps and clears binding.
+func NewJackSigner(binding JackBinding) (*JackSigner, error) {
+	if ValidateJackBinding(binding) != nil {
+		return nil, ErrInvalid
+	}
+	owned := ownJackBinding(binding)
+	private := ed25519.NewKeyFromSeed(owned.Seed)
+	clear(owned.Seed)
+	owned.Seed = nil
+	return &JackSigner{private: private, public: append([]byte(nil), private[ed25519.SeedSize:]...), binding: owned}, nil
+}
+
+// Binding describes the connection; it never contains the seed.
+func (s *JackSigner) Binding() JackBinding { return ownJackBinding(s.binding) }
+func (s *JackSigner) KID() string          { return s.binding.UserKID }
+func (s *JackSigner) PublicKey() []byte    { return append([]byte(nil), s.public...) }
+
+func (s *JackSigner) Sign(message []byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.private == nil {
+		return nil, ErrMissing
+	}
+	return ed25519.Sign(s.private, message), nil
+}
+
+func (s *JackSigner) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.private)
+	s.private = nil
+}
+
+func (s *JackSigner) String() string   { return "<private MCP-JACK signer>" }
+func (s *JackSigner) GoString() string { return s.String() }

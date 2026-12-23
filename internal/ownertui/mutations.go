@@ -312,6 +312,9 @@ func (m *Model) applyForm() tea.Cmd {
 	}
 }
 
+// AtRevision binds the next change to the revision its caller has read.
+func AtRevision(b Backend, revision uint64) Backend { return scopeBackend(b, revision, 0) }
+
 func scopeBackend(b Backend, revision, plan uint64) Backend {
 	if scoped, ok := b.(interface{ AtImportPlan(uint64, uint64) Backend }); ok {
 		return scoped.AtImportPlan(revision, plan)

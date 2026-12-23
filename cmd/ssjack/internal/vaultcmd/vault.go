@@ -136,6 +136,12 @@ func RunVaultCommand(ctx context.Context, path string, args []string) (int, erro
 		if err != nil {
 			return 1, err
 		}
+		if v.Version == 2 && !exists {
+			if err := v.AddProfile(name, updated); err != nil {
+				return 1, err
+			}
+			break
+		}
 		clear(target.PrivateKey)
 		clear(target.Password)
 		v.Targets[name] = updated
@@ -399,6 +405,29 @@ func writesVault(action string) bool {
 		return true
 	}
 	return false
+}
+
+// runInitEmpty creates an encrypted database without any SSH account.
+func runInitEmpty(ctx context.Context, path string) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 1, err
+	}
+	if err := keys.RequireNewPath(path); err != nil {
+		return 1, err
+	}
+	warnGitCheckout(os.Stderr, path)
+	secret, err := terminal.ConfirmedSecretFor("database secret")
+	if err != nil {
+		return 1, err
+	}
+	defer clear(secret)
+	v := vault.NewDirectory()
+	defer v.Close()
+	if err := vault.CreateWithRecords(ctx, path, v, secret); err != nil {
+		return 1, err
+	}
+	fmt.Fprintln(os.Stderr, "Created encrypted database without an SSH account. Add an mcp-jack key with ssjack jack.")
+	return 0, nil
 }
 
 // runInitProfile creates a new encrypted database and its first profile.

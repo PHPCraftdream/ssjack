@@ -27,6 +27,7 @@ type item struct {
 	// Set only for a signed mcp-jack account.
 	sshServer, sshAccount string
 	port                  int
+	direct                string // address of a signed account without SSH
 }
 
 type Model struct {
@@ -130,7 +131,11 @@ func (m *Model) View() tea.View {
 		return tea.NewView("MCP selection metadata unavailable.\n")
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "Select MCP connections for SSH profile %s\n", strconv.Quote(m.profile))
+	if m.profile == mcpdirectory.NoSSH {
+		out.WriteString("Select MCP connections for a session without SSH\n")
+	} else {
+		fmt.Fprintf(&out, "Select MCP connections for SSH profile %s\n", strconv.Quote(m.profile))
+	}
 	out.WriteString("Space toggles; choose Continue explicitly. Esc cancels without saving.\nChanged or disabled remembered choices are not preselected.\n\n")
 	window := 10
 	if m.height > 0 {
@@ -151,6 +156,9 @@ func (m *Model) View() tea.View {
 			state = " (disabled)"
 		}
 		route := strconv.Quote(entry.endpoint)
+		if entry.direct != "" {
+			route = fmt.Sprintf("signed mcp-jack at %s (endpoint %s is not contacted)", strconv.Quote(entry.direct), route)
+		}
 		if entry.port != 0 {
 			route = fmt.Sprintf("signed mcp-jack via SSH server %s account %s, gateway port %d (endpoint %s is not contacted)", strconv.Quote(entry.sshServer), strconv.Quote(entry.sshAccount), entry.port, route)
 		}

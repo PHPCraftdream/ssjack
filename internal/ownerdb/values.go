@@ -325,6 +325,17 @@ func (m *Manager) AgentAccountSSHAt(expected uint64, server, account string) (*s
 	return m.db.AgentAccountSSHAt(expected, server, account)
 }
 
+// MCPJackSignerAt returns the signing identity of one binding of the exact,
+// healthy, saved revision.
+func (m *Manager) MCPJackSignerAt(expected uint64, accountID string) (*mcpdirectory.JackSigner, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.closing || m.busy || m.db == nil || m.pending != nil || m.err != nil {
+		return nil, ErrPending
+	}
+	return m.db.MCPJackSignerAt(expected, accountID)
+}
+
 func (m *Manager) linkStore(ctx context.Context) error {
 	m.mu.Lock()
 	link := copyLink(m.linking)
