@@ -27,6 +27,7 @@ type field struct {
 }
 
 type form struct {
+	reading            bool // a hidden read is open; its result has not arrived
 	planID             uint64
 	revision           uint64
 	action             string

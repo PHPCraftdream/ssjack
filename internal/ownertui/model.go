@@ -399,6 +399,9 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.message = "Exit stopped: save or reconcile pending changes, then retry."
 		return m, nil
 	case secretReadMsg:
+		if msg.form != nil {
+			msg.form.reading = false
+		}
 		m.note(secretEvent(msg.err))
 		if errors.Is(msg.err, errSecretDrainFailed) {
 			clear(msg.value)
@@ -749,7 +752,8 @@ func (m *Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	m.traceKey(key)
-	if m.working {
+	// A key that outruns the result of a hidden read must not open another one.
+	if m.working || m.form != nil && m.form.reading {
 		return m, nil
 	}
 	if m.command != nil && (name == "ctrl+c" || name == "esc" || name == "escape" || (name == "left" && m.form == nil) || (name == "enter" && m.form != nil && m.form.focus == len(m.form.fields)+1)) {
@@ -806,6 +810,7 @@ func (m *Model) handleKey(key tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return m, m.applyForm()
 			} else if m.form.fields[m.form.focus].secret {
 				m.note("secret-start")
+				m.form.reading = true
 				return m, secretReadCommand(m.form, m.form.focus, m.form.fields[m.form.focus].limit, m.readSecret)
 			} else {
 				m.form.move(1)

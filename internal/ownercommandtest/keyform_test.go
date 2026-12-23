@@ -371,3 +371,19 @@ func TestCommandTraceCollapsesHiddenAndBusyInput(t *testing.T) {
 		t.Fatalf("trace = %q", got)
 	}
 }
+
+// A second Enter used to open a second hidden read, which then blocked the exit
+// requested by the first one.
+func TestKeysAreIgnoredUntilTheHiddenReadReturns(t *testing.T) {
+	b := fixture(t)
+	m := command(t, b, "add-account", "--server", "production", "--account", "second", "--login", "second", "--auth", "password")
+	focusOn(t, m, "Credential")
+	if key(m, tea.KeyEnter) == nil {
+		t.Fatal("Enter did not open the hidden read")
+	}
+	for _, code := range []rune{tea.KeyEnter, tea.KeyTab, tea.KeyEsc} {
+		if key(m, code) != nil || !strings.HasPrefix(selected(m), "Credential: ") {
+			t.Fatalf("key %d was handled while the hidden read was open", code)
+		}
+	}
+}
