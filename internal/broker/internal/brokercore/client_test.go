@@ -428,11 +428,14 @@ func TestCallDetachedBoundsWaitAndPreservesConnection(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		auth := wire.Auth{Version: 2, Session: strings.Repeat("5", 64), Token: strings.Repeat("6", 64)}
-		keeper, err := Listen(ctx, auth.Session, auth.Token, time.Minute, func(_ context.Context, req wire.Request) wire.Reply {
-			switch req.Operation {
-			case "slow":
-				time.Sleep(700 * time.Millisecond)
-			case "fast":
+		started, release := make(chan struct{}), make(chan struct{})
+		keeper, err := Listen(ctx, auth.Session, auth.Token, time.Minute, func(callCtx context.Context, req wire.Request) wire.Reply {
+			if req.Operation == "slow" {
+				close(started)
+				select {
+				case <-release:
+				case <-callCtx.Done():
+				}
 			}
 			return wire.Reply{OK: true, Data: req.Data}
 		})
@@ -451,7 +454,11 @@ func TestCallDetachedBoundsWaitAndPreservesConnection(t *testing.T) {
 
 		slowDone := make(chan error, 1)
 		go func() { slowDone <- client.Call(ctx, "slow", struct{}{}, nil) }()
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-started: // the slow call holds the connection
+		case <-ctx.Done():
+			t.Fatal("slow call did not reach the keeper")
+		}
 
 		shortCtx, shortCancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer shortCancel()
@@ -459,6 +466,7 @@ func TestCallDetachedBoundsWaitAndPreservesConnection(t *testing.T) {
 		if err := client.CallDetached(shortCtx, "fast", struct{}{}, &out); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("CallDetached error = %v, want context.DeadlineExceeded", err)
 		}
+		close(release)
 		if err := <-slowDone; err != nil {
 			t.Fatalf("slow Call = %v", err)
 		}

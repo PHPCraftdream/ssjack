@@ -347,7 +347,9 @@ func TestEnrollmentCancellationAfterDispatchIsUncertain(t *testing.T) {
 
 	select {
 	case <-f.requestReceived:
-	case <-time.After(250 * time.Millisecond):
+	case got := <-resultCh:
+		t.Fatalf("enrollment ended before its request arrived: %v", got.err)
+	case <-time.After(30 * time.Second): // a loaded machine needs time for the SSH handshake
 		t.Fatal("request body was not fully received")
 	}
 	cancel()

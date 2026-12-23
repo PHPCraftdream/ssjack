@@ -58,11 +58,19 @@ func RequireClass(t *testing.T, err error, class transfercore.Class, secrets ...
 	}
 }
 
-// RequireNoPath fatals unless os.Lstat reports the path does not exist.
+// RequireNoPath fatals unless the directory of path has no such entry. It reads
+// the directory because Windows 10 reports device names such as CON as existing
+// in every directory.
 func RequireNoPath(t *testing.T, path string) {
 	t.Helper()
-	if _, err := os.Lstat(path); err == nil || !os.IsNotExist(err) {
-		t.Fatalf("path unexpectedly exists: %s", path)
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.EqualFold(entry.Name(), filepath.Base(path)) {
+			t.Fatalf("path unexpectedly exists: %s", path)
+		}
 	}
 }
 

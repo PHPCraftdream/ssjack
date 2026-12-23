@@ -31,7 +31,12 @@ func relative(root *os.File, name string, directory, create, writable bool) (*os
 	}
 	access := uint32(windows.GENERIC_READ | windows.SYNCHRONIZE | windows.READ_CONTROL)
 	if create || writable {
-		access |= windows.GENERIC_WRITE | windows.DELETE
+		access |= windows.GENERIC_WRITE
+		// Windows 10 refuses renames and links inside a directory that is open
+		// with DELETE access, and no caller deletes through a directory handle.
+		if !directory {
+			access |= windows.DELETE
+		}
 	}
 	options := uint32(windows.FILE_SYNCHRONOUS_IO_NONALERT | windows.FILE_OPEN_REPARSE_POINT)
 	fileAttributes := uint32(windows.FILE_ATTRIBUTE_NORMAL)
