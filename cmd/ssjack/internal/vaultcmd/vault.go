@@ -206,7 +206,7 @@ func credentialField(prompt, previous string, editing bool) (string, error) {
 // offerCopyRemoval lists the automatic copies of a database after a secret
 // change and deletes them only after an exact DELETE. Without input they stay.
 func offerCopyRemoval(ctx context.Context, output io.Writer, path string, journal *vault.RotationJournal, input func(string) ([]byte, error)) error {
-	fmt.Fprintln(output, "If the previous secret may be compromised, changing it is not enough: replace the SSH keys and passwords, proxy and remote MCP credentials, and the application-store passphrase (this needs a new store).")
+	fmt.Fprintln(output, "If the previous secret may be compromised, changing it is not enough: replace the SSH keys and passwords, proxy and remote MCP credentials, mcp-jack keys and secrets.")
 	copies, err := vault.ListCopies(path)
 	if err != nil {
 		fmt.Fprintln(output, "Could not list older copies next to the database; inspect that directory yourself.")

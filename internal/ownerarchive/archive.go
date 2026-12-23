@@ -13,10 +13,9 @@ import (
 
 	"github.com/ktav-lang/golang/pure"
 
-	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreref"
 	"github.com/PHPCraftdream/ssjack/internal/keyfile"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
+	"github.com/PHPCraftdream/ssjack/internal/secretref"
 )
 
 var ErrArchive = errors.New("invalid or incomplete owner export")
@@ -93,7 +92,7 @@ func parseDatabase(database []byte) (map[string]string, bool, error) {
 		if stored && binding.Ref == "" {
 			continue
 		}
-		if _, err := appstoreplaceholder.Parse([]byte(binding.Ref)); err != nil {
+		if _, err := secretref.Parse([]byte(binding.Ref)); err != nil {
 			return nil, false, ErrArchive
 		}
 		refs[id] = binding.Ref
@@ -106,11 +105,13 @@ func validID(id string) bool {
 	return err == nil && len(decoded) == 16 && hex.EncodeToString(decoded) == id && id != "00000000000000000000000000000000"
 }
 
-func (a *Archive) Add(alias string, reference appstoreref.Ref, value []byte) error {
+// Add gives the value of a secret that is a reference, as in archives of
+// earlier versions. New archives hold the values inside their database.
+func (a *Archive) Add(alias string, reference secretref.Ref, value []byte) error {
 	if a == nil || a.closed || len(value) > 16384 {
 		return ErrArchive
 	}
-	encoded, err := appstoreplaceholder.Encode(reference)
+	encoded, err := secretref.Encode(reference)
 	if err != nil || a.refs[alias] != string(encoded) {
 		return ErrArchive
 	}

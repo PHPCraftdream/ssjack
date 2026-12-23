@@ -35,10 +35,6 @@ type Backend interface {
 	ApproveApplication(ownerpacket.ApprovalChange) error
 	RevokeApplication(ownerpacket.ApprovalChange) error
 	Submit(vault.OwnerChange) error
-	Link(string, []byte) error
-	Reconcile() error
-	ResumeDraft() error
-	CancelDraft() error
 	RetryDatabase() error
 	Export(ownerdb.ExportRequest) error
 	Flush(context.Context) error
@@ -402,7 +398,7 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			return m, tea.Quit
 		}
-		m.message = "Exit stopped: save or reconcile pending changes, then retry."
+		m.message = "Exit stopped: save pending changes, then retry."
 		return m, nil
 	case secretReadMsg:
 		if msg.form != nil {
@@ -962,11 +958,9 @@ func (m *Model) View() tea.View {
 	case !m.ready:
 		out.WriteString("Persistence: loading metadata\n")
 	case m.status.Database.Err != nil || m.status.Err != nil:
-		out.WriteString("Persistence: ERROR — use Pending change to retry or reconcile.\n")
+		out.WriteString("Persistence: ERROR — use Pending change to retry.\n")
 	case m.status.Busy || m.status.Database.Pending:
 		out.WriteString("Persistence: saving\n")
-	case m.status.Pending:
-		out.WriteString("Persistence: pending owner decision; no automatic replay\n")
 	default:
 		out.WriteString("Persistence: saved\n")
 	}

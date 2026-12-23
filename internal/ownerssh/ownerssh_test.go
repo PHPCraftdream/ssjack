@@ -146,7 +146,6 @@ func TestOpenMaterialRejectsUnhealthySnapshots(t *testing.T) {
 		{name: "database pending", change: func(s *ownerdb.Snapshot) { s.Status.Database.Pending = true }},
 		{name: "database failed", change: func(s *ownerdb.Snapshot) { s.Status.Database.Err = errors.New("synthetic save failure") }},
 		{name: "owner busy", change: func(s *ownerdb.Snapshot) { s.Status.Busy = true }},
-		{name: "owner pending", change: func(s *ownerdb.Snapshot) { s.Status.Pending = true }},
 		{name: "owner failed", change: func(s *ownerdb.Snapshot) { s.Status.Err = errors.New("synthetic owner failure") }},
 		{name: "missing cipher digest", change: func(s *ownerdb.Snapshot) { s.CipherDigest = [32]byte{} }},
 	}

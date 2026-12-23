@@ -93,19 +93,6 @@ func pid(command *exec.Cmd) int {
 	return command.Process.Pid
 }
 
-// ExecDiag prints failure-only evidence for a finished exec-based child:
-// command name, pid, exit status/signal, output size, digest and a 16 KiB
-// tail of the captured output.
-func ExecDiag(t *testing.T, what string, command *exec.Cmd, output []byte, err error) {
-	t.Helper()
-	if err == nil {
-		return
-	}
-	t.Logf("child evidence: what=%s name=%s pid=%d exit=%v output-bytes=%d digest=%s\noutput tail:%s",
-		what, commandName(command), pid(command), err, len(output),
-		flakediag.Short(output), flakediag.Tail(string(output), 16*1024))
-}
-
 // ProcessOnFailure registers failure-only evidence for a spawned child:
 // command name, pid, start time, elapsed time, exit status once reaped and a
 // 16 KiB tail of the recorded output plus a goroutine dump. Passing runs add

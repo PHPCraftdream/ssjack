@@ -62,27 +62,11 @@ func TestCredentialCommandsRequireInteractiveSecret(t *testing.T) {
 	}
 }
 
-func TestAppstoreCommandRoutingAndUsage(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		args []string
-		want string
-	}{
-		{"no operation", nil, "usage: ssjack appstore setup DIR | put DIR | inspect DIR | unlock [--text-mode hydrate|reverse --text-fd FD] HARNESS [ARGS...]"},
-		{"setup arity", []string{"setup"}, "usage: ssjack appstore setup DIR"},
-		{"setup extra argument", []string{"setup", "dir", "extra"}, "usage: ssjack appstore setup DIR"},
-		{"put arity", []string{"put"}, "usage: ssjack appstore put DIR"},
-		{"put extra argument", []string{"put", "dir", "extra"}, "usage: ssjack appstore put DIR"},
-		{"inspect arity", []string{"inspect"}, "usage: ssjack appstore inspect DIR"},
-		{"inspect extra argument", []string{"inspect", "dir", "extra"}, "usage: ssjack appstore inspect DIR"},
-		{"unlock arity", []string{"unlock"}, "usage: ssjack appstore unlock [--text-mode hydrate|reverse --text-fd FD] HARNESS [ARGS...]"},
-		{"unknown operation", []string{"unknown"}, "usage: ssjack appstore setup DIR | put DIR | inspect DIR | unlock [--text-mode hydrate|reverse --text-fd FD] HARNESS [ARGS...]"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			code, err := cli.Run(context.Background(), append([]string{"appstore"}, tc.args...))
-			if code == 0 || err == nil || err.Error() != tc.want {
-				t.Fatalf("cli.Run appstore %v = %d, %v; want usage %q", tc.args, code, err, tc.want)
-			}
-		})
+func TestCommandsOfTheRemovedStoreSaySo(t *testing.T) {
+	for _, args := range [][]string{{"appstore"}, {"appstore", "put", "dir"}, {"text-adapter", "serve", "grant", "program"}} {
+		code, err := cli.Run(context.Background(), args)
+		if code == 0 || err == nil || !strings.Contains(err.Error(), "ssjack help cred") {
+			t.Fatalf("%v = %d, %v", args, code, err)
+		}
 	}
 }

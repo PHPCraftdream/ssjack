@@ -6,38 +6,6 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
 
-func Link(link *vault.OwnerStore) *vault.OwnerStore {
-	if link == nil {
-		return nil
-	}
-	copy := *link
-	copy.Master = append([]byte(nil), link.Master...)
-	copy.Pending = Intent(link.Pending)
-	return &copy
-}
-
-func ClearLink(link *vault.OwnerStore) {
-	if link != nil {
-		clear(link.Master)
-		if link.Pending != nil {
-			clear(link.Pending.Change.Value)
-		}
-	}
-}
-
-func Intent(pending *vault.OwnerIntent) *vault.OwnerIntent {
-	if pending == nil {
-		return nil
-	}
-	copy := *pending
-	copy.Change.Value = append([]byte{}, pending.Change.Value...)
-	copy.Versions = make(map[string]string, len(pending.Versions))
-	for object, version := range pending.Versions {
-		copy.Versions[object] = version
-	}
-	return &copy
-}
-
 func cloneMCP(metadata mcpdirectory.Metadata) mcpdirectory.Metadata {
 	out := mcpdirectory.Metadata{}
 	if metadata.Servers != nil {

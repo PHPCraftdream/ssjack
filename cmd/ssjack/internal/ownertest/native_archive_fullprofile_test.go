@@ -246,7 +246,7 @@ func nativeArchiveApply(value string) []byte {
 	return append([]byte(value), '\t', '\r')
 }
 
-// The import tools of the model work on a real database with a linked store.
+// The import tools of the model work on a real database.
 func TestVaultCredentialImportFullProfile(t *testing.T) {
 	flakediag.Begin(t)
 	if os.Getenv("SSJACK_TEST_FULL_KDF") != "1" {
@@ -283,7 +283,7 @@ func TestVaultCredentialImportFullProfile(t *testing.T) {
 			found++
 		}
 	}
-	if status := control.Backend().Status(); found != 2 || status.Pending || status.Err != nil || status.Database.Pending || status.Database.Err != nil {
+	if status := control.Backend().Status(); found != 2 || status.Err != nil || status.Database.Pending || status.Database.Err != nil {
 		t.Fatalf("secrets=%d status=%+v", found, status)
 	}
 	nativeArchiveMust(t, control.Close(ctx))
@@ -483,9 +483,6 @@ func verifyNativeArchive(t nativeKeeperReporter, ctx context.Context, path strin
 		t.Fatal("native archive database parse failed")
 	}
 	defer selected.Close()
-	if selected.OwnerStore != nil {
-		t.Fatal("native archive included the master link")
-	}
 	if len(selected.Servers) != 1 {
 		t.Fatal("native archive server count changed")
 	}
@@ -557,9 +554,6 @@ func verifyNativeMCPOnlyArchive(t nativeKeeperReporter, ctx context.Context, pat
 		t.Fatal("native archive database parse failed")
 	}
 	defer selected.Close()
-	if selected.OwnerStore != nil {
-		t.Fatal("native MCP-only archive included the master link")
-	}
 	if len(selected.Servers) != 0 {
 		t.Fatal("native MCP-only archive included SSH servers")
 	}

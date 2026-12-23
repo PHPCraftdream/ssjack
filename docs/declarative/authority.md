@@ -6,7 +6,7 @@ The source contains an isolated Linux/amd64 synthetic-metadata slice and privile
 
 ## Fixed authority
 
-`internal/declarativeauthority` uses fixed paths: registry `/etc/ssjack/declarative`, executable `/usr/libexec/ssjack-synthetic-driver`, and synthetic metadata state `/var/lib/ssjack/synthetic`. These paths are not caller-configurable. The authority marker explicitly scopes grants to synthetic metadata and says no secret release. Grants bind an exact canonical app-store placeholder, recipient effective UID, installed executable SHA-256, fixed target and schema IDs/digests, purpose, policy revision, and finite RFC3339 expiry (at most 30 days).
+`internal/declarativeauthority` uses fixed paths: registry `/etc/ssjack/declarative`, executable `/usr/libexec/ssjack-synthetic-driver`, and synthetic metadata state `/var/lib/ssjack/synthetic`. These paths are not caller-configurable. The authority marker explicitly scopes grants to synthetic metadata and says no secret release. Grants bind an exact canonical placeholder, recipient effective UID, installed executable SHA-256, fixed target and schema IDs/digests, purpose, policy revision, and finite RFC3339 expiry (at most 30 days).
 
 On Linux/amd64, `ssjack declarative setup`, `register`, and `revoke` are root-only interactive operations. They refuse inherited broker/bootstrap credentials. Setup requires a typed scope phrase; registration asks the administrator to inspect and confirm the exact reference and independently compare the installed executable digest, fixed schema contract, recipient UID, expiry, and final scope phrase. Revoke requires the exact reference twice. These prompts are source behavior, not proof that the operator is an independently authenticated person or that a trusted installation channel exists. Do not launch these administrative commands from a model-controlled session. No installation, enrollment, schema distribution, or production trust bootstrap is implemented by these commands.
 
@@ -22,7 +22,7 @@ The fixture's metadata file has a lock and atomic replacement, but it is writabl
 
 ## Secret and trust non-goals
 
-Placeholder bytes are metadata references only. There is no resolver, secret hydration, credential release, Nix/OpenClaw/registered-application integration, native configuration update, argv/environment injection, or proof that consuming applications receive a secret. This metadata surface releases no secrets, and a successful metadata operation grants no delivery authority. The separately registered fixed synthetic delivery and text-adapter paths have their own contracts; see [store entry](../application-store/ENTRY.md). Human verification of driver provenance and intended resource behavior must occur outside any model-controlled session.
+Placeholder bytes are metadata references only. There is no resolver, secret hydration, credential release, Nix/OpenClaw/registered-application integration, native configuration update, argv/environment injection, or proof that consuming applications receive a secret. This metadata surface releases no secrets. Human verification of driver provenance and intended resource behavior must occur outside any model-controlled session.
 
 ## Authored public acceptance
 

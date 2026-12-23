@@ -37,7 +37,7 @@ func (s *session) read() (directory, error) {
 	}
 	metadata, err := backend.Metadata()
 	status := backend.Status()
-	if err != nil || status.Err != nil || status.Pending || status.Busy || status.Database.Err != nil || status.Database.Pending ||
+	if err != nil || status.Err != nil || status.Busy || status.Database.Err != nil || status.Database.Pending ||
 		status.Database.SavedRevision != status.Database.Revision {
 		return directory{}, errors.New("the database is busy or has a pending change; see ssjack owner pending")
 	}

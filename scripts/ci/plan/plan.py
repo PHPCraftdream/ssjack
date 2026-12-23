@@ -16,7 +16,7 @@ CLI_ROOT = "cmd/ssjack"
 
 def cli_family(directory):
     """The facade and every relocated package under it; never a prefix match
-    such as cmd/ssjack-lab."""
+    such as cmd/ssjack-other."""
     return directory == CLI_ROOT or directory.startswith(CLI_ROOT + "/")
 
 
@@ -143,7 +143,6 @@ def main():
     parser.add_argument("--base", default="")
     parser.add_argument("--head", default="HEAD")
     parser.add_argument("--output", required=True)
-    parser.add_argument("--overlay", default="")
     args = parser.parse_args()
     output = Path(args.output)
     if args.mode == "plan":
@@ -155,7 +154,7 @@ def main():
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
                 stream.write("installers=" + str(plan["installers"]).lower() + "\n")
-                stream.write("appstorecli=" + str("./cmd/ssjack" in plan["packages"]).lower() + "\n")
+                stream.write("cli=" + str("./cmd/ssjack" in plan["packages"]).lower() + "\n")
                 stream.write("declarative=" + str("./internal/declarativeslice" in plan["packages"]).lower() + "\n")
                 stream.write("nativeowner=" + str("./internal/nativeownercheck" in plan["packages"]).lower() + "\n")
     else:
@@ -179,8 +178,6 @@ def main():
                     text=True, check=False)
                 raise RuntimeError("Go formatting differs:\n" + formatted + diff.stdout)
         command = ["go", "test", "-mod=readonly", "-count=1", "-timeout=180s"]
-        if args.overlay:
-            command += ["-overlay", args.overlay]
         if os.environ.get("RUNNER_OS") == "Linux":
             command.append("-race")
         subprocess.run(command + packages, check=True)

@@ -3,7 +3,6 @@ package ownerdb
 import (
 	"cmp"
 	"context"
-	"encoding/hex"
 	"errors"
 	"runtime"
 	"slices"
@@ -11,21 +10,11 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/PHPCraftdream/ssjack/internal/appstorecrypto"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
 	"github.com/PHPCraftdream/ssjack/internal/credentialimport"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
-	"github.com/PHPCraftdream/ssjack/internal/ownerclone"
-	"github.com/PHPCraftdream/ssjack/internal/ownerresource"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
-
-type resources = ownerresource.Resources
-
-func openResources(ctx context.Context, link *vault.OwnerStore) (*resources, error) {
-	return ownerresource.Open(ctx, link)
-}
 
 type ExportRequest struct {
 	Selection             vault.ExportSelection
@@ -54,7 +43,7 @@ func (m *Manager) export(expected *uint64, request ExportRequest) error {
 	owned.Selection.RemoteMCP = append([]mcpdirectory.Binding(nil), request.Selection.RemoteMCP...)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.closing || m.busy || m.pending != nil || m.err != nil || m.db == nil || m.jobs == nil || m.rotationBlocksMutation() {
+	if m.closed || m.closing || m.busy || m.err != nil || m.db == nil || m.jobs == nil || m.rotationBlocksMutation() {
 		return ErrPending
 	}
 	if len(owned.Selection.RemoteMCP) != 0 {
@@ -80,96 +69,10 @@ func (m *Manager) exportArchive(ctx context.Context, request ExportRequest) erro
 		return err
 	}
 	defer plan.Close()
-	if len(plan.Bindings()) != 0 {
-		if m.link == nil {
-			return errors.New("selected values require the linked owner store")
-		}
-		if m.resources == nil {
-			m.resources, err = openResources(ctx, m.link)
-			if err != nil {
-				return err
-			}
-		}
-		if m.resources.Editor() != nil {
-			m.resources.ResetEditor()
-		}
-		if err := m.resources.OpenEditor(ctx); err != nil {
-			return err
-		}
-		defer func() { m.resources.ResetEditor() }()
-		if err := m.resources.Check(); err != nil {
-			return err
-		}
-		if err := m.resources.Editor().AppendOwnerExport(ctx, plan); err != nil {
-			return err
-		}
-		if err := m.resources.Check(); err != nil {
-			return err
-		}
-	}
 	if request.PlaintextConfirmation == "" {
 		return plan.WriteEncrypted(ctx, request.Destination)
 	}
 	return plan.WritePlaintext(ctx, request.Destination, request.PlaintextConfirmation)
-}
-
-var errAliasOnly = errors.New("remove only the shared secret binding")
-
-func (m *Manager) applyValue(change vault.OwnerChange) (string, error) {
-	if change.Action == "add" {
-		id, err := m.resources.Editor().Add(change.MediaType, change.Value)
-		return hex.EncodeToString(id[:]), err
-	}
-	previous, err := appstoreplaceholder.Parse([]byte(change.PreviousReference))
-	if err != nil {
-		return "", err
-	}
-	object := previous.ObjectID()
-	found := false
-	for _, metadata := range m.resources.Editor().Objects() {
-		if metadata.ObjectID == object {
-			if metadata.Reference != previous || metadata.Pending {
-				return "", appstorecrypto.ErrOwnerChanged
-			}
-			found = true
-		}
-	}
-	if !found {
-		return "", appstorecrypto.ErrOwnerChanged
-	}
-	metadata, err := m.db.Metadata()
-	if err != nil {
-		return "", err
-	}
-	shared := false
-	for aliasID, alias := range metadata.Secrets {
-		if aliasID == change.AliasID || alias.Ref == "" {
-			continue
-		}
-		reference, err := appstoreplaceholder.Parse([]byte(alias.Ref))
-		if err != nil {
-			return "", err
-		}
-		if reference.StoreID() == previous.StoreID() && reference.ObjectID() == object {
-			shared = true
-		}
-	}
-	switch change.Action {
-	case "update":
-		if shared {
-			id, err := m.resources.Editor().Add(change.MediaType, change.Value)
-			return hex.EncodeToString(id[:]), err
-		}
-		err = m.resources.Editor().Update(object, change.Value)
-	case "remove":
-		if shared {
-			return "", errAliasOnly
-		}
-		err = m.resources.Editor().Remove(object)
-	default:
-		return "", errors.New("unsupported owner value change")
-	}
-	return hex.EncodeToString(object[:]), err
 }
 
 type ImportPhase string
@@ -251,7 +154,7 @@ func (m *Manager) inspectImportRequest(expected *uint64, path string, password [
 		clear(owned)
 		return ErrPending
 	}
-	if m.closed || m.closing || m.busy || m.pending != nil || m.err != nil || m.db == nil || m.jobs == nil || m.rotationBlocksMutation() || m.importSequence == ^uint64(0) {
+	if m.closed || m.closing || m.busy || m.err != nil || m.db == nil || m.jobs == nil || m.rotationBlocksMutation() || m.importSequence == ^uint64(0) {
 		clear(owned)
 		return ErrPending
 	}
@@ -310,7 +213,7 @@ func (m *Manager) HumanSSHAt(expected uint64, server, account string) (*ssh.Clie
 func (m *Manager) AgentAccountSSHAt(expected uint64, server, account string) (*ssh.ClientConfig, string, []ssh.PublicKey, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.closing || m.busy || m.db == nil || m.pending != nil || m.err != nil {
+	if m.closed || m.closing || m.busy || m.db == nil || m.err != nil {
 		return nil, "", nil, ErrPending
 	}
 	status := m.db.Status()
@@ -325,45 +228,10 @@ func (m *Manager) AgentAccountSSHAt(expected uint64, server, account string) (*s
 func (m *Manager) MCPJackSignerAt(expected uint64, accountID string) (*mcpdirectory.JackSigner, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.closing || m.busy || m.db == nil || m.pending != nil || m.err != nil {
+	if m.closed || m.closing || m.busy || m.db == nil || m.err != nil {
 		return nil, ErrPending
 	}
 	return m.db.MCPJackSignerAt(expected, accountID)
-}
-
-func (m *Manager) linkStore(ctx context.Context) error {
-	m.mu.Lock()
-	link := copyLink(m.linking)
-	m.mu.Unlock()
-	if link == nil {
-		return ErrPending
-	}
-	defer clearLink(link)
-	// A retry goes through Link again, so no outcome keeps the staged material.
-	defer func() {
-		m.mu.Lock()
-		clearLink(m.linking)
-		m.linking = nil
-		m.mu.Unlock()
-	}()
-	resource, err := openResources(ctx, link)
-	if err != nil {
-		return err
-	}
-	retained := false
-	defer func() {
-		if !retained {
-			resource.Close()
-		}
-	}()
-	if err := m.db.Apply(func(v *vault.Vault) error { return v.LinkOwnerStore(*link) }); err != nil {
-		return err
-	}
-	m.mu.Lock()
-	m.link = copyLink(link)
-	m.mu.Unlock()
-	m.resources, retained = resource, true
-	return syncDatabase(ctx, m.path, m.db)
 }
 
 // importConflicts must be called with m.mu held; the staged plan is read-only
@@ -413,7 +281,7 @@ func (m *Manager) confirmImport(expected, plan *uint64) error {
 	if plan != nil && (*plan == 0 || *plan != m.imp.planID) {
 		return ErrPending
 	}
-	if m.closed || m.closing || m.busy || m.pending != nil || m.err != nil || m.db == nil || m.jobs == nil || m.imp.phase != ImportStaged || m.imp.staged == nil || m.rotationBlocksMutation() {
+	if m.closed || m.closing || m.busy || m.err != nil || m.db == nil || m.jobs == nil || m.imp.phase != ImportStaged || m.imp.staged == nil || m.rotationBlocksMutation() {
 		return ErrPending
 	}
 	conflicts, err := m.importConflicts()
@@ -432,9 +300,8 @@ func (m *Manager) confirmImport(expected, plan *uint64) error {
 	})
 }
 
-// ResumeImport continues a partial import after any pending owner intent was
-// resolved through ResumeDraft, Reconcile or CancelDraft. It is also the
-// recovery path out of an import-originated m.err.
+// ResumeImport continues a partial import and is the recovery path out of an
+// import-originated m.err.
 func (m *Manager) ResumeImport() error                  { return m.resumeImport(nil, nil) }
 func (m *Manager) ResumeImportAt(expected uint64) error { return m.resumeImport(&expected, nil) }
 func (m *Manager) resumeImport(expected, plan *uint64) error {
@@ -443,7 +310,7 @@ func (m *Manager) resumeImport(expected, plan *uint64) error {
 	if plan != nil && (*plan == 0 || *plan != m.imp.planID) {
 		return ErrPending
 	}
-	if m.closed || m.closing || m.busy || m.pending != nil || m.db == nil || m.jobs == nil || m.imp.phase != ImportPartial || m.imp.staged == nil || m.rotationBlocksMutation() {
+	if m.closed || m.closing || m.busy || m.db == nil || m.jobs == nil || m.imp.phase != ImportPartial || m.imp.staged == nil || m.rotationBlocksMutation() {
 		return ErrPending
 	}
 	return m.admit(expected, func() error {
@@ -485,7 +352,7 @@ func (m *Manager) abortImportLocked() error {
 		if m.busy {
 			return ErrPending // a job is still settling its final state
 		}
-		if m.imp.phase == ImportPartial && m.imp.errOwned && m.pending == nil {
+		if m.imp.phase == ImportPartial && m.imp.errOwned {
 			m.err, m.imp.errOwned = nil, false
 		}
 		m.imp.reset()
@@ -494,8 +361,6 @@ func (m *Manager) abortImportLocked() error {
 	}
 	return nil
 }
-
-func copyIntent(pending *vault.OwnerIntent) *vault.OwnerIntent { return ownerclone.Intent(pending) }
 
 // HumanSSH is the only credential path out of the manager: a host-pin verified
 // client configuration for one human-permitted account, never raw bytes.
@@ -506,23 +371,6 @@ func (m *Manager) HumanSSH(serverID, account string) (*ssh.ClientConfig, string,
 		return nil, "", ErrPending
 	}
 	return m.db.HumanSSH(serverID, account)
-}
-
-// ServeText admits one fixed-grant consumer inside this keeper's installation.
-func (m *Manager) ServeText(ctx context.Context, request ownerresource.TextRequest) (*ownerresource.Consumer, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if ctx == nil || ctx.Err() != nil || m.closed || m.closing || m.busy || m.pending != nil || m.err != nil || m.link == nil || m.imp.owns() {
-		return nil, ErrPending
-	}
-	if m.resources == nil {
-		resource, err := openResources(ctx, m.link)
-		if err != nil {
-			return nil, err
-		}
-		m.resources = resource
-	}
-	return m.resources.ServeText(ctx, request)
 }
 
 // ExportCredentialAt returns one credential for an export the owner asked for.
@@ -572,17 +420,6 @@ func (m *Manager) SecretKeys(profiles []string) (credentialimport.KeysOutput, er
 	return output, nil
 }
 
-// storeReferences leaves out the secrets whose value is in the database.
-func storeReferences(secrets map[string]vault.SecretBinding) map[string]vault.SecretBinding {
-	linked := make(map[string]vault.SecretBinding)
-	for id, secret := range secrets {
-		if secret.Ref != "" {
-			linked[id] = secret
-		}
-	}
-	return linked
-}
-
 // OutputGuard admits a private model-job capability, never an owner RPC value.
 // History covers admitted snapshots; startup must seed before frozen consumers.
 func (m *Manager) OutputGuard(ctx context.Context) (*outputguard.Snapshot, error) {
@@ -591,10 +428,10 @@ func (m *Manager) OutputGuard(ctx context.Context) (*outputguard.Snapshot, error
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.closing || m.busy || m.pending != nil || m.err != nil || m.db == nil || m.imp.owns() {
+	if m.closed || m.closing || m.busy || m.err != nil || m.db == nil || m.imp.owns() {
 		return nil, outputguard.ErrGuard
 	}
-	metadata, status, digest, err := m.db.MetadataSnapshot()
+	_, status, digest, err := m.db.MetadataSnapshot()
 	if err != nil || status.Err != nil || status.Pending || status.Revision != status.SavedRevision || digest == ([32]byte{}) {
 		return nil, outputguard.ErrGuard
 	}
@@ -605,30 +442,6 @@ func (m *Manager) OutputGuard(ctx context.Context) (*outputguard.Snapshot, error
 	candidate, err := m.db.OutputGuardAt(status.Revision, digest)
 	if err != nil {
 		return nil, outputguard.ErrGuard
-	}
-	linked := storeReferences(metadata.Secrets)
-	if m.link == nil && len(linked) != 0 {
-		return nil, outputguard.ErrGuard
-	}
-	if len(linked) != 0 {
-		if m.resources == nil {
-			resource, err := openResources(ctx, m.link)
-			if err != nil {
-				return nil, outputguard.ErrGuard
-			}
-			m.resources = resource
-		}
-		if m.resources.OpenEditor(ctx) != nil {
-			return nil, outputguard.ErrGuard
-		}
-		values, err := m.resources.Editor().OutputGuard(ctx, linked)
-		if err != nil {
-			return nil, outputguard.ErrGuard
-		}
-		candidate, err = outputguard.Union(candidate, values)
-		if err != nil || m.resources.Check() != nil {
-			return nil, outputguard.ErrGuard
-		}
 	}
 	if m.guardHistory != nil {
 		candidate, err = outputguard.Union(m.guardHistory, candidate)
@@ -652,7 +465,7 @@ func (m *Manager) OutputGuard(ctx context.Context) (*outputguard.Snapshot, error
 func (m *Manager) RememberRemoteMCPAt(ctx context.Context, expected uint64, digest [32]byte, profile string, selected []mcpdirectory.Binding) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if ctx == nil || ctx.Err() != nil || m.closed || m.closing || m.busy || m.pending != nil || m.err != nil || m.db == nil || m.imp.owns() || m.rotationBlocksMutation() {
+	if ctx == nil || ctx.Err() != nil || m.closed || m.closing || m.busy || m.err != nil || m.db == nil || m.imp.owns() || m.rotationBlocksMutation() {
 		return ErrPending
 	}
 	actual, err := cipherDigest(m.path)

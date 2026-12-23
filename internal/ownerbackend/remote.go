@@ -101,8 +101,6 @@ func (b *Remote) mutate(command ownerpacket.Command) error {
 func helperPaths(command *ownerpacket.Command) error {
 	var path *string
 	switch {
-	case command.Link != nil:
-		path = &command.Link.Directory
 	case command.Export != nil:
 		path = &command.Export.Destination
 	case command.Inspect != nil:
@@ -174,7 +172,7 @@ func (b *Remote) RevokeApplication(change ownerpacket.ApprovalChange) error {
 func (b *Remote) Submit(change vault.OwnerChange) error {
 	return b.mutate(ownerpacket.Command{Operation: "secret", Secret: &ownerpacket.SecretChange{
 		Action: change.Action, AliasID: change.AliasID, Name: change.Name, ServerID: change.ServerID,
-		ObjectID: change.ObjectID, PreviousReference: change.PreviousReference, MediaType: change.MediaType, Value: change.Value,
+		PreviousReference: change.PreviousReference, Value: change.Value,
 	}})
 }
 
@@ -203,9 +201,6 @@ func (b *Remote) RemoveMCPJackBinding(accountID string, token mcpdirectory.Bindi
 	return b.mutateJackBinding("jack-binding-remove", "remove", accountID, mcpdirectory.JackBinding{}, token.Encode())
 }
 
-func (b *Remote) Link(directory string, master []byte) error {
-	return b.mutate(ownerpacket.Command{Operation: "link", Link: &ownerpacket.Link{Directory: directory, Master: master}})
-}
 func (b *Remote) Export(request ownerdb.ExportRequest) error {
 	return b.mutate(ownerpacket.Command{Operation: "export", Export: &ownerpacket.Export{
 		Servers: request.Selection.Servers, RemoteMCP: append([]mcpdirectory.Binding(nil), request.Selection.RemoteMCP...), Global: request.Selection.GlobalSecrets,
@@ -224,9 +219,6 @@ func (b *Remote) recover(action string) error {
 func (b *Remote) ResumeImport() error  { return b.recover("resume-import") }
 func (b *Remote) AbortImport() error   { return b.recover("abort-import") }
 func (b *Remote) RetryDatabase() error { return b.recover("retry-db") }
-func (b *Remote) Reconcile() error     { return b.recover("reconcile") }
-func (b *Remote) ResumeDraft() error   { return b.recover("resume-draft") }
-func (b *Remote) CancelDraft() error   { return b.recover("cancel-draft") }
 
 func (b *Remote) Flush(ctx context.Context) error {
 	bounded, cancel := context.WithTimeout(b.ctx, time.Minute)

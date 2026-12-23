@@ -72,14 +72,10 @@ func NewRegistryForDescriptorWithConfirm(client *broker.Client, descriptor broke
 	if err := broker.ValidateDescriptor(descriptor); err != nil {
 		return nil, err
 	}
-	if descriptor.Mode == broker.ModeDeclarative && (descriptor.Protocol == broker.SyntheticProtocol || descriptor.Protocol == broker.DeliveryProtocol) {
+	if descriptor.Mode == broker.ModeDeclarative && descriptor.Protocol == broker.SyntheticProtocol {
 		server := mcp.NewServer(&mcp.Implementation{Name: "ssjack", Version: buildinfo.Version}, nil)
 		planDescription := "Plan a fixed synthetic cache metadata update; no secrets or command execution. Returns plain text: 'Plan <plan_id> created', Digest and Expires, Precondition, the effects one per line, and the plan_apply step."
 		applyDescription := "Apply a previously issued synthetic metadata plan. Returns plain text: 'Operation <operation_id>: <state>'."
-		if descriptor.Protocol == broker.DeliveryProtocol {
-			planDescription = "Plan a fixed-scope confidential delivery and report only delivery receipt status; no secret values are returned. Returns plain text: 'Plan <plan_id> created', Digest and Expires, Precondition, the effects one per line, and the plan_apply step."
-			applyDescription = "Deliver the authorized confidential value to its fixed protected consumer; reports RECEIVED, WITHHELD, or UNKNOWN and does not claim metadata adoption. Returns plain text: 'Operation <operation_id>: <state>' and a 'Delivery: <status>' line."
-		}
 		addTextTool(server, &mcp.Tool{Name: "resource_plan", Description: planDescription}, func(ctx context.Context, input declarativeslice.PlanInput) (string, error) {
 			if client == nil {
 				return "", errors.New("keeper unavailable")

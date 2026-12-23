@@ -925,7 +925,7 @@ func TestProxyMetadataExportImportAndCleanup(t *testing.T) {
 	if err != nil || bytes.Contains(preview, []byte(password)) {
 		t.Fatal("import preview exposed proxy authentication")
 	}
-	destination := importDestination(t, false, nil)
+	destination := importDestination(t, nil)
 	if err := destination.ApplyOwnerImportDirectory(imported); err != nil {
 		t.Fatal(err)
 	}

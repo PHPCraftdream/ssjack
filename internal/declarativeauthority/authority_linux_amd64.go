@@ -12,28 +12,24 @@ import (
 	"strings"
 	"time"
 
-	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
 	"github.com/PHPCraftdream/ssjack/internal/canonicaljson"
+	"github.com/PHPCraftdream/ssjack/internal/secretref"
 )
 
 const (
-	RegistryPath           = "/etc/ssjack/declarative"
-	SetupName              = "setup.json"
-	GrantsName             = "grants.json"
-	DriverPath             = "/usr/libexec/ssjack-synthetic-driver"
-	ConsumerPath           = "/usr/libexec/ssjack-synthetic-consumer"
-	DeliveryTarget         = "target"
-	DeliveryPurpose        = "synthetic-confidential-delivery"
-	DeliveryPolicyRevision = "synthetic-delivery-v1"
-	StatePath              = "/var/lib/ssjack/synthetic"
-	MaxLifetime            = 30 * 24 * time.Hour
-	maxFile                = 64 << 10
-	setupFormat            = "ssjack-declarative-synthetic-setup-v1"
-	grantFormat            = "ssjack-declarative-synthetic-grants-v1"
-	target                 = "target"
-	desiredSchemaID        = "cache.desired"
-	projectionSchemaID     = "cache.projection"
-	purpose                = "synthetic-metadata"
+	RegistryPath       = "/etc/ssjack/declarative"
+	SetupName          = "setup.json"
+	GrantsName         = "grants.json"
+	DriverPath         = "/usr/libexec/ssjack-synthetic-driver"
+	StatePath          = "/var/lib/ssjack/synthetic"
+	MaxLifetime        = 30 * 24 * time.Hour
+	maxFile            = 64 << 10
+	setupFormat        = "ssjack-declarative-synthetic-setup-v1"
+	grantFormat        = "ssjack-declarative-synthetic-grants-v1"
+	target             = "target"
+	desiredSchemaID    = "cache.desired"
+	projectionSchemaID = "cache.projection"
+	purpose            = "synthetic-metadata"
 )
 
 var (
@@ -67,11 +63,11 @@ type Snapshot struct{ grants []Grant }
 func (s Snapshot) Grants() []Grant { return append([]Grant(nil), s.grants...) }
 
 func ValidateReference(raw string) error {
-	r, err := appstoreplaceholder.Parse([]byte(raw))
+	r, err := secretref.Parse([]byte(raw))
 	if err != nil || !r.Valid() {
 		return ErrAuthority
 	}
-	canonical, err := appstoreplaceholder.Encode(r)
+	canonical, err := secretref.Encode(r)
 	if err != nil || string(canonical) != raw {
 		return ErrAuthority
 	}

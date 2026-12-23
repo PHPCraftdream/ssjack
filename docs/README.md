@@ -10,10 +10,10 @@ opening a database; global flags precede commands.
 | Goal | Entry point | Guide |
 | --- | --- | --- |
 | Run one owner action with parameters | `owner ACTION [OPTIONS]` | [Owner CLI and shared forms](OWNER-CLI.md) |
-| Choose a human SSH connection, even a single one | `ssjack --interactive` | [Owner menu](application-store/OWNER-TUI.md) |
-| Manually add/edit servers, accounts and passwords | Servers → Add server / server → Add SSH account | [Directory model](application-store/NAMED-DIRECTORY.md) |
+| Choose a human SSH connection, even a single one | `ssjack --interactive` | [Owner menu](OWNER-MENU.md) |
+| Manually add/edit servers, accounts and passwords | Servers → Add server / server → Add SSH account | [Directory model](NAMED-DIRECTORY.md) |
 | Route a server through SOCKS5 / HTTP CONNECT | Servers → SERVER → Edit SSH proxy | [Proxy configuration and wire-auth limits](PROXY.md) |
-| Select a named SSH account without menus | `--server NAME --account NAME ssh`, `check`, `rotate`, `run` | [Named startup](application-store/NAMED-STARTUP.md) |
+| Select a named SSH account without menus | `--server NAME --account NAME ssh`, `check`, `rotate`, `run` | [Named startup](NAMED-STARTUP.md) |
 | Use a stable credential-record ID | `-p PROFILE` / `--profile PROFILE` (default `main`) | [Credentials](VAULT.md#default-profile-selection) |
 | Import old plaintext SSH metadata | `vault migrate LEGACY_FILE` | [Legacy metadata](VAULT.md#legacy-metadata-migration-boundary) |
 | Upgrade the encrypted outer container | `vault upgrade` | [Container upgrade](VAULT.md#explicit-container-format-upgrade) |
@@ -28,18 +28,11 @@ opening a database; global flags precede commands.
 | Diagnose local setup / test SSH authentication | `doctor` / `check` | [Diagnostics](VAULT.md#diagnostics) |
 | Launch a coding harness with one selected credential | `run HARNESS [ARGS...]` | [Bootstrap](BOOTSTRAP.md), [architecture](../SSJACK.md) |
 | Register finite application operations | `--app DIR [--app-route incus:C:U] run HARNESS` | [Application contract](APP-CONTRACT.md) |
-| Provision/unlock a separate secret-store installation | `appstore setup`, `put`, `inspect`, `unlock` | [Store entry](application-store/ENTRY.md) |
 | Set, import, export, delete or list any credential | `cred list`, `cred set`, `cred import`, `cred export`, `cred delete`, or the owner menu | [All credentials](OWNER-CLI.md#all-credentials-ssjack-cred) |
 | Give an agent a secret it does not see | Store it under a key, let the agent write `{{KEY}}` | [Secrets and placeholders](OWNER-CLI.md#secrets-and-placeholders) |
-| Export selected credentials/settings/actual values | Export menu: all/server/account/global plus explicit MCP accounts | [Archive format](application-store/OWNER-EXPORT-FORMAT.md) |
-| Import an owner export without overwriting entries | Import menu → inspect → preview → exact `IMPORT` | [Import lifecycle](application-store/OWNER-TUI.md#owner-import) |
-| Hydrate bounded selected text | Root `text-adapter register`, non-root `serve` | [Text adapter v1](application-store/TEXT-ADAPTER.md) |
-| Back up a reference-only selected copy | Root `register-reverse`, non-root `serve` | [Reverse copy v1](application-store/TEXT-REVERSE-COPY.md) |
-| Deploy/back up larger text through streaming | Root `register-stream` / `register-reverse-stream`, non-root `serve-stream` | [Streaming HTTP](application-store/TEXT-STREAM-HTTP.md), [framing](application-store/TEXT-STREAM-FRAMING.md) |
-| Bind/revoke an adapter credential/grant | `text-adapter identity`, `revoke ID`, `revoke-stream ID` | [Text adapter](application-store/TEXT-ADAPTER.md) |
-| Verify a consumer CLI against the text contract | `scripts/ci/conformance/consumer_conformance.py` with `SSJACK_CONSUMER_COMMAND` | [Consumer conformance](CONSUMER-CONFORMANCE.md) |
+| Export selected credentials/settings/actual values | Export menu: all/server/account/global plus explicit MCP accounts | [Archive format](OWNER-EXPORT-FORMAT.md) |
+| Import an owner export without overwriting entries | Import menu → inspect → preview → exact `IMPORT` | [Import lifecycle](OWNER-MENU.md#owner-import) |
 | Use the narrow synthetic declarative metadata path | `declarative setup|register|revoke|run` | [Authority](declarative/authority.md) |
-| Approve/revoke fixed synthetic confidential delivery | `declarative register-delivery|revoke-delivery`, then `appstore unlock` | [Delivery runtime](application-store/DELIVERY-RUNTIME.md) |
 | Build this checkout and install globally | Root `sh ./build.sh` (Linux/macOS), `.\build.ps1` (Windows) | [Build/install permissions](INSTALL.md#build-this-checkout-and-install-globally) |
 | Inspect build provenance and license notices | `--version`, `--licenses` | [Releases](RELEASES.md), [licenses](LICENSE-COMPLIANCE.md) |
 
@@ -51,10 +44,9 @@ project-local UI plugin when supported. [UI source and compatibility](../plugins
 ## What the boundaries mean
 
 - **Owner administration:** the database-password holder owns the directory and
-  linked owner operations. No multi-owner RBAC or automatic user provisioning.
+  its secrets. No multi-owner RBAC or automatic user provisioning.
 - **Platform:** core SSH/credential/menu functionality targets Linux, macOS and
-  Windows, secrets included; root-granted delivery
-  and text-adapter CLI runtimes are Linux/amd64. A Windows VT console that cannot
+  Windows, secrets included. A Windows VT console that cannot
   release SSH stdin fails closed and requires a restart rather than menu resume.
 - **Persistence:** one unlocked owner RAM session, ordered encrypted autosave and
   explicit recovery of a failed save. An archive import is one change: all of it
@@ -66,23 +58,13 @@ project-local UI plugin when supported. [UI source and compatibility](../plugins
   selected values refuse rather than silently dropping data.
 - **MCP:** full `remote_*` / registered `app_*` can expose command output. They are
   not restricted declarative execution or universal secret redaction.
-- **Delivery:** exact refs and finite grants, separate direction/version scopes,
-  status-only results, no automatic uncertain retry. A receipt is not adoption.
-- **Text:** v1 hydrate input ≤32 KiB; v1 reverse text ≤1 MiB. Separate v2 decoded
-  input/output ≤64 MiB, 32 KiB chunks, ≤16 refs and ≤1 MiB selected values.
-  Representation, escaping and mapping completeness remain operator responsibilities.
 - **Crypto:** four independent sequential Argon2id derivations, each 1 GiB/t1/p1,
   and 1000 actual AES-256-GCM data layers; no independent audit or 1000-fold
-  password-strength claim. [Audit scope](AUDIT.md), [crypto runtime](application-store/CRYPTO-RUNTIME.md).
+  password-strength claim. [Audit scope](AUDIT.md).
 
 ## Protocol and design references
 
 [mcp-jack client design](MCP-JACK-CLIENT.md)
-[Application-store format](application-store/FORMAT.md), [wire](application-store/WIRE.md),
-[crypto](application-store/CRYPTO.md), [I/O](application-store/IO.md),
-[failures](application-store/FAILURES.md), [vectors](application-store/VECTOR.md),
-[compatibility](application-store/COMPAT.md) and [placeholders](application-store/PLACEHOLDERS.md)
-describe the format and security contracts. They are not automatic service enrollment.
 
 [Declarative specifications](declarative/README.md) describe a broader proposed
 contract than the implemented synthetic slice. The enrollment/policy/identity flags

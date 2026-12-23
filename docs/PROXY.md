@@ -54,9 +54,8 @@ exposed as diagnostics.
 
 Routing is attached to the selected owned credential, not a process-global map.
 It covers human shell, `check`, key rotation, agent command/stream runners and
-application/text-adapter SSH operations through their existing central dial path.
-It does not proxy the keeper's loopback MCP bootstrap or application-store HTTPS
-control plane. `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and lowercase variants never
+application SSH operations through their existing central dial path.
+It does not proxy the keeper's loopback MCP bootstrap. `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and lowercase variants never
 select the SSH route.
 
 The owner menu sees edits in its authenticated RAM session; the next explicitly
@@ -79,23 +78,14 @@ never the password. Deliberate plaintext export therefore discloses proxy
 credentials along with selected SSH credentials; encrypted export remains default.
 Import preserves the shared-server rule and refuses conflicting or malformed data.
 
-Text-adapter grants bind the exact selected route as well as SSH identity. Proxied
-accounts use a domain-separated keyed binding under the authenticated database
-master, including private proxy/SSH password material with length framing. This is
-not an unkeyed password hash or secret getter. Changing route/authentication/master
-requires matching new approval; ordinary encrypted saves keep the binding stable.
-Existing direct-key/direct-password bindings remain unchanged. Captured external
-secret refs never become latest, and changing settings does not extend old grants.
-Explicit grant revocation remains separate from editing the database.
-
 ## Verification boundary
 
 Regression sources cover protocol framing, authentication, remote DNS, IPv4/IPv6,
 CONNECT read-ahead, refusals, cancellation, no environment/direct fallback,
 actual SSH key/password/pin/evidence paths, archive round trips, encrypted reopen,
-private grant binding and real-terminal proxy editing followed by SSH sessions.
+and real-terminal proxy editing followed by SSH sessions.
 Execution and readiness require exact-source GitHub CI; authored tests alone are
 not PASS. No real operator proxy, account or database is a development fixture.
 
-[Owner menu](application-store/OWNER-TUI.md) · [Credentials](VAULT.md) ·
-[Text grants](application-store/TEXT-ADAPTER.md) · [Capability map](README.md)
+[Owner menu](OWNER-MENU.md) · [Credentials](VAULT.md) ·
+[Capability map](README.md)

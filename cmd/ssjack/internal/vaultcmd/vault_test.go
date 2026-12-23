@@ -93,7 +93,7 @@ func TestOldCopiesAreRemovedOnlyAfterExactConfirmation(t *testing.T) {
 				t.Fatalf("answer %q: removed=%t for %s", answer, removed, filepath.Base(name))
 			}
 		}
-		if !strings.Contains(output.String(), "application-store passphrase") {
+		if !strings.Contains(output.String(), "mcp-jack keys and secrets") {
 			t.Fatal("compromise advice is missing")
 		}
 	}

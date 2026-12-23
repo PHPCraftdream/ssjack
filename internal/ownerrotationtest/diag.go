@@ -30,7 +30,7 @@ type rotationChildID struct {
 type rotationSnapshotStats struct {
 	phase                                  rotationPhase
 	revision, savedRevision                uint64
-	ownerError, ownerPending, ownerBusy    bool
+	ownerError, ownerBusy                  bool
 	databaseError, databasePending, digest bool
 }
 
@@ -349,7 +349,7 @@ func (d *rotationDiag) render() string {
 				fmt.Fprintf(&sb, " disk(phase=%s)", v.diskPhase)
 			}
 			if s := v.snapshot; s.phase != "" {
-				fmt.Fprintf(&sb, " snapshot(phase=%s revision=%d saved-revision=%d owner-error=%t owner-pending=%t owner-busy=%t database-error=%t database-pending=%t cipher-digest-present=%t)", s.phase, s.revision, s.savedRevision, s.ownerError, s.ownerPending, s.ownerBusy, s.databaseError, s.databasePending, s.digest)
+				fmt.Fprintf(&sb, " snapshot(phase=%s revision=%d saved-revision=%d owner-error=%t owner-busy=%t database-error=%t database-pending=%t cipher-digest-present=%t)", s.phase, s.revision, s.savedRevision, s.ownerError, s.ownerBusy, s.databaseError, s.databasePending, s.digest)
 			}
 			if v.attempts != 0 {
 				fmt.Fprintf(&sb, " attempts=%d last-snapshot-rpc-failure=%s", v.attempts, v.lastRPCFailure)

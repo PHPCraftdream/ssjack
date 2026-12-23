@@ -24,8 +24,6 @@ type (
 	SecretBinding   = record.SecretBinding
 	RotationJournal = core.RotationJournal
 	OwnerChange     = core.OwnerChange
-	OwnerStore      = core.OwnerStore
-	OwnerIntent     = core.OwnerIntent
 	SSHPolicy       = record.SSHPolicy
 )
 

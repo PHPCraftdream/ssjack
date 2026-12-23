@@ -12,7 +12,7 @@ import (
 
 func rotationSnapshotReady(snapshot ownerdb.Snapshot) error {
 	status := snapshot.Status.Database
-	if snapshot.Status.Err != nil || snapshot.Status.Pending || snapshot.Status.Busy || status.Err != nil || status.Pending || status.SavedRevision != status.Revision || snapshot.CipherDigest == ([32]byte{}) {
+	if snapshot.Status.Err != nil || snapshot.Status.Busy || status.Err != nil || status.Pending || status.SavedRevision != status.Revision || snapshot.CipherDigest == ([32]byte{}) {
 		return errors.New("key rotation requires a healthy owner coordinator and exact saved ciphertext revision")
 	}
 	return nil

@@ -378,7 +378,7 @@ func (m *Model) importLine() string {
 	case ownerdb.ImportApplying:
 		return "Import: applying — published " + done + " of " + total + " secrets (Esc/abort via Pending change)"
 	case ownerdb.ImportPartial:
-		return "Import INCOMPLETE: " + done + " of " + total + " secrets published, directory applied=" + strconv.FormatBool(s.DirectoryApplied) + ". Resolve any pending owner change, then use Pending change → resume-import (or abort-import). The remaining values of the plan exist only in this process's memory and are lost if ssjack exits; only the per-secret durable intents persist. Nothing is complete until every value is published."
+		return "Import INCOMPLETE: " + done + " of " + total + " secrets published, directory applied=" + strconv.FormatBool(s.DirectoryApplied) + ". Use Pending change → resume-import (or abort-import). The remaining values of the plan exist only in this process's memory and are lost if ssjack exits; only the per-secret durable intents persist. Nothing is complete until every value is published."
 	case ownerdb.ImportComplete:
 		return "Import complete: servers, credentials and " + done + " secrets were added."
 	case ownerdb.ImportStaged:

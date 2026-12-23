@@ -67,10 +67,6 @@ func (r *recorder) SubmitAt(revision uint64, change vault.OwnerChange) error {
 	r.change = change
 	return r.record("secret", revision, 0)
 }
-func (r *recorder) LinkAt(revision uint64, path string, value []byte) error {
-	r.path, r.value = path, append([]byte(nil), value...)
-	return r.record("link", revision, 0)
-}
 func (r *recorder) ExportAt(revision uint64, request ownerdb.ExportRequest) error {
 	r.export = request
 	return r.record("export", revision, 0)
@@ -98,9 +94,6 @@ func (r *recorder) AbortImportPlanAt(revision, plan uint64) error {
 	return r.record("abort-import", revision, plan)
 }
 func (r *recorder) RetryDatabaseAt(revision uint64) error { return r.record("retry-db", revision, 0) }
-func (r *recorder) ReconcileAt(revision uint64) error     { return r.record("reconcile", revision, 0) }
-func (r *recorder) ResumeDraftAt(revision uint64) error   { return r.record("resume-draft", revision, 0) }
-func (r *recorder) CancelDraftAt(revision uint64) error   { return r.record("cancel-draft", revision, 0) }
 func (r *recorder) Flush(context.Context) error           { return r.record("flush", 0, 0) }
 func (r *recorder) ReleaseImportPlan(plan uint64) error {
 	r.releases++
@@ -129,14 +122,13 @@ func TestClosedDispatcherUsesEveryPinnedManagerAPI(t *testing.T) {
 	commands := []ownerpacket.Command{
 		{Operation: "directory", Directory: &ownerpacket.DirectoryChange{Action: "rename-server", ServerID: strings.Repeat("01", 16), Fields: [][]byte{[]byte("changed")}}},
 		{Operation: "secret", Secret: &ownerpacket.SecretChange{Action: "add", Name: "token", Value: []byte("synthetic private value")}},
-		{Operation: "link", Link: &ownerpacket.Link{Directory: "synthetic", Master: []byte("synthetic-master")}},
 		{Operation: "export", Export: &ownerpacket.Export{Servers: map[string][]string{strings.Repeat("03", 16): {"main"}}, RemoteMCP: []mcpdirectory.Binding{{ServerID: strings.Repeat("01", 16), AccountID: strings.Repeat("02", 16), ServerRevision: 3, AccountRevision: 4}}, Global: true, Destination: "synthetic.zip"}},
 		{Operation: "export", Export: &ownerpacket.Export{Global: true, Destination: "legacy.zip"}},
 		{Operation: "inspect-import", Inspect: &ownerpacket.Inspect{Path: "synthetic.zip"}},
 		{Operation: "confirm-import", Plan: 17},
 		{Operation: "flush"},
 	}
-	for _, action := range []string{"retry-db", "reconcile", "resume-draft", "cancel-draft", "resume-import", "abort-import"} {
+	for _, action := range []string{"retry-db", "resume-import", "abort-import"} {
 		c := ownerpacket.Command{Operation: "recovery", Recovery: action}
 		if action == "resume-import" || action == "abort-import" {
 			c.Plan = 17
@@ -158,9 +150,6 @@ func TestClosedDispatcherUsesEveryPinnedManagerAPI(t *testing.T) {
 		reply := p.Dispatch(ctx, &command)
 		if command.Secret != nil && !reflect.DeepEqual(r.change, vault.OwnerChange(*command.Secret)) {
 			t.Fatal("dispatch changed private secret input")
-		}
-		if command.Link != nil && (r.path != command.Link.Directory || string(r.value) != string(command.Link.Master)) {
-			t.Fatal("dispatch changed the selected installation or private master")
 		}
 		if command.Inspect != nil && (r.path != command.Inspect.Path || string(r.value) != string(command.Inspect.Password)) {
 			t.Fatal("dispatch changed the archive or private password")

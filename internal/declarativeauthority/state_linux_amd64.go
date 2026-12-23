@@ -194,7 +194,7 @@ func createMarker(data []byte) error {
 func atomicFile(data []byte) error { return atomicNamed(GrantsName, data) }
 
 func atomicNamed(name string, data []byte) error {
-	if name != GrantsName && name != "delivery-grants.json" && name != textAdapterName && name != textStreamName {
+	if name != GrantsName {
 		return ErrAuthority
 	}
 	if os.Geteuid() != 0 || safeDirectory(false) != nil {
@@ -284,10 +284,6 @@ func safeDirectory(create bool) error {
 	}
 	return syscall.Close(fd)
 }
-
-func safeDeliveryCodeDirectory() error { return safeDriverDirectory() }
-
-func DeliveryDriverDigest() (string, error) { return CodeDigest(DriverPath) }
 
 func CodeDigest(path string) (string, error) {
 	if path != DriverPath || safeDriverDirectory() != nil {

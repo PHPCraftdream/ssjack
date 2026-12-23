@@ -114,7 +114,7 @@ func (c *Control) DecideRotation(ctx context.Context, revision, planID uint64, i
 
 func archiveSource(snapshot ownerdb.Snapshot, revision, planID uint64, id string) bool {
 	info := snapshot.Rotation
-	return info != nil && info.ID == id && info.PlanID == planID && info.Phase == "complete" && info.ServerID != "" && info.Account != "" && info.Profile != "" && validArchiveDigest(info.CommitDigest) && snapshot.Status.Err == nil && !snapshot.Status.Busy && !snapshot.Status.Pending && snapshot.Status.Database.Err == nil && !snapshot.Status.Database.Pending && snapshot.Status.Database.Revision == revision && snapshot.Status.Database.SavedRevision == revision && snapshot.CipherDigest != ([32]byte{})
+	return info != nil && info.ID == id && info.PlanID == planID && info.Phase == "complete" && info.ServerID != "" && info.Account != "" && info.Profile != "" && validArchiveDigest(info.CommitDigest) && snapshot.Status.Err == nil && !snapshot.Status.Busy && snapshot.Status.Database.Err == nil && !snapshot.Status.Database.Pending && snapshot.Status.Database.Revision == revision && snapshot.Status.Database.SavedRevision == revision && snapshot.CipherDigest != ([32]byte{})
 }
 
 func archiveReceipt(before ownerdb.Snapshot, plan ownerrotation.Plan) bool {
@@ -168,7 +168,7 @@ func (c *Control) remoteRotation(ctx context.Context, revision uint64, rotation 
 			return ownerrotation.Plan{}, errors.New("keeper cancellation receipt did not match the retained journal")
 		}
 	} else if rotation.Action == "archive" {
-		if info.Phase != "archived" || info.ID != rotation.ID || info.PlanID != rotation.PlanID || info.ServerID == "" || info.Account == "" || info.Profile == "" || info.Address != "" || info.User != "" || info.Usage != "" || len(info.OldPublic) != 0 || len(info.NewPublic) != 0 || len(info.HostKeys) != 0 || info.RecoveryPath == "" || len(info.RecoveryPath) > 4096 || strings.ContainsAny(info.RecoveryPath, "\x00\r\n\x1b") || !validArchiveDigest(info.CommitDigest) || !validArchiveDigest(info.RecoveryDigest) || snapshot.Status.Err != nil || snapshot.Status.Busy || snapshot.Status.Pending || snapshot.Status.Database.Err != nil || snapshot.Status.Database.Pending || snapshot.Status.Database.Revision <= revision || snapshot.CipherDigest == ([32]byte{}) {
+		if info.Phase != "archived" || info.ID != rotation.ID || info.PlanID != rotation.PlanID || info.ServerID == "" || info.Account == "" || info.Profile == "" || info.Address != "" || info.User != "" || info.Usage != "" || len(info.OldPublic) != 0 || len(info.NewPublic) != 0 || len(info.HostKeys) != 0 || info.RecoveryPath == "" || len(info.RecoveryPath) > 4096 || strings.ContainsAny(info.RecoveryPath, "\x00\r\n\x1b") || !validArchiveDigest(info.CommitDigest) || !validArchiveDigest(info.RecoveryDigest) || snapshot.Status.Err != nil || snapshot.Status.Busy || snapshot.Status.Database.Err != nil || snapshot.Status.Database.Pending || snapshot.Status.Database.Revision <= revision || snapshot.CipherDigest == ([32]byte{}) {
 			return ownerrotation.Plan{}, errors.New("keeper archive receipt did not match healthy retained metadata")
 		}
 	} else if rotation.Action == "retire" {

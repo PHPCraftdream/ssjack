@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sort"
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/PHPCraftdream/ssjack/internal/appstoreref"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerarchive"
 	"github.com/PHPCraftdream/ssjack/internal/sshproxy"
@@ -48,7 +48,6 @@ type OwnerExportPlan struct {
 	source   *Session
 	revision uint64
 	archive  *ownerarchive.Archive
-	bindings map[string]SecretBinding
 	closed   bool
 }
 
@@ -61,8 +60,8 @@ func (s *Session) PrepareOwnerExport(selection ExportSelection) (*OwnerExportPla
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.closing || s.state == nil || s.state.Version != 2 || s.saveErr != nil || s.saved != s.revision || (s.state.OwnerStore != nil && s.state.OwnerStore.Pending != nil) {
-		return nil, errors.New("save or reconcile the owner database before exporting")
+	if s.closed || s.closing || s.state == nil || s.state.Version != 2 || s.saveErr != nil || s.saved != s.revision {
+		return nil, errors.New("save the owner database before exporting")
 	}
 	if len(selection.Servers) == 0 && !selection.GlobalSecrets && len(selection.RemoteMCP) == 0 {
 		return nil, errors.New("select an explicit owner export scope")
@@ -127,10 +126,11 @@ func (s *Session) PrepareOwnerExport(selection ExportSelection) (*OwnerExportPla
 	for id, binding := range s.state.Secrets {
 		_, server := selection.Servers[binding.ServerID]
 		if server || (selection.GlobalSecrets && binding.ServerID == "") {
-			selected.Secrets[id] = binding
-			if value, stored := s.state.SecretValues[id]; stored {
-				selected.SecretValues[id] = bytes.Clone(value)
+			value, stored := s.state.SecretValues[id]
+			if !stored {
+				return nil, fmt.Errorf("%w: %s", ErrRemovedStore, binding.Name)
 			}
+			selected.Secrets[id], selected.SecretValues[id] = binding, bytes.Clone(value)
 		}
 	}
 	encoded, err := core.Marshal(selected)
@@ -142,13 +142,7 @@ func (s *Session) PrepareOwnerExport(selection ExportSelection) (*OwnerExportPla
 	if err != nil {
 		return nil, err
 	}
-	bindings := make(map[string]SecretBinding, len(selected.Secrets))
-	for id, binding := range selected.Secrets {
-		if binding.Ref != "" {
-			bindings[id] = binding
-		}
-	}
-	return &OwnerExportPlan{source: s, revision: s.revision, archive: archive, bindings: bindings}, nil
+	return &OwnerExportPlan{source: s, revision: s.revision, archive: archive}, nil
 }
 
 func remapImportedMCP(source *mcpdirectory.Directory, targets map[string]Target) (*mcpdirectory.Directory, error) {
@@ -243,24 +237,6 @@ func ownMCPAccount(account mcpdirectory.Account) mcpdirectory.Account {
 	return account
 }
 
-func (p *OwnerExportPlan) Bindings() map[string]SecretBinding {
-	result := make(map[string]SecretBinding)
-	if p == nil || p.closed {
-		return result
-	}
-	for id, binding := range p.bindings {
-		result[id] = binding
-	}
-	return result
-}
-
-func (p *OwnerExportPlan) Add(alias string, reference appstoreref.Ref, value []byte) error {
-	if p == nil || p.closed || p.archive == nil {
-		return ownerarchive.ErrArchive
-	}
-	return p.archive.Add(alias, reference, value)
-}
-
 func (p *OwnerExportPlan) WriteEncrypted(ctx context.Context, destination string) error {
 	return p.write(ctx, destination, "", true)
 }
@@ -295,9 +271,11 @@ func (p *OwnerExportPlan) Close() {
 		return
 	}
 	p.archive.Close()
-	clear(p.bindings)
 	p.closed = true
 }
+
+// ErrRemovedStore names a secret of an earlier version that has no value here.
+var ErrRemovedStore = errors.New("the value of this secret was in the removed application store; set it again or delete the secret")
 
 // ErrImportInvalid is deliberately generic: it never carries archive content.
 var ErrImportInvalid = errors.New("owner archive database is invalid for import")
@@ -364,7 +342,7 @@ func ParseOwnerImport(opened *ownerarchive.Opened) (*OwnerImport, error) {
 	}
 	defer parsed.Close()
 	ids := opened.SecretIDs()
-	if parsed.Version != 2 || parsed.OwnerStore != nil || parsed.Approvals != nil || len(ids)+len(parsed.SecretValues) != len(parsed.Secrets) {
+	if parsed.Version != 2 || parsed.Approvals != nil || len(ids)+len(parsed.SecretValues) != len(parsed.Secrets) {
 		return nil, ErrImportInvalid
 	}
 	seen := make(map[string]bool, len(ids))
@@ -512,7 +490,6 @@ const (
 	ConflictServerLimit      = "server-limit"
 	ConflictAccountLimit     = "account-limit"
 	ConflictSecretLimit      = "secret-limit"
-	ConflictPendingIntent    = "pending-intent"
 	ConflictDirectoryVersion = "directory-version"
 	ConflictValueUnsupported = "value-unsupported"
 	ConflictMCPServerID      = "mcp-server-id"
@@ -537,9 +514,6 @@ func importConflicts(state *Vault, i *OwnerImport) []ImportConflict {
 	result = append(result, i.valueConflicts()...)
 	if state.Version != 2 {
 		return append(result, ImportConflict{Kind: ConflictDirectoryVersion, Subject: "version 2 directory required"})
-	}
-	if state.OwnerStore != nil && state.OwnerStore.Pending != nil {
-		result = append(result, ImportConflict{Kind: ConflictPendingIntent, Subject: "pending owner intent"})
 	}
 	if len(state.Servers)+len(i.servers) > 64 {
 		result = append(result, ImportConflict{Kind: ConflictServerLimit, Subject: "64 servers"})

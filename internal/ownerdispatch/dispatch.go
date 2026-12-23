@@ -21,7 +21,6 @@ type manager interface {
 	Snapshot() (ownerdb.Snapshot, error)
 	EditAt(uint64, func(*vault.Vault) error) error
 	SubmitAt(uint64, vault.OwnerChange) error
-	LinkAt(uint64, string, []byte) error
 	AddMCPJackBinding(context.Context, uint64, string, mcpdirectory.JackBinding) error
 	ReplaceMCPJackBinding(context.Context, uint64, string, mcpdirectory.BindingToken, mcpdirectory.JackBinding) error
 	RemoveMCPJackBinding(context.Context, uint64, string, mcpdirectory.BindingToken) error
@@ -33,9 +32,6 @@ type manager interface {
 	ReleaseImportPlan(uint64) error
 	ApproveWithSnapshot(context.Context, uint64, ownerdb.ApprovalMutation) error
 	RetryDatabaseAt(uint64) error
-	ReconcileAt(uint64) error
-	ResumeDraftAt(uint64) error
-	CancelDraftAt(uint64) error
 	Flush(context.Context) error
 }
 
@@ -110,8 +106,6 @@ func (d *Dispatcher) route(ctx context.Context, c *ownerpacket.Command) error {
 		return owneredit.Report(c.Directory.Report, unencrypted, err)
 	case "secret":
 		return d.manager.SubmitAt(revision, vault.OwnerChange(*c.Secret))
-	case "link":
-		return d.manager.LinkAt(revision, c.Link.Directory, c.Link.Master)
 	case "export":
 		return d.manager.ExportAt(revision, ownerdb.ExportRequest{
 			Selection:   vault.ExportSelection{Servers: c.Export.Servers, GlobalSecrets: c.Export.Global, RemoteMCP: append([]mcpdirectory.Binding(nil), c.Export.RemoteMCP...)},
@@ -129,12 +123,6 @@ func (d *Dispatcher) route(ctx context.Context, c *ownerpacket.Command) error {
 			return d.manager.AbortImportPlanAt(revision, c.Plan)
 		case "retry-db":
 			return d.manager.RetryDatabaseAt(revision)
-		case "reconcile":
-			return d.manager.ReconcileAt(revision)
-		case "resume-draft":
-			return d.manager.ResumeDraftAt(revision)
-		case "cancel-draft":
-			return d.manager.CancelDraftAt(revision)
 		}
 	}
 	return ownerpacket.ErrProtocol

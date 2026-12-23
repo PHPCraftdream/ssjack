@@ -402,14 +402,11 @@ func parsePlan(text string, out *declarativeslice.PlanResult) error {
 
 func parseApply(text string, out *declarativeslice.ApplyResult) error {
 	*out = declarativeslice.ApplyResult{}
-	head, rest := firstLine(text)
+	head, _ := firstLine(text)
 	match := applyHeader.FindStringSubmatch(head)
 	if match == nil {
 		return errFormat("apply")
 	}
 	out.OperationID, out.State = match[1], match[2]
-	if delivery, ok := strings.CutPrefix(rest, "Delivery: "); ok {
-		out.Delivery = delivery
-	}
 	return nil
 }

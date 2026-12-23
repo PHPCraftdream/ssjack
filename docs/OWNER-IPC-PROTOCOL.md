@@ -3,20 +3,18 @@
 Version-2 keeper startup and trusted owner CLI/TUI share one live coordinator on
 Windows, Linux and macOS. Each helper unlocks once and authenticates over the
 protected native endpoint; it does not create another writer while the keeper is
-present. Native installation/record storage and production-profile owner editing
-have their own acceptance gates; see `OWNER-NATIVE-STORAGE.md`.
+present.
 
 Runtime acceptance at `873308d` passed full CI `42176754203` and scoped CI
 `42176752481`. Actual keeper, CLI helper, interactive helper, human SSH and writer
-refusal processes passed on all three operating systems. Actual linked/unlinked
-text-consumer CLI acceptance remains Linux amd64 only. This historical owner-IPC
+refusal processes passed on all three operating systems. This historical owner-IPC
 acceptance predates the remote MCP bridge, selector and output-guard source. Task
 #318 now authors a native bridge gate, reusing the existing owner CLI/TUI
 management effects and human SSH acceptance unchanged. Actual three-OS runtime
 receipts for its exact source SHA remain pending owner CI. MCP archive selection
 is integrated into the existing owner archive flow; that format and CI coverage
 are described in
-[owner export format](application-store/OWNER-EXPORT-FORMAT.md). It remains separate
+[owner export format](OWNER-EXPORT-FORMAT.md). It remains separate
 from the runtime bridge and does not create grants or sessions.
 
 The coordinator foundation adds atomic expected-revision admission, a metadata
@@ -26,8 +24,7 @@ implementation. A form may pin its displayed revision through a scoped backend;
 the typed remote backend now maps these operations to the closed packet union.
 Directory full-mode startup now starts the bounded private service from that retained
 Manager and its held writer endpoint. Owner CLI/TUI now select authenticated remote
-attach or exclusive standalone control. Linked text consumers borrow the protected
-installation lifetime; actual native process acceptance is described below.
+attach or exclusive standalone control.
 
 The local owner backend now pins every form operation to its displayed revision.
 Metadata, database status, import counts and saved ciphertext evidence are read
@@ -61,8 +58,7 @@ it does not create a directory coordinator. Declarative startup still does not
 unlock this database. Directory startup now starts the private owner service without
 another unlock, using the Manager's borrowed endpoint admission. The owned startup
 bundle stops and joins that service before closing its parent Manager. Attached
-owner CLI/TUI helpers detach without closing that parent. Version-2 text startup
-also retains its coordinator, including the explicitly unlinked path below.
+owner CLI/TUI helpers detach without closing that parent.
 
 ## Authority and confidentiality
 
@@ -437,7 +433,7 @@ before network access when a keeper owns the database. This ordinary
 credential-refresh prerequisite adds no coordinated install/revoke rotation
 protocol; the separate keeper-backed owner key-rotation route is described above.
 
-Human SSH, startup stream captures, application fixed-text grants and version-1 or
+Human SSH, startup stream captures and version-1 or
 proxied startup paths keep their existing frozen behavior. This is demand-time
 credential capture, not generic reconciliation, automatic adoption enqueueing or
 a guarantee about all current consumers.
@@ -468,58 +464,6 @@ unknown versus revision zero. It exposes no plaintext credential getter.
 Acceptance requires exact-source public CI, including an explicit PASS for the
 ordinary SSH live lifecycle scenario. Earlier owner-IPC acceptance does not cover
 this live credential-refresh slice or coordinated server-side key rotation.
-
-## Protected text-consumer lifetime
-
-Every version-2 Linux amd64 text-adapter startup retains its single vault unlock,
-adopts the Manager and starts its authenticated owner service. The already captured
-SSH profile and credential digest remain immutable. Linked startup unlocks the
-installation through the authenticated encrypted database link, without another
-installation-secret prompt, implicit relinking or grant renewal.
-
-Unlinked version-2 startup still requests the separate installation secret through
-the trusted terminal. It does not automatically create a database link or persist
-that installation secret. Its consumer closes before the service and Manager;
-directory edits use the same live coordinator. Explicitly trying to link an already
-leased unlinked installation may refuse before effects rather than adopting the
-consumer's authority implicitly. Version-1 legacy text startup keeps its existing
-separate-installation behavior and does not gain the version-2 owner API.
-
-`ownerresource` owns one entry Store lease, Directory and Installation. Its closed
-text-consumer request accepts only the four existing fixed-grant modes. Up to sixteen
-borrowers may own separate adapter/transport state while sharing those protected
-handles. Borrowed construction verifies installation digest, store ID, bound directory
-identity and the independently provisioned grant. It does not reopen the entry lock,
-repeat the installation KDF or expose the installation/master through owner RPC.
-Unsupported text platforms refuse; native storage support does not imply native text
-adapter support.
-
-Consumer close cancels transport and adapter work, joins the adapter, then removes
-that borrower. It never closes the parent handles. Parent shutdown stops admission
-and joins every consumer before releasing the installation or database writer role;
-a deadline or close failure leaves explicit recovery rather than a false join.
-Directory transactions retain their existing nonblocking serialization. An operation
-that encounters an active transaction may refuse; this is not automatic retry.
-
-Grant, reference, current-pointer and anchor checks are unchanged. An owner commit
-can make an old fixed grant stale, even if its old immutable snapshot remains on
-disk. A still-unused old grant must then withhold rather than silently adopting a
-new snapshot, value or environment. Existing harness/consumer environments are not
-reloaded. This sharing is strictly in-process; another process cannot borrow a Go
-pointer or bypass the held installation lease.
-
-Connected acceptance uses a real production-KDF installation, admits all four modes,
-delivers through one borrower, edits through the Manager while another unused borrower
-is live, then requires the old grant to withhold. Separate lifecycle tests require
-bounded close to retain an unfinished borrower and preserve fixed recovery errors.
-The actual-process gate additionally builds ssjack itself and runs three non-root
-PTY cases: unlinked-positive, linked-positive and linked-stale. It checks coordinator
-existence before helper attachment and before answering the unlinked master prompt.
-Directory edits cannot redirect an already captured SSH job; a later ordinary
-non-proxied job may capture persisted credential-only edits as described above. A
-linked store commit before the first hydrate must stale the old grant with zero SSH
-effects. Graceful exit must release both the database role and installation lease,
-and encrypted reopen must preserve the intended linked/unlinked scope.
 
 ## Manager dispatch and helper ownership
 

@@ -35,7 +35,6 @@ func Specs() []Spec {
 		{"remove-secret", "secret", nil},
 		{"export", "export", map[string]string{"destination": "Destination", "format": "Format", "mcp-accounts": "MCP accounts"}},
 		{"import", "database", map[string]string{"file": "Archive file"}},
-		{"link", "database", map[string]string{"directory": "Store directory"}},
 		{"pending", "database", map[string]string{"action": "Action"}},
 		{"add-mcp-server", "mcp-directory", map[string]string{"name": "MCP server name", "url": "HTTPS endpoint"}},
 		{"edit-mcp-server", "mcp-server", map[string]string{"name": "MCP server name", "url": "HTTPS endpoint", "enabled": "Enabled"}},

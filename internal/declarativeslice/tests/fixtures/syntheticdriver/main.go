@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
 	"github.com/PHPCraftdream/ssjack/internal/driverframe"
 	"github.com/PHPCraftdream/ssjack/internal/driverprotocol"
+	"github.com/PHPCraftdream/ssjack/internal/secretref"
 	"golang.org/x/sys/unix"
 )
 
@@ -98,9 +98,6 @@ func apply(r request) []byte {
 		return failure(r, "unknown", "OUTCOME_UNKNOWN")
 	}
 	defer unix.Close(d)
-	if !admissionBarrier(r) {
-		return failure(r, "unknown", "OUTCOME_UNKNOWN")
-	}
 	lock, e := openRegular(d, ".lock", unix.O_RDWR)
 	if e != nil {
 		return failure(r, "unknown", "OUTCOME_UNKNOWN")
@@ -159,14 +156,14 @@ func validDesired(v map[string]any) bool {
 		return false
 	}
 	ref, ok := v["ref"].(string)
-	if !ok || len(ref) > appstoreplaceholder.MaxInput {
+	if !ok || len(ref) > secretref.MaxInput {
 		return false
 	}
-	r, e := appstoreplaceholder.Parse([]byte(ref))
+	r, e := secretref.Parse([]byte(ref))
 	if e != nil {
 		return false
 	}
-	b, e := appstoreplaceholder.Encode(r)
+	b, e := secretref.Encode(r)
 	return e == nil && bytes.Equal(b, []byte(ref))
 }
 func digest(v string) bool {

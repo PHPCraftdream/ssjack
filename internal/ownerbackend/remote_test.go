@@ -268,7 +268,7 @@ func TestRemoteJackBindingCommandsCarryRevisionAndOpaqueToken(t *testing.T) {
 				want.SSHServerID, want.SSHAccount, want.Era = binding.SSHServerID, binding.SSHAccount, binding.Era
 			}
 			command := r.command
-			if command.Operation != test.operation || command.Revision == nil || *command.Revision != 42 || command.JackBinding == nil || !reflect.DeepEqual(command.JackBinding, want) || command.Directory != nil || command.Secret != nil || command.Export != nil || command.Link != nil || command.Inspect != nil || command.Approval != nil || command.Recovery != "" || command.Rotation != nil {
+			if command.Operation != test.operation || command.Revision == nil || *command.Revision != 42 || command.JackBinding == nil || !reflect.DeepEqual(command.JackBinding, want) || command.Directory != nil || command.Secret != nil || command.Export != nil || command.Inspect != nil || command.Approval != nil || command.Recovery != "" || command.Rotation != nil {
 				t.Fatal("remote Jack binding command changed operation, revision or carried fields")
 			}
 			if string(binding.Seed) != originalSeed || string(binding.ServerKey) != originalKey {
@@ -319,7 +319,7 @@ func TestRemoteApprovalWriteForwardedWithRevision(t *testing.T) {
 			if command.Operation != test.operation || command.Revision == nil || *command.Revision != 42 || command.Plan != 0 || command.Approval == nil || !reflect.DeepEqual(*command.Approval, test.change) {
 				t.Fatal("remote approval did not preserve its operation, revision or body")
 			}
-			if command.Directory != nil || command.Secret != nil || command.Export != nil || command.Link != nil || command.Inspect != nil || command.Recovery != "" || command.Rotation != nil {
+			if command.Directory != nil || command.Secret != nil || command.Export != nil || command.Inspect != nil || command.Recovery != "" || command.Rotation != nil {
 				t.Fatal("remote approval set another command body")
 			}
 		})
@@ -394,7 +394,7 @@ func TestRemoteMutationsUseClosedCommandsAndImmutableRevision(t *testing.T) {
 		}
 		return result
 	}
-	change := vault.OwnerChange{Action: "add", AliasID: "alias", Name: "token", ServerID: "server", ObjectID: "object", PreviousReference: "previous", MediaType: "text/plain", Value: []byte("synthetic private value")}
+	change := vault.OwnerChange{Action: "add", AliasID: "alias", Name: "token", ServerID: "server", PreviousReference: "previous", Value: []byte("synthetic private value")}
 	directory := ownerpacket.DirectoryChange{Action: "rename-server", ServerID: "server", Fields: [][]byte{[]byte("changed")}}
 	export := ownerdb.ExportRequest{Selection: vault.ExportSelection{Servers: map[string][]string{"server": {"main"}}, GlobalSecrets: true, RemoteMCP: []mcpdirectory.Binding{{ServerID: "01010101010101010101010101010101", AccountID: "02020202020202020202020202020202", ServerRevision: 3, AccountRevision: 4}}}, Destination: "synthetic.zip", PlaintextConfirmation: "EXPORT PLAINTEXT"}
 	cases := []struct {
@@ -402,17 +402,13 @@ func TestRemoteMutationsUseClosedCommandsAndImmutableRevision(t *testing.T) {
 		want ownerpacket.Command
 	}{
 		{func(b *Remote) error { return b.ApplyDirectory(directory) }, ownerpacket.Command{Operation: "directory", Directory: &directory}},
-		{func(b *Remote) error { return b.Submit(change) }, ownerpacket.Command{Operation: "secret", Secret: &ownerpacket.SecretChange{Action: change.Action, AliasID: change.AliasID, Name: change.Name, ServerID: change.ServerID, ObjectID: change.ObjectID, PreviousReference: change.PreviousReference, MediaType: change.MediaType, Value: change.Value}}},
-		{func(b *Remote) error { return b.Link("synthetic-store", []byte("synthetic-master")) }, ownerpacket.Command{Operation: "link", Link: &ownerpacket.Link{Directory: absolute("synthetic-store"), Master: []byte("synthetic-master")}}},
+		{func(b *Remote) error { return b.Submit(change) }, ownerpacket.Command{Operation: "secret", Secret: &ownerpacket.SecretChange{Action: change.Action, AliasID: change.AliasID, Name: change.Name, ServerID: change.ServerID, PreviousReference: change.PreviousReference, Value: change.Value}}},
 		{func(b *Remote) error { return b.Export(export) }, ownerpacket.Command{Operation: "export", Export: &ownerpacket.Export{Servers: export.Selection.Servers, RemoteMCP: append([]mcpdirectory.Binding(nil), export.Selection.RemoteMCP...), Global: true, Destination: absolute(export.Destination), Confirmation: export.PlaintextConfirmation}}},
 		{func(b *Remote) error { return b.InspectImport("synthetic.zip", []byte("synthetic-password")) }, ownerpacket.Command{Operation: "inspect-import", Inspect: &ownerpacket.Inspect{Path: absolute("synthetic.zip"), Password: []byte("synthetic-password")}}},
 		{func(b *Remote) error { return b.ConfirmImport() }, ownerpacket.Command{Operation: "confirm-import"}},
 		{func(b *Remote) error { return b.ResumeImport() }, ownerpacket.Command{Operation: "recovery", Recovery: "resume-import"}},
 		{func(b *Remote) error { return b.AbortImport() }, ownerpacket.Command{Operation: "recovery", Recovery: "abort-import"}},
 		{func(b *Remote) error { return b.RetryDatabase() }, ownerpacket.Command{Operation: "recovery", Recovery: "retry-db"}},
-		{func(b *Remote) error { return b.Reconcile() }, ownerpacket.Command{Operation: "recovery", Recovery: "reconcile"}},
-		{func(b *Remote) error { return b.ResumeDraft() }, ownerpacket.Command{Operation: "recovery", Recovery: "resume-draft"}},
-		{func(b *Remote) error { return b.CancelDraft() }, ownerpacket.Command{Operation: "recovery", Recovery: "cancel-draft"}},
 	}
 	for _, test := range cases {
 		r := &remoteRecorder{failure: refusal}
@@ -458,9 +454,6 @@ func TestRemoteResolvesOnlyOwnerPathsWithoutChangingCredentialBytes(t *testing.T
 	}
 	r := &remoteRecorder{}
 	b := (&Remote{ctx: context.Background(), client: r}).AtRevision(7).(*Remote)
-	if err := b.Link("", []byte("synthetic-master")); !errors.Is(err, ownerpacket.ErrProtocol) || r.command.Operation != "" {
-		t.Fatal("empty owner path became the helper working directory")
-	}
 	if err := b.ApplyDirectory(ownerpacket.DirectoryChange{Action: "add-account"}); !errors.Is(err, ownerpacket.ErrProtocol) || r.command.Operation != "" {
 		t.Fatal("invalid directory shape reached path interpretation or RPC")
 	}

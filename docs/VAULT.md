@@ -10,9 +10,9 @@ Servers → Add server accepts name, `host:port`, named account, SSH login, `key
 
 Global secrets and Server secrets edit explicitly scoped values in this database. There is no global/local fallback. Root/server/account/global export scopes include actual selected values; default encrypted ZIP, exact `EXPORT PLAINTEXT` for deliberate plaintext output. Import accepts either export format, shows metadata/conflicts and requires exact `IMPORT`. It never silently merges or overwrites.
 
-Validated edits remain in RAM with ordered encrypted autosave and visible persistence status. Exit waits for saves. Pending change offers explicit database retry, draft/reconciliation and import resume/abort; nothing replays at startup. A partial import is not success. Abort keeps already applied entries; remaining plan values are RAM-only and cannot be resumed after restart, although individual encrypted owner intents remain recoverable.
+Validated edits remain in RAM with ordered encrypted autosave and visible persistence status. Exit waits for saves. Pending change offers explicit database retry and import resume/abort; nothing replays at startup. An import is one change: all of it or nothing.
 
-After SSH the picker resumes without another database unlock when stdin is safely released. Windows VT-input cancellation can instead force a safe database close and restart. See [menu and import](application-store/OWNER-TUI.md), [directory](application-store/NAMED-DIRECTORY.md), [coordinator](application-store/OWNER-COORDINATOR.md) and [archive format](application-store/OWNER-EXPORT-FORMAT.md).
+After SSH the picker resumes without another database unlock when stdin is safely released. Windows VT-input cancellation can instead force a safe database close and restart. See [menu and import](OWNER-MENU.md), [directory](NAMED-DIRECTORY.md) and [archive format](OWNER-EXPORT-FORMAT.md).
 
 Parameterized single-action administration is available through `ssjack owner ACTION`;
 missing fields/secrets use the same Bubble Tea forms. See [owner CLI](OWNER-CLI.md).
@@ -27,7 +27,7 @@ changes only the outer container. Startup and installation never convert payload
 Legacy profile databases cannot use the owner editor or named selectors; the
 pre-release directory converter has been removed.
 
-For non-menu connections use `--server production --account operator ssh`, `check`, `rotate` or full-mode `run HARNESS`. An omitted account is inferred only for an explicitly selected server with one account; multiple accounts refuse. `--server` conflicts with `-p`, and `--account` requires `--server`. See [named startup](application-store/NAMED-STARTUP.md).
+For non-menu connections use `--server production --account operator ssh`, `check`, `rotate` or full-mode `run HARNESS`. An omitted account is inferred only for an explicitly selected server with one account; multiple accounts refuse. `--server` conflicts with `-p`, and `--account` requires `--server`. See [named startup](NAMED-STARTUP.md).
 
 ## Application approvals
 
@@ -185,7 +185,7 @@ The restored database uses the **backup's secret**, not necessarily the previous
 
 ssjack also creates encrypted copies beside the database: before application approvals, a first MCP-JACK binding, `rotate`, restore, upgrade, migration and rotation archiving. Earlier secrets still open them. After `vault passwd` succeeds, the command lists the copies it recognizes by name and deletes them only if you type `DELETE`; by default, and without a terminal, nothing is removed. Copies referenced by the rotation journal and `new-key` recovery files (protected by their own recovery secret) are never offered. Manual backups, exports and copies elsewhere are not listed.
 
-If the previous secret may be compromised, changing it or deleting copies is not enough: replace the SSH keys and passwords, proxy and remote MCP credentials, and the application-store passphrase (which requires a new store and re-encryption).
+If the previous secret may be compromised, changing it or deleting copies is not enough: replace the SSH keys and passwords, proxy and remote MCP credentials and secrets.
 
 ### Rollback is not detected
 
@@ -233,10 +233,6 @@ Unit tests, synthetic SSH servers, transaction failure fixtures, POSIX script te
 ## Secrets
 
 A secret is a key and a value in this database, next to the SSH and mcp-jack keys. See [Secrets and placeholders](OWNER-CLI.md#secrets-and-placeholders) and [`ssjack cred`](OWNER-CLI.md#all-credentials-ssjack-cred).
-
-## Separate application store
-
-The application store serves only deployment programs with root-approved grants. Databases of earlier versions may hold exact refs to its values instead of the values. A linked owner database retains its store unlock material and durable pending intent under database encryption; portable owner exports exclude that unlock material. Setup, first-entry write, inspection, fixed delivery, owner CRUD/export/import and separately granted selected-text v1/v2 paths are implemented. Provisioning an installation is not service enrollment or application adoption. Start with [store entry](application-store/ENTRY.md) and [the capability map](README.md); [the format contract](application-store/FORMAT.md) and wider proposals do not replace the runtime's explicit boundaries.
 
 ## Default profile selection
 

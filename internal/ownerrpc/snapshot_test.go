@@ -24,16 +24,15 @@ func snapshotFixture() ownerdb.Snapshot {
 	proxy := sshproxy.Metadata{Type: "socks5", Address: "proxy.invalid:1080", Username: "proxy-user", Authenticated: true}
 	return ownerdb.Snapshot{
 		Directory: vault.DirectoryMetadata{
-			Servers:    []vault.ServerMetadata{{ID: "server", Name: "production", Address: "host.invalid:22", Fingerprints: []string{"SHA256:synthetic"}, Accounts: []vault.AccountMetadata{{Name: "main", Profile: "profile", User: "deploy", Authentication: "password", Usage: "both"}}, Proxy: proxy}},
-			Secrets:    map[string]vault.SecretBinding{"alias": {Name: "token", ServerID: "server", Ref: "synthetic-ref"}},
-			OwnerStore: &vault.OwnerStoreMetadata{Directory: "synthetic-store", StoreID: "store-id", PendingID: "pending-id", PendingPhase: "prepared"},
+			Servers: []vault.ServerMetadata{{ID: "server", Name: "production", Address: "host.invalid:22", Fingerprints: []string{"SHA256:synthetic"}, Accounts: []vault.AccountMetadata{{Name: "main", Profile: "profile", User: "deploy", Authentication: "password", Usage: "both"}}, Proxy: proxy}},
+			Secrets: map[string]vault.SecretBinding{"alias": {Name: "token", ServerID: "server", Ref: "synthetic-ref"}},
 			RemoteMCP: mcpdirectory.Metadata{
 				Servers:  []mcpdirectory.ServerMetadata{{ID: "mcp-server", Name: "remote", URL: "https://mcp.invalid/mcp", Enabled: true, Revision: 7}},
 				Accounts: []mcpdirectory.AccountMetadata{{ID: "mcp-account", ServerID: "mcp-server", Name: "owner", Authentication: "basic", Username: "mcp-user", Enabled: true, CredentialSet: true, Revision: 8, HeaderNames: []string{"X-Api-Key"}}},
 				Last:     map[string][]mcpdirectory.Binding{"profile": {{ServerID: "mcp-server", AccountID: "mcp-account", ServerRevision: 7, AccountRevision: 8}}},
 			},
 		},
-		Status: ownerdb.Status{Database: vault.SessionStatus{Revision: 12, SavedRevision: 11, Pending: true}, Busy: true, Pending: true},
+		Status: ownerdb.Status{Database: vault.SessionStatus{Revision: 12, SavedRevision: 11, Pending: true}, Busy: true},
 		Import: ownerdb.ImportStatus{
 			Phase: ownerdb.ImportPartial, PlanID: 17, Published: 1, Total: 2, DirectoryApplied: true,
 			Preview: vault.ImportPreview{Encrypted: true,
@@ -124,7 +123,6 @@ func mutateReply(r *ownerpacket.Reply) {
 	r.Metadata.Servers[0].Fingerprints[0] = "changed"
 	r.Metadata.Servers[0].Accounts[0].User = "changed"
 	r.Metadata.Secrets["alias"] = ownerpacket.Binding{}
-	r.Metadata.OwnerStore.PendingID = "changed"
 	r.Metadata.RemoteMCP.Servers[0].URL = "changed"
 	r.Metadata.RemoteMCP.Accounts[0].HeaderNames[0] = "changed"
 	r.Metadata.RemoteMCP.Last["profile"][0].AccountRevision = 99

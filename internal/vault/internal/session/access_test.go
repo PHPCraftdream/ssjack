@@ -24,12 +24,9 @@ import (
 )
 
 func TestSessionMetadataOwnsCollectionsAndOmitsPrivateMaterial(t *testing.T) {
-	v, _ := vaulttest.OwnerStoreFixture(t)
-	alias, err := v.BindSecret("", SecretBinding{Name: "existing", Ref: vaulttest.DirectoryRef(t, 3)})
+	v, _ := vaulttest.DirectoryFixture(t)
+	alias, err := v.SetSecret("", "existing", "", []byte("synthetic private value"))
 	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := v.StageOwnerChange(OwnerChange{Action: "add", Name: "pending", MediaType: "text/plain", Value: []byte("synthetic pending private value")}); err != nil {
 		t.Fatal(err)
 	}
 	var saves atomic.Int32
@@ -39,14 +36,14 @@ func TestSessionMetadataOwnsCollectionsAndOmitsPrivateMaterial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(metadata.Servers) != 1 || len(metadata.Servers[0].Accounts) != 1 || metadata.Servers[0].Accounts[0].Authentication != "key" || metadata.Secrets[alias].Name != "existing" || metadata.OwnerStore == nil || metadata.OwnerStore.PendingPhase != "draft" {
+	if len(metadata.Servers) != 1 || len(metadata.Servers[0].Accounts) != 1 || metadata.Servers[0].Accounts[0].Authentication != "key" || metadata.Secrets[alias].Name != "existing" {
 		t.Fatal("display metadata omitted the expected safe context")
 	}
 	encoded, err := json.Marshal(metadata)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, private := range [][]byte{v.Targets["production"].PrivateKey, v.OwnerStore.Master, v.OwnerStore.Pending.Change.Value} {
+	for _, private := range [][]byte{v.Targets["production"].PrivateKey, v.SecretValues[alias]} {
 		if bytes.Contains(encoded, private) || bytes.Contains(encoded, []byte(base64.StdEncoding.EncodeToString(private))) {
 			t.Fatal("display metadata exposed private material")
 		}
@@ -55,9 +52,8 @@ func TestSessionMetadataOwnsCollectionsAndOmitsPrivateMaterial(t *testing.T) {
 	metadata.Servers[0].Accounts[0].User = "caller-mutated"
 	metadata.Servers[0].Fingerprints[0] = "caller-mutated"
 	metadata.Secrets[alias] = SecretBinding{}
-	metadata.OwnerStore.PendingPhase = "caller-mutated"
 	again, err := s.Metadata()
-	if err != nil || again.Servers[0].Name != "production" || again.Servers[0].Accounts[0].User == "caller-mutated" || again.Servers[0].Fingerprints[0] == "caller-mutated" || again.Secrets[alias].Name != "existing" || again.OwnerStore.PendingPhase != "draft" || saves.Load() != 0 {
+	if err != nil || again.Servers[0].Name != "production" || again.Servers[0].Accounts[0].User == "caller-mutated" || again.Servers[0].Fingerprints[0] == "caller-mutated" || again.Secrets[alias].Name != "existing" || saves.Load() != 0 {
 		t.Fatal("read-only metadata mutated the database, leaked collections, or queued persistence")
 	}
 }
@@ -329,15 +325,14 @@ func captureSession(t *testing.T) (*Session, string, mcpdirectory.Binding, mcpdi
 // restore them before the fixture cleanup discards the session, even when the
 // subtest fails.
 type captureGate struct {
-	state      *Vault
-	closed     bool
-	closing    bool
-	revision   uint64
-	saved      uint64
-	saveErr    error
-	cipher     [32]byte
-	ownerStore *OwnerStore
-	remoteMCP  *mcpdirectory.Directory
+	state     *Vault
+	closed    bool
+	closing   bool
+	revision  uint64
+	saved     uint64
+	saveErr   error
+	cipher    [32]byte
+	remoteMCP *mcpdirectory.Directory
 }
 
 func snapshotCaptureGate(s *Session) captureGate {
@@ -346,7 +341,7 @@ func snapshotCaptureGate(s *Session) captureGate {
 	return captureGate{
 		state: s.state, closed: s.closed, closing: s.closing,
 		revision: s.revision, saved: s.saved, saveErr: s.saveErr,
-		cipher: s.savedCipher, ownerStore: s.state.OwnerStore, remoteMCP: s.state.RemoteMCP,
+		cipher: s.savedCipher, remoteMCP: s.state.RemoteMCP,
 	}
 }
 
@@ -356,7 +351,7 @@ func restoreCaptureGate(s *Session, gate captureGate) {
 	s.state, s.closed, s.closing = gate.state, gate.closed, gate.closing
 	s.revision, s.saved, s.saveErr, s.savedCipher = gate.revision, gate.saved, gate.saveErr, gate.cipher
 	if gate.state != nil {
-		gate.state.OwnerStore, gate.state.RemoteMCP = gate.ownerStore, gate.remoteMCP
+		gate.state.RemoteMCP = gate.remoteMCP
 	}
 }
 
@@ -373,7 +368,6 @@ func TestRemoteMCPCaptureRequiresExactConfirmedState(t *testing.T) {
 		{"unsaved", func(s *Session) { s.saved-- }},
 		{"save-error", func(s *Session) { s.saveErr = errors.New("synthetic private diagnostic") }},
 		{"digest", func(s *Session) { s.savedCipher[0]++ }},
-		{"owner-pending", func(s *Session) { s.state.OwnerStore = &OwnerStore{Pending: &OwnerIntent{}} }},
 		{"remote-mcp-missing", func(s *Session) { s.state.RemoteMCP = nil }},
 	}
 	for _, test := range cases {
@@ -532,40 +526,34 @@ func TestOwnerImportConflictKindsRefuseWholePlan(t *testing.T) {
 	alphaMain := fx.source.Servers[fx.alpha].Accounts["main"]
 	cases := []struct {
 		name, kind, subject string
-		linked              bool
 		mutate              func(*Vault)
 	}{
-		{"server id", ConflictServerID, "production", true, func(v *Vault) { rawImportServer(t, v, fx.alpha, "unrelated", importID(500)) }},
-		{"server name", ConflictServerName, "staging", true, func(v *Vault) { rawImportServer(t, v, importID(1), "staging", importID(500)) }},
-		{"account id", ConflictAccountID, "production/main", true, func(v *Vault) { rawImportServer(t, v, importID(1), "mine", alphaMain) }},
-		{"secret id", ConflictSecretID, "token", true, func(v *Vault) { v.Secrets[fx.tokenID] = SecretBinding{Name: "other", Ref: ref} }},
-		{"secret name", ConflictSecretName, "token", true, func(v *Vault) { v.Secrets[importID(1)] = SecretBinding{Name: "token", Ref: ref} }},
-		{"server limit", ConflictServerLimit, "", true, func(v *Vault) {
+		{"server id", ConflictServerID, "production", func(v *Vault) { rawImportServer(t, v, fx.alpha, "unrelated", importID(500)) }},
+		{"server name", ConflictServerName, "staging", func(v *Vault) { rawImportServer(t, v, importID(1), "staging", importID(500)) }},
+		{"account id", ConflictAccountID, "production/main", func(v *Vault) { rawImportServer(t, v, importID(1), "mine", alphaMain) }},
+		{"secret id", ConflictSecretID, "token", func(v *Vault) { v.Secrets[fx.tokenID] = SecretBinding{Name: "other", Ref: ref} }},
+		{"secret name", ConflictSecretName, "token", func(v *Vault) { v.Secrets[importID(1)] = SecretBinding{Name: "token", Ref: ref} }},
+		{"server limit", ConflictServerLimit, "", func(v *Vault) {
 			for n := 0; n < 63; n++ {
 				rawImportServer(t, v, importID(n), fmt.Sprintf("srv%d", n), importID(500+n))
 			}
 		}},
-		{"account limit", ConflictAccountLimit, "", true, func(v *Vault) {
+		{"account limit", ConflictAccountLimit, "", func(v *Vault) {
 			base, accounts := vaulttest.Target(t), make(map[string]string)
 			for n := 0; n < 63; n++ {
 				v.Targets[importID(500+n)], accounts[fmt.Sprintf("acc%d", n)] = record.OwnTarget(base), importID(500+n)
 			}
 			v.Servers[importID(1)] = Server{Name: "wide", Accounts: accounts}
 		}},
-		{"secret limit", ConflictSecretLimit, "", true, func(v *Vault) {
+		{"secret limit", ConflictSecretLimit, "", func(v *Vault) {
 			for n := 0; n < 126; n++ {
 				v.Secrets[importID(n)] = SecretBinding{Name: fmt.Sprintf("s%d", n), Ref: ref}
-			}
-		}},
-		{"pending intent", ConflictPendingIntent, "", true, func(v *Vault) {
-			if _, err := v.StageOwnerChange(OwnerChange{Action: "add", Name: "queued", MediaType: "text/plain", Value: []byte("synthetic queued")}); err != nil {
-				t.Fatal(err)
 			}
 		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := importDestination(t, tc.linked, tc.mutate)
+			s := importDestination(t, tc.mutate)
 			conflicts, err := s.ImportConflicts(fx.imported)
 			if err != nil || !hasConflict(conflicts, tc.kind, tc.subject) {
 				t.Fatalf("missing %s conflict: %v", tc.kind, conflicts)
@@ -591,7 +579,7 @@ func TestOwnerImportConflictKindsRefuseWholePlan(t *testing.T) {
 func TestOwnerImportRefusalLeavesDestinationUntouched(t *testing.T) {
 	fx := newImportFixture(t, []byte("synthetic-global-value"))
 	var existing Target
-	s := importDestination(t, true, func(v *Vault) {
+	s := importDestination(t, func(v *Vault) {
 		// Only "staging" (the second server by name) collides.
 		rawImportServer(t, v, importID(1), "staging", importID(500))
 		existing = record.OwnTarget(v.Targets[importID(500)])
@@ -620,7 +608,7 @@ func TestOwnerImportUnsupportedValuesAreConflicts(t *testing.T) {
 		if !hasConflict(preview.Conflicts, ConflictValueUnsupported, "token") || len(preview.Conflicts) != 1 {
 			t.Fatal("preview did not flag the unsupported value")
 		}
-		s := importDestination(t, true, nil)
+		s := importDestination(t, nil)
 		conflicts, err := s.ImportConflicts(fx.imported)
 		if err != nil || !hasConflict(conflicts, ConflictValueUnsupported, "token") {
 			t.Fatal("session conflicts omitted the unsupported value")
@@ -671,7 +659,7 @@ func TestVerifyOwnerImportDirectoryDetectsLaterEdits(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := importDestination(t, true, nil)
+			s := importDestination(t, nil)
 			if err := s.ApplyOwnerImportDirectory(fx.imported); err != nil {
 				t.Fatal(err)
 			}
@@ -689,7 +677,7 @@ func TestVerifyOwnerImportDirectoryDetectsLaterEdits(t *testing.T) {
 }
 
 func TestSessionMetadataListsSortedApprovalsNotAliased(t *testing.T) {
-	v, _ := vaulttest.OwnerStoreFixture(t)
+	v, _ := vaulttest.DirectoryFixture(t)
 	for _, name := range []string{"beta", "alpha"} {
 		rec := approval.Record{Name: name, Path: approvalPath(t, name), Hash: strings.Repeat("ab", 32)}
 		if err := v.ApproveApplication(rec, ""); err != nil {

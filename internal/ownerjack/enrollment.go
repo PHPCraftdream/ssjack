@@ -59,7 +59,7 @@ func (p LocalProvider) AgentSSH(ctx context.Context, server, account string) (*s
 		return nil, "", nil, ErrDefinite
 	}
 	status := p.Manager.Status()
-	if status.Busy || status.Pending || status.Err != nil || status.Database.Revision != p.Revision || status.Database.SavedRevision != p.Revision || status.Database.Pending || status.Database.Err != nil {
+	if status.Busy || status.Err != nil || status.Database.Revision != p.Revision || status.Database.SavedRevision != p.Revision || status.Database.Pending || status.Database.Err != nil {
 		return nil, "", nil, ErrDefinite
 	}
 	return p.Manager.AgentAccountSSHAt(p.Revision, server, account)

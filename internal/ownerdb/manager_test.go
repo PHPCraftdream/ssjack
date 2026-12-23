@@ -49,17 +49,6 @@ func TestManagerSnapshotVault(t *testing.T) {
 	}
 }
 
-func TestCopiedOwnerMaterialIsIndependentlyOwned(t *testing.T) {
-	original := &vault.OwnerStore{Directory: "fixture", StoreID: "fixture", Master: []byte("synthetic master"), Pending: &vault.OwnerIntent{ID: "fixture", Versions: map[string]string{"object": "version"}, Change: vault.OwnerChange{Value: []byte("synthetic pending value")}}}
-	owned := copyLink(original)
-	owned.Pending.Versions["object"] = "changed"
-	clearLink(owned)
-	if !bytes.Equal(original.Master, []byte("synthetic master")) || !bytes.Equal(original.Pending.Change.Value, []byte("synthetic pending value")) || original.Pending.Versions["object"] != "version" || !bytes.Equal(owned.Master, make([]byte, len(owned.Master))) || !bytes.Equal(owned.Pending.Change.Value, make([]byte, len(owned.Pending.Change.Value))) {
-		t.Fatal("coordinator copies borrowed private buffers or version metadata, or did not clear owned private material")
-	}
-	clearLink(original)
-}
-
 func TestExportRequestOwnsItsSelectionAndRejectsConcurrentRequests(t *testing.T) {
 	m := &Manager{db: &vault.Session{}, jobs: make(chan string, 1), changed: make(chan struct{})}
 	request := ExportRequest{Selection: vault.ExportSelection{Servers: map[string][]string{"server": {"deploy"}}}, Destination: "synthetic-export.zip"}
@@ -113,7 +102,7 @@ func TestInspectImportValidatesAndGatesBeforeQueueing(t *testing.T) {
 		t.Fatal("oversized import password queued work")
 	}
 	phase := func(p ImportPhase) func(*Manager) { return func(m *Manager) { m.imp.phase = p } }
-	gates := map[string]func(*Manager){"closed": func(m *Manager) { m.closed = true }, "closing": func(m *Manager) { m.closing = true }, "busy": func(m *Manager) { m.busy = true }, "pending": func(m *Manager) { m.pending = &vault.OwnerIntent{} }, "error": func(m *Manager) { m.err = errors.New("fixture") }, "inspect": phase(ImportInspecting), "staged": phase(ImportStaged), "applying": phase(ImportApplying), "partial": phase(ImportPartial), "no-worker": func(m *Manager) { m.jobs = nil }}
+	gates := map[string]func(*Manager){"closed": func(m *Manager) { m.closed = true }, "closing": func(m *Manager) { m.closing = true }, "busy": func(m *Manager) { m.busy = true }, "error": func(m *Manager) { m.err = errors.New("fixture") }, "inspect": phase(ImportInspecting), "staged": phase(ImportStaged), "applying": phase(ImportApplying), "partial": phase(ImportPartial), "no-worker": func(m *Manager) { m.jobs = nil }}
 	for name, gate := range gates {
 		m := importManager()
 		gate(m)
@@ -154,11 +143,6 @@ func TestImportPhaseGatingForConfirmResumeAbort(t *testing.T) {
 	refuse("confirm", (*Manager).ConfirmImport, ImportIdle, ImportInspecting, ImportApplying, ImportPartial, ImportComplete)
 	refuse("resume", (*Manager).ResumeImport, ImportIdle, ImportInspecting, ImportStaged, ImportApplying, ImportComplete)
 	m := importManager()
-	m.imp.phase, m.imp.staged, m.pending = ImportPartial, new(vault.OwnerImport), &vault.OwnerIntent{}
-	if err := m.ResumeImport(); !errors.Is(err, ErrPending) || len(m.jobs) != 0 {
-		t.Fatal("resume ignored an unresolved owner intent")
-	}
-	m = importManager()
 	m.imp.phase, m.imp.staged = ImportStaged, new(vault.OwnerImport)
 	if err := m.ConfirmImport(); err == nil || m.busy || len(m.jobs) != 0 || m.imp.phase != ImportStaged {
 		t.Fatal("confirm queued without an evaluated conflict-free destination")
@@ -191,10 +175,10 @@ func TestAbortImportSemanticsPerPhase(t *testing.T) {
 	m.imp.phase, m.imp.staged, m.imp.errOwned, m.err = ImportPartial, new(vault.OwnerImport), true, errors.New("fixture")
 	m.AbortImport()
 	cleared := m.err == nil
-	m.imp.phase, m.imp.errOwned, m.err, m.pending = ImportPartial, true, errors.New("fixture"), &vault.OwnerIntent{}
+	m.imp.phase, m.imp.errOwned, m.err = ImportPartial, false, errors.New("fixture")
 	m.AbortImport()
 	if idle != nil || !cleared || m.err == nil {
-		t.Fatal("abort failed when idle, kept its own manager error or hid an unresolved owner intent")
+		t.Fatal("abort failed when idle, kept its own manager error or hid another error")
 	}
 	for _, phase := range []ImportPhase{ImportInspecting, ImportApplying} {
 		cancelled := false
@@ -236,7 +220,7 @@ func TestStopDiscardsStagedImportAndHelpersAreSafe(t *testing.T) {
 func TestImportOwnsDestinationGatesEditSubmitAndStatus(t *testing.T) {
 	for _, phase := range []ImportPhase{ImportApplying, ImportPartial} {
 		m := importManager()
-		m.link, m.imp.phase = &vault.OwnerStore{}, phase
+		m.imp.phase = phase
 		if err := m.Edit(func(*vault.Vault) error { t.Fatal("edit callback ran"); return nil }); !errors.Is(err, ErrPending) {
 			t.Fatalf("edit ran while import was %q", phase)
 		}
@@ -331,17 +315,6 @@ var (
 	keptDirs                 []string
 	reopenedManager          *Manager
 )
-
-func TestFailedStoreLinkClearsStagedMaterial(t *testing.T) {
-	master := []byte("synthetic store passphrase")
-	m := &Manager{linking: &vault.OwnerStore{Directory: filepath.Join(t.TempDir(), "missing"), Master: master}}
-	if err := m.linkStore(context.Background()); err == nil {
-		t.Fatal("missing application store was linked")
-	}
-	if m.linking != nil || !bytes.Equal(master, make([]byte, len(master))) {
-		t.Fatal("failed link retained the store passphrase")
-	}
-}
 
 func TestMain(m *testing.M) {
 	code := m.Run()

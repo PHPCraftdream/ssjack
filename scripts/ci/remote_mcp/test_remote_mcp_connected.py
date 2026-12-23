@@ -91,13 +91,11 @@ class RemoteMCPConnectedCI(unittest.TestCase):
         feature_connected = named_step(self.feature, "Connected remote MCP startup with production KDF")
         full_startup = named_step(self.workflow, "Native remote MCP startup with production KDF")
         full_connected = named_step(self.workflow, "Native connected remote MCP with production KDF")
-        linux_full_profile = named_step(self.workflow, "Verify production vault and app-store master profiles")
-        feature_text_owner = named_step(self.feature, "Text owner startup with production KDF")
+        linux_full_profile = named_step(self.workflow, "Verify production vault profiles")
 
-        self.assertIn("if: runner.os == 'Linux' && steps.scope.outputs.appstorecli == 'true'", feature_text_owner)
         for step in (feature_startup, feature_connected):
             self.assertNotIn("if: runner.os == 'Linux'", step)
-            self.assertIn("if: steps.scope.outputs.appstorecli == 'true'", step)
+            self.assertIn("if: steps.scope.outputs.cli == 'true'", step)
         for step in (full_startup, full_connected):
             self.assertNotIn("runner.os == 'Linux'", step)
         self.assertIn("os: [ubuntu-latest, windows-latest, macos-latest]", named_job(self.workflow, "test"))
@@ -129,7 +127,7 @@ class RemoteMCPConnectedCI(unittest.TestCase):
 
         feature_artifact = named_step(self.feature, "Retain native remote MCP acceptance logs")
         full_artifact = named_step(self.workflow, "Retain native remote MCP acceptance logs")
-        self.assertIn("if: always() && steps.scope.outputs.appstorecli == 'true'", feature_artifact)
+        self.assertIn("if: always() && steps.scope.outputs.cli == 'true'", feature_artifact)
         for artifact in (feature_artifact, full_artifact):
             self.assertIn("remote-mcp-startup.log", artifact)
             self.assertIn("remote-mcp-connected.log", artifact)

@@ -247,7 +247,7 @@ func PutSecret(ctx context.Context, o Owner, ref Ref, value []byte, replace bool
 	if err != nil {
 		return err
 	}
-	change := vault.OwnerChange{Action: "add", Name: ref.Name, ServerID: f.serverID, MediaType: "text/plain", Value: value}
+	change := vault.OwnerChange{Action: "add", Name: ref.Name, ServerID: f.serverID, Value: value}
 	if replace {
 		change.Action, change.AliasID, change.PreviousReference = "update", f.id.ID, f.secret.Ref
 	}
@@ -404,7 +404,7 @@ func Export(ctx context.Context, o Owner, ref Ref, path string, passphrase []byt
 		return ErrMissing
 	}
 	if ref.Kind == Secret && f.secret.Ref != "" {
-		return errors.New("the value of this secret is in an old application store, not in the database")
+		return errors.New("this secret has no value: it was in the removed application store; set it again")
 	}
 	exported, err := o.ExportCredentialAt(ctx, revision, f.id)
 	if err != nil {

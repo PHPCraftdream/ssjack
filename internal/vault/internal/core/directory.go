@@ -11,10 +11,10 @@ import (
 	"sort"
 	"unicode/utf8"
 
-	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/mcpgrant"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
+	"github.com/PHPCraftdream/ssjack/internal/secretref"
 	"github.com/PHPCraftdream/ssjack/internal/sshproxy"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/approval"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/record"
@@ -88,11 +88,11 @@ func (v *Vault) validateDirectory() error {
 			}
 			continue
 		}
-		reference, err := appstoreplaceholder.Parse([]byte(secret.Ref))
+		reference, err := secretref.Parse([]byte(secret.Ref))
 		if err != nil {
 			return errors.New("invalid named secret reference")
 		}
-		canonical, err := appstoreplaceholder.Encode(reference)
+		canonical, err := secretref.Encode(reference)
 		if err != nil || string(canonical) != secret.Ref {
 			return errors.New("named secret reference must be canonical")
 		}
@@ -130,7 +130,7 @@ func (v *Vault) InitializeDirectory(name string, target Target) error {
 	if err := v.validate(); err != nil {
 		return err
 	}
-	if len(v.Targets) != 0 || len(v.Servers) != 0 || len(v.Secrets) != 0 || v.OwnerStore != nil || v.RemoteMCP != nil || v.Approvals != nil {
+	if len(v.Targets) != 0 || len(v.Servers) != 0 || len(v.Secrets) != 0 || v.RemoteMCP != nil || v.Approvals != nil {
 		return errors.New("directory initialization requires an empty database")
 	}
 	id, err := directoryID()
@@ -176,24 +176,6 @@ func (v *Vault) AccountProfile(serverID, account string) (string, error) {
 	return profile, nil
 }
 
-// NamedReference uses an explicit scope; local names never shadow global names.
-func (v *Vault) NamedReference(serverID, name string) (string, error) {
-	if err := v.validate(); err != nil {
-		return "", err
-	}
-	if serverID != "" {
-		if _, exists := v.Servers[serverID]; !exists {
-			return "", errors.New("server does not exist")
-		}
-	}
-	for _, secret := range v.Secrets {
-		if secret.ServerID == serverID && secret.Name == name {
-			return secret.Ref, nil
-		}
-	}
-	return "", errors.New("named secret does not exist in selected scope")
-}
-
 func (v *Vault) directoryCopy() (*Vault, error) {
 	if err := v.validate(); err != nil {
 		return nil, err
@@ -201,7 +183,7 @@ func (v *Vault) directoryCopy() (*Vault, error) {
 	if v.Version != 2 {
 		return nil, errors.New("directory payload schema v2 is required")
 	}
-	copy := &Vault{Version: 2, Targets: make(map[string]Target), Servers: make(map[string]Server), Secrets: make(map[string]SecretBinding), OwnerStore: v.OwnerStore, RemoteMCP: v.RemoteMCP}
+	copy := &Vault{Version: 2, Targets: make(map[string]Target), Servers: make(map[string]Server), Secrets: make(map[string]SecretBinding), RemoteMCP: v.RemoteMCP}
 	for name, target := range v.Targets {
 		copy.Targets[name] = target
 	}
@@ -360,9 +342,6 @@ func (v *Vault) RenameServer(id, name string) error {
 }
 
 func (v *Vault) RemoveSecretBinding(id string) error {
-	if v.OwnerStore != nil && v.OwnerStore.Pending != nil {
-		return errors.New("resolve the pending owner intent before removing secret bindings")
-	}
 	copy, err := v.directoryCopy()
 	if err != nil {
 		return err
@@ -430,33 +409,6 @@ func (v *Vault) UsableSecrets(serverID string) map[string][]byte {
 		}
 	}
 	return result
-}
-
-// BindSecret updates exact metadata only; value writes use the app-store lifecycle.
-func (v *Vault) BindSecret(id string, secret SecretBinding) (string, error) {
-	if v.OwnerStore != nil && v.OwnerStore.Pending != nil {
-		return "", errors.New("resolve the pending owner intent before changing secret bindings")
-	}
-	copy, err := v.directoryCopy()
-	if err != nil {
-		return "", err
-	}
-	if id == "" {
-		id, err = directoryID()
-		if err != nil {
-			return "", err
-		}
-		if _, collision := copy.Secrets[id]; collision {
-			return "", errors.New("secret identity collision")
-		}
-	} else if _, exists := copy.Secrets[id]; !exists {
-		return "", errors.New("named secret does not exist")
-	}
-	copy.Secrets[id] = secret
-	if err := v.applyDirectory(copy); err != nil {
-		return "", err
-	}
-	return id, nil
 }
 
 // SetServerProxy atomically updates every account. Nil explicitly selects direct.
@@ -743,9 +695,6 @@ func (v *Vault) remoteMCPCapture(ctx context.Context, path string, digest [32]by
 	if digest == ([32]byte{}) || digest != v.revision {
 		return nil, mcpgrant.ErrGrant
 	}
-	if v.OwnerStore != nil && v.OwnerStore.Pending != nil {
-		return nil, mcpgrant.ErrGrant
-	}
 	if !v.HasMCPContext(profile) {
 		return nil, mcpgrant.ErrGrant
 	}
@@ -821,7 +770,7 @@ func clearConfirmedMCPRecords(records []mcpgrant.Record) {
 }
 
 // LegacyOutputGuard captures authenticated version-1 credentials before Close.
-// Version 2 requires the coordinator's confirmed linked-value admission instead.
+// Version 2 uses Session.OutputGuardAt.
 func (v *Vault) LegacyOutputGuard(ctx context.Context, path string) (*outputguard.Snapshot, error) {
 	if v == nil || ctx == nil || ctx.Err() != nil || v.Version != 1 || verifyVaultCapture(ctx, path, v) != nil {
 		return nil, outputguard.ErrGuard
@@ -883,9 +832,6 @@ func CredentialGuard(v *Vault) (*outputguard.Snapshot, error) {
 		if !add(value) {
 			return nil, outputguard.ErrGuard
 		}
-	}
-	if v.OwnerStore != nil && !add(v.OwnerStore.Master) {
-		return nil, outputguard.ErrGuard
 	}
 	// Encoded forms are owned here and cleared once the snapshot is built.
 	var derived [][]byte

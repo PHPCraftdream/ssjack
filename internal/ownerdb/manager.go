@@ -8,23 +8,19 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
-	"reflect"
 	"sync"
 
-	"github.com/PHPCraftdream/ssjack/internal/appstorecrypto"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
-	"github.com/PHPCraftdream/ssjack/internal/ownerclone"
 	"github.com/PHPCraftdream/ssjack/internal/ownerlocal"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
 
-var ErrPending = errors.New("owner change requires explicit inspection or database-save recovery")
+var ErrPending = errors.New("the owner database is busy or needs a retry of the last save")
 
 type Status struct {
 	Database vault.SessionStatus
 	Busy     bool
-	Pending  bool
 	Err      error
 }
 
@@ -33,11 +29,6 @@ type Manager struct {
 	closeMu        sync.Mutex
 	path           string
 	db             *vault.Session
-	link           *vault.OwnerStore
-	linking        *vault.OwnerStore
-	pending        *vault.OwnerIntent
-	confirmed      *appstorecrypto.SnapshotCommit
-	resources      *resources
 	guardHistory   *outputguard.Snapshot
 	exportRequest  *ExportRequest
 	busy, rotating bool
@@ -80,24 +71,15 @@ func Adopt(ctx context.Context, path string, loaded *vault.Vault) (*Manager, err
 		loaded.Close()
 		return nil, err
 	}
-	link := copyLink(loaded.OwnerStore)
 	db, err := vault.StartSession(ctx, absolute, loaded)
 	if err != nil {
-		clearLink(link)
 		return nil, err
 	}
 	lifetime, cancel := context.WithCancel(context.Background())
-	m := &Manager{path: absolute, db: db, link: link, jobs: make(chan string, 1), changed: make(chan struct{}), done: make(chan struct{}), ctx: lifetime, cancel: cancel}
-	if link != nil && link.Pending != nil {
-		m.pending = copyIntent(link.Pending)
-		m.err = ErrPending
-	}
+	m := &Manager{path: absolute, db: db, jobs: make(chan string, 1), changed: make(chan struct{}), done: make(chan struct{}), ctx: lifetime, cancel: cancel}
 	go m.run()
 	return m, nil
 }
-
-func copyLink(link *vault.OwnerStore) *vault.OwnerStore { return ownerclone.Link(link) }
-func clearLink(link *vault.OwnerStore)                  { ownerclone.ClearLink(link) }
 
 func (m *Manager) AcceptOwner(ctx context.Context) (ownerlocal.Connection, error) {
 	return m.db.AcceptOwner(ctx)
@@ -392,8 +374,6 @@ func (m *Manager) edit(expected *uint64, edit func(*vault.Vault) error) error {
 		apply = func(edit func(*vault.Vault) error) error { return m.db.ApplyAt(*expected, edit) }
 	}
 	return apply(func(v *vault.Vault) error {
-		owner := copyLink(v.OwnerStore)
-		defer clearLink(owner)
 		aliases := maps.Clone(v.Secrets)
 		values := make(map[string][32]byte, len(v.SecretValues))
 		for id, value := range v.SecretValues {
@@ -402,7 +382,7 @@ func (m *Manager) edit(expected *uint64, edit func(*vault.Vault) error) error {
 		if err := edit(v); err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(owner, v.OwnerStore) || !maps.Equal(aliases, v.Secrets) || len(values) != len(v.SecretValues) {
+		if !maps.Equal(aliases, v.Secrets) || len(values) != len(v.SecretValues) {
 			return errSecretsInForm
 		}
 		for id, value := range v.SecretValues {
@@ -423,7 +403,7 @@ func (m *Manager) SubmitAt(expected uint64, change vault.OwnerChange) error {
 func (m *Manager) submit(expected *uint64, change vault.OwnerChange) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.closing || m.busy || m.pending != nil || m.err != nil || m.db == nil || m.imp.owns() || m.rotationBlocksMutation() {
+	if m.closed || m.closing || m.busy || m.err != nil || m.db == nil || m.imp.owns() || m.rotationBlocksMutation() {
 		return ErrPending
 	}
 	apply := m.db.Apply
@@ -435,8 +415,8 @@ func (m *Manager) submit(expected *uint64, change vault.OwnerChange) error {
 
 var errSecretChanged = errors.New("the secret changed before the requested edit")
 
-// changeSecret writes a value into the database. A secret that was only a
-// reference to an application store gets its new value here, too.
+// changeSecret writes a value into the database. A reference of an
+// earlier version is replaced by the value.
 func changeSecret(v *vault.Vault, change vault.OwnerChange) error {
 	if change.Action == "add" {
 		_, err := v.SetSecret("", change.Name, change.ServerID, change.Value)
@@ -472,20 +452,17 @@ func (m *Manager) admit(expected *uint64, publish func() error) error {
 func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return Status{Database: m.db.Status(), Busy: m.busy, Pending: m.pending != nil, Err: m.err}
+	return Status{Database: m.db.Status(), Busy: m.busy, Err: m.err}
 }
 
 func (m *Manager) Flush(ctx context.Context) error {
 	for {
 		m.mu.Lock()
 		if !m.busy {
-			err, pending := m.err, m.pending != nil
+			err := m.err
 			m.mu.Unlock()
 			if err != nil {
 				return err
-			}
-			if pending {
-				return ErrPending
 			}
 			return m.db.Flush(ctx)
 		}
@@ -510,12 +487,6 @@ func (m *Manager) Close(ctx context.Context) error {
 	m.closing = true
 	m.mu.Unlock()
 	if err := m.Flush(ctx); err != nil {
-		m.mu.Lock()
-		m.closing = false
-		m.mu.Unlock()
-		return err
-	}
-	if err := m.resources.CloseConsumers(ctx); err != nil {
 		m.mu.Lock()
 		m.closing = false
 		m.mu.Unlock()
@@ -553,12 +524,6 @@ func (m *Manager) stop() {
 	m.signal()
 	m.mu.Unlock()
 	<-m.done
-	m.resources.Close()
-	clearLink(m.link)
-	clearLink(m.linking)
-	if m.pending != nil {
-		clear(m.pending.Change.Value)
-	}
 	// Staged import material is RAM-only and is discarded on exit.
 	m.mu.Lock()
 	m.imp.reset()

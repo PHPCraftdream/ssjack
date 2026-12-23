@@ -289,7 +289,6 @@ func TestParameterizedCommandsAndMenuProduceIdenticalOwnerEffects(t *testing.T) 
 		{[]string{"edit-secret", "--scope", "global", "--secret", "token"}, []string{"Global secrets", "token", "[Change secret value]"}, "", "", map[string]string{"Value": "synthetic-input-secret"}},
 		{[]string{"remove-secret", "--scope", "global", "--secret", "token"}, []string{"Global secrets", "token", "[Remove secret]"}, "", "", map[string]string{"Confirmation": "REMOVE"}},
 		{[]string{"export", "--scope", "account", "--server", "production", "--account", "main", "--destination", "synthetic.zip", "--format", "plaintext"}, []string{"Export account and server secrets"}, "production", "main", map[string]string{"Confirmation": "EXPORT PLAINTEXT"}},
-		{[]string{"link", "--directory", "synthetic-store"}, []string{"Link secret store"}, "", "", map[string]string{"Store unlock secret": "synthetic-input-secret"}},
 		{[]string{"pending", "--action", "retry-db"}, []string{"Pending change"}, "", "", nil},
 		{[]string{"add-mcp-server", "--name", "extra", "--url", "https://extra.invalid/mcp"}, []string{"Remote MCP servers", "[Add MCP server]"}, "", "", nil},
 		{[]string{"edit-mcp-server", "--server", "docs", "--name", "renamed", "--url", "https://changed.invalid/mcp", "--enabled", "false"}, []string{"Remote MCP servers", "docs", "[Edit MCP server]"}, "", "", nil},
@@ -333,7 +332,7 @@ func TestParameterizedCommandsAndMenuProduceIdenticalOwnerEffects(t *testing.T) 
 			if err := command.CommandResult(); err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(remoteEffects(left.state), remoteEffects(right.state)) || !reflect.DeepEqual(accounts(left.state), accounts(right.state)) || !reflect.DeepEqual(left.changes, right.changes) || !reflect.DeepEqual(left.exports, right.exports) || !reflect.DeepEqual(left.calls, right.calls) || left.linkedDirectory != right.linkedDirectory || !reflect.DeepEqual(left.linkedMaster, right.linkedMaster) {
+			if !reflect.DeepEqual(remoteEffects(left.state), remoteEffects(right.state)) || !reflect.DeepEqual(accounts(left.state), accounts(right.state)) || !reflect.DeepEqual(left.changes, right.changes) || !reflect.DeepEqual(left.exports, right.exports) || !reflect.DeepEqual(left.calls, right.calls) {
 				t.Fatal("command and menu used different owner effects or scopes")
 			}
 		})

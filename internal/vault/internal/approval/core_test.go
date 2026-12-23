@@ -116,12 +116,8 @@ func TestVaultApplicationApprovals(t *testing.T) {
 			t.Fatal("applications without servers and secrets was accepted")
 		}
 	})
-	t.Run("eight section round trip", func(t *testing.T) {
+	t.Run("seven section round trip", func(t *testing.T) {
 		v, sshID, _ := vaulttest.RemoteFixture(t)
-		link := core.OwnerStore{Directory: t.TempDir(), StoreID: vaulttest.OwnerID(1), Master: []byte("synthetic round-trip master")}
-		if err := v.LinkOwnerStore(link); err != nil {
-			t.Fatal(err)
-		}
 		rec := record(t, "tool")
 		if err := v.ApproveApplication(rec, ""); err != nil {
 			t.Fatal(err)
@@ -144,20 +140,19 @@ func TestVaultApplicationApprovals(t *testing.T) {
 		v.Rotation = rotation
 		second, err := core.Marshal(v)
 		if err != nil {
-			t.Fatalf("eight-section vault was refused: %v", err)
+			t.Fatalf("seven-section vault was refused: %v", err)
 		}
 		defer clear(second)
 		decoded.Close()
 		decoded, err = core.Unmarshal(second)
 		if err != nil {
-			t.Fatalf("eight-section vault did not reload: %v", err)
+			t.Fatalf("seven-section vault did not reload: %v", err)
 		}
 		defer decoded.Close()
-		if decoded.Servers == nil || decoded.Secrets == nil || decoded.OwnerStore == nil ||
-			decoded.OwnerStore.StoreID != link.StoreID || decoded.RemoteMCP == nil ||
+		if decoded.Servers == nil || decoded.Secrets == nil || decoded.RemoteMCP == nil ||
 			decoded.Rotation == nil || decoded.Rotation.Phase != core.RotationArchived ||
 			decoded.Approvals["tool"] != rec {
-			t.Fatal("eight-section round trip lost a section")
+			t.Fatal("seven-section round trip lost a section")
 		}
 	})
 	t.Run("v1 rejects approvals", func(t *testing.T) {
@@ -260,7 +255,7 @@ func TestInitializeDirectoryRefusesApprovalsOnlyVault(t *testing.T) {
 	if err := v.ApproveApplication(record(t, "solo"), ""); err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Servers) != 0 || len(v.Targets) != 0 || len(v.Secrets) != 0 || v.OwnerStore != nil || v.RemoteMCP != nil {
+	if len(v.Servers) != 0 || len(v.Targets) != 0 || len(v.Secrets) != 0 || v.RemoteMCP != nil {
 		t.Fatal("fixture vault is not approvals-only")
 	}
 	target := vaulttest.Target(t)

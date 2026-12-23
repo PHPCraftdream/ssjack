@@ -50,11 +50,8 @@ func (m *Model) describe() string {
 	if secret, exists := m.metadata.Secrets[at.secret]; exists {
 		label += "\nSecret " + escaped(secret.Name) + " / write {{" + escaped(secret.Name) + "}} in an agent's SSH command or mcp-jack call"
 		if secret.Ref != "" {
-			label += "\nIts value is in an old application store; change it to keep it in this database."
+			label += "\nIts value is not in this database (it was in the removed application store); set it again."
 		}
-	}
-	if m.metadata.OwnerStore != nil && m.metadata.OwnerStore.PendingID != "" {
-		label += "\nPending change: " + escaped(m.metadata.OwnerStore.PendingPhase)
 	}
 	return label
 }
@@ -154,11 +151,6 @@ func (m *Model) openForm(action string) {
 			m.message = "Export scope is unavailable."
 			return
 		}
-	case "link":
-		f.fields = []field{
-			input("Store directory", "Existing authenticated installation; no new store is created.", 4096, false, ""),
-			input("Store unlock secret", "Stored only inside the encrypted owner database.", 16384, true, ""),
-		}
 	case "add-secret", "edit-secret":
 		name := ""
 		if action == "edit-secret" {
@@ -193,7 +185,7 @@ func (m *Model) openForm(action string) {
 			input("SSH account", "Account of that SSH server; it must allow agent usage.", 64, false, ""),
 		}
 	case "pending":
-		f.fields = []field{input("Action", "retry-db, reconcile, resume-draft, cancel-draft, resume-import or abort-import; no automatic replay.", 32, false, "")}
+		f.fields = []field{input("Action", "retry-db, resume-import or abort-import; no automatic replay.", 32, false, "")}
 	case "import", "import-confirm":
 		if !m.prepareImportForm(f) {
 			return
@@ -266,8 +258,6 @@ func (m *Model) perform(f *form) error {
 		return m.performExport(f)
 	case "import", "import-confirm":
 		return m.performImport(f)
-	case "link":
-		return m.backend.Link(value(0), f.fields[1].value)
 	case "add-server", "add-account", "edit-account", "rename-server", "edit-server", "edit-proxy",
 		"add-mcp-server", "edit-mcp-server", "remove-mcp-server", "add-mcp-account", "edit-mcp-account", "rename-mcp-account", "remove-mcp-account", "edit-mcp-header":
 		unencrypted, err := owneredit.Dispatch(m.backend, directoryChange(f))
@@ -348,7 +338,7 @@ func (s jackSaver) Flush(c context.Context) error {
 }
 func (s jackSaver) Durable(r uint64) bool {
 	x := s.backend.Status()
-	return x.Database.Revision == r && x.Database.SavedRevision == r && !x.Database.Pending && x.Database.Err == nil && !x.Pending && !x.Busy && x.Err == nil
+	return x.Database.Revision == r && x.Database.SavedRevision == r && !x.Database.Pending && x.Database.Err == nil && !x.Busy && x.Err == nil
 }
 
 func decodeJackServerKey(encoded string) ([]byte, error) {
@@ -705,7 +695,7 @@ func (m *Model) commandDone(message operationMsg) tea.Cmd {
 		defer cancel()
 		err := m.backend.Flush(ctx)
 		status, imported := m.backend.Status(), m.backend.ImportStatus()
-		if err == nil && (status.Err != nil || status.Database.Err != nil || status.Database.Pending || status.Pending || status.Busy) {
+		if err == nil && (status.Err != nil || status.Database.Err != nil || status.Database.Pending || status.Busy) {
 			err = ownercommand.ErrOperation
 		}
 		if err == nil && (message.action == "import-confirm" || m.command.Request.Fields["Action"] == "resume-import") && imported.Phase != ownerdb.ImportComplete {

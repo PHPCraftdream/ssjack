@@ -11,7 +11,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/agent"
-	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/appstore"
+	"github.com/PHPCraftdream/ssjack/internal/broker"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/PHPCraftdream/ssjack/internal/remote"
 )
@@ -19,8 +19,17 @@ import (
 const Warning = "WARNING: MCP known-literal output filtering is DISABLED for this launch. Encryption, grants and application bootstrap-token masking remain enabled. Human SSH sessions are always unfiltered.\n"
 
 func RequireTerminal() error {
-	if appstore.RejectBrokerEnv() != nil || !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stderr.Fd())) {
+	if rejectBrokerEnv() != nil || !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stderr.Fd())) {
 		return errors.New("--no-output-filter requires a trusted input/warning terminal outside broker sessions")
+	}
+	return nil
+}
+
+func rejectBrokerEnv() error {
+	for _, name := range []string{broker.EnvFile, broker.EnvToken, broker.EnvSession, broker.EnvEndpoint, broker.EnvPin, "SSJACK_APP_ENDPOINT", "SSJACK_APP_TOKEN", "SSJACK_APP_CERTIFICATE_SHA256"} {
+		if os.Getenv(name) != "" {
+			return errors.New("inside a broker session")
+		}
 	}
 	return nil
 }

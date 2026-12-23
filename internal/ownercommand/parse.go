@@ -151,7 +151,7 @@ func (r Request) validate(spec Spec, seen map[string]bool) error {
 	}
 	if action, ok := r.Fields["Action"]; ok {
 		switch action {
-		case "retry-db", "reconcile", "resume-draft", "cancel-draft", "resume-import", "abort-import":
+		case "retry-db", "resume-import", "abort-import":
 		default:
 			return ErrArguments
 		}

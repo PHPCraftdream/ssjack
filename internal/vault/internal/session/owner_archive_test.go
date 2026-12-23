@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,9 +17,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerarchive"
+	"github.com/PHPCraftdream/ssjack/internal/secretref"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/approval"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/core"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/record"
@@ -92,7 +93,7 @@ func TestOwnerExportSelectsAccountsAndExplicitSecretScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, scope := range []string{"", first, second} {
-		if _, err := v.BindSecret("", SecretBinding{Name: "token", ServerID: scope, Ref: vaulttest.DirectoryRef(t, 1)}); err != nil {
+		if _, err := v.SetSecret("", "token", scope, []byte("synthetic-selected-value")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -103,26 +104,6 @@ func TestOwnerExportSelectsAccountsAndExplicitSecretScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer plan.Close()
-	bindings := plan.Bindings()
-	if len(bindings) != 2 {
-		t.Fatal("export did not select exact global and server scopes")
-	}
-	for id, binding := range bindings {
-		if binding.ServerID == second {
-			t.Fatal("export included another server's secret")
-		}
-		ref, err := appstoreplaceholder.Parse([]byte(binding.Ref))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := plan.Add(id, ref, []byte("synthetic-selected-value")); err != nil {
-			t.Fatal(err)
-		}
-		delete(bindings, id)
-	}
-	if len(plan.Bindings()) != 2 {
-		t.Fatal("caller changed the prepared scope metadata")
-	}
 	if status := s.Status(); status.Pending || status.Revision != 0 {
 		t.Fatal("export preparation queued database persistence")
 	}
@@ -163,7 +144,7 @@ func TestOwnerExportSelectsAccountsAndExplicitSecretScopes(t *testing.T) {
 	}
 	defer selected.Close()
 	profile := v.Servers[first].Accounts["second"]
-	if len(selected.Servers) != 1 || len(selected.Targets) != 1 || len(selected.Secrets) != 2 || selected.OwnerStore != nil || !bytes.Equal(selected.Targets[profile].Password, passwordAccount.Password) {
+	if len(selected.Servers) != 1 || len(selected.Targets) != 1 || len(selected.Secrets) != 2 || !bytes.Equal(selected.Targets[profile].Password, passwordAccount.Password) {
 		t.Fatal("export lost selected credentials or included unselected material")
 	}
 	if len(v.Servers) != 2 || len(v.Servers[first].Accounts) != 2 {
@@ -242,10 +223,9 @@ func newImportFixture(t *testing.T, tokenValue []byte) *importFixture {
 		scope, name string
 		value       []byte
 	}{{"", "token", tokenValue}, {alpha, "dbpass", []byte("synthetic-alpha-value")}, {beta, "dbpass", []byte("synthetic-beta-value")}} {
-		id, err := v.BindSecret("", SecretBinding{Name: spec.name, ServerID: spec.scope, Ref: vaulttest.DirectoryRef(t, byte(n+1))})
-		if err != nil {
-			t.Fatal(err)
-		}
+		// An archive of an earlier version: references and separate values.
+		id := importID(900 + n)
+		v.Secrets[id] = SecretBinding{Name: spec.name, ServerID: spec.scope, Ref: vaulttest.DirectoryRef(t, byte(n+1))}
 		values[id] = spec.value
 		if n == 0 {
 			fx.tokenID = id
@@ -253,22 +233,29 @@ func newImportFixture(t *testing.T, tokenValue []byte) *importFixture {
 	}
 	s := newSession(v, func(context.Context, []byte) error { return nil }, func() {})
 	t.Cleanup(s.Discard)
-	plan, err := s.PrepareOwnerExport(ExportSelection{Servers: map[string][]string{alpha: {"main", "deploy"}, beta: {"main"}}, GlobalSecrets: true})
+	if _, err := s.PrepareOwnerExport(ExportSelection{GlobalSecrets: true}); !errors.Is(err, ErrRemovedStore) || !strings.HasSuffix(err.Error(), ": token") {
+		t.Fatalf("export of a reference: %v", err)
+	}
+	encoded, err := core.Marshal(v)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer plan.Close()
-	for id, binding := range plan.Bindings() {
-		reference, err := appstoreplaceholder.Parse([]byte(binding.Ref))
+	archive, err := ownerarchive.New(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	for id, value := range values {
+		reference, err := secretref.Parse([]byte(v.Secrets[id].Ref))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := plan.Add(id, reference, values[id]); err != nil {
+		if err := archive.Add(id, reference, value); err != nil {
 			t.Fatal(err)
 		}
 	}
 	path := filepath.Join(t.TempDir(), "owner.zip")
-	if err := plan.WritePlaintext(context.Background(), path, "EXPORT PLAINTEXT"); err != nil {
+	if err := archive.WritePlaintext(context.Background(), path, "EXPORT PLAINTEXT"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -287,14 +274,9 @@ func newImportFixture(t *testing.T, tokenValue []byte) *importFixture {
 	return fx
 }
 
-func importDestination(t *testing.T, linked bool, mutate func(*Vault)) *Session {
+func importDestination(t *testing.T, mutate func(*Vault)) *Session {
 	t.Helper()
 	v := core.NewDirectory()
-	if linked {
-		if err := v.LinkOwnerStore(OwnerStore{Directory: t.TempDir(), StoreID: vaulttest.OwnerID(1), Master: []byte("synthetic destination master")}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if mutate != nil {
 		mutate(v)
 	}
@@ -381,9 +363,9 @@ func TestOwnerImportCloseClearsValues(t *testing.T) {
 
 func TestOwnerImportApplyPreservesIdentityAndCredentials(t *testing.T) {
 	fx := newImportFixture(t, []byte("synthetic-global-value"))
-	s := importDestination(t, true, nil)
+	s := importDestination(t, nil)
 	if conflicts, err := s.ImportConflicts(fx.imported); err != nil || len(conflicts) != 0 {
-		t.Fatal("empty linked destination reported conflicts")
+		t.Fatal("empty destination reported conflicts")
 	}
 	if err := s.ApplyOwnerImportDirectory(fx.imported); err != nil {
 		t.Fatal(err)
@@ -392,7 +374,7 @@ func TestOwnerImportApplyPreservesIdentityAndCredentials(t *testing.T) {
 		t.Fatal("import did not use exactly one Apply")
 	}
 	inspectSession(s, func(v *Vault) {
-		if len(v.Servers) != 2 || len(v.Targets) != 3 || len(v.Secrets) != 3 || len(v.SecretValues) != 3 || v.OwnerStore == nil || v.OwnerStore.Pending != nil || v.OwnerStore.StoreID != vaulttest.OwnerID(1) {
+		if len(v.Servers) != 2 || len(v.Targets) != 3 || len(v.Secrets) != 3 || len(v.SecretValues) != 3 {
 			t.Fatal("import did not add exactly the servers, credentials and secrets")
 		}
 		for _, secret := range fx.imported.secrets {
@@ -423,23 +405,20 @@ func TestOwnerImportApplyPreservesIdentityAndCredentials(t *testing.T) {
 	}
 }
 
-// No application store has to exist: values go into the database.
 func TestOwnerImportOfSecretsAlone(t *testing.T) {
 	i := &OwnerImport{servers: map[string]Server{}, targets: map[string]Target{}, secrets: []importSecret{{aliasID: vaulttest.OwnerID(3), name: "only", value: []byte("synthetic"), supported: true}}}
-	for _, linked := range []bool{true, false} {
-		s := importDestination(t, linked, nil)
-		if err := s.ApplyOwnerImportDirectory(i); err != nil || s.Status().Revision != 1 || s.VerifyOwnerImportDirectory(i) != nil {
-			t.Fatalf("linked=%t: secret-only import failed: %v", linked, err)
-		}
-		if err := s.Apply(func(v *Vault) error {
-			_, err := v.SetSecret(vaulttest.OwnerID(3), "only", "", []byte("changed"))
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if s.VerifyOwnerImportDirectory(i) != ErrImportChanged {
-			t.Fatal("a changed value passed the import check")
-		}
+	s := importDestination(t, nil)
+	if err := s.ApplyOwnerImportDirectory(i); err != nil || s.Status().Revision != 1 || s.VerifyOwnerImportDirectory(i) != nil {
+		t.Fatalf("secret-only import failed: %v", err)
+	}
+	if err := s.Apply(func(v *Vault) error {
+		_, err := v.SetSecret(vaulttest.OwnerID(3), "only", "", []byte("changed"))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if s.VerifyOwnerImportDirectory(i) != ErrImportChanged {
+		t.Fatal("a changed value passed the import check")
 	}
 }
 
@@ -588,7 +567,7 @@ func TestOwnerMCPArchiveImportDropsJackBindings(t *testing.T) {
 	if imported.remoteMCP == nil || len(imported.remoteMCP.Accounts) == 0 || len(imported.remoteMCP.JackBindings) != 0 {
 		t.Fatal("import kept a binding or lost the accounts")
 	}
-	destination := importDestination(t, false, nil)
+	destination := importDestination(t, nil)
 	if destination.ApplyOwnerImportDirectory(imported) != nil {
 		t.Fatal("import apply failed")
 	}
@@ -705,7 +684,7 @@ func TestOwnerMCPArchiveMCPOnlyIsIsolated(t *testing.T) {
 	if len(imported.servers) != 0 || len(imported.targets) != 0 || len(imported.remoteMCP.Last) != 0 || len(imported.remoteMCP.Accounts) != 1 {
 		t.Fatal("MCP-only import invented SSH context or included records")
 	}
-	destination := importDestination(t, false, nil)
+	destination := importDestination(t, nil)
 	if err := destination.ApplyOwnerImportDirectory(imported); err != nil || destination.Status().Revision != 1 || destination.VerifyOwnerImportDirectory(imported) != nil {
 		t.Fatal("MCP-only import did not apply and verify once")
 	}
@@ -738,7 +717,7 @@ func TestOwnerMCPImportConflictsLeaveExistingSSHProfileUntouched(t *testing.T) {
 func TestOwnerMCPImportResumeVerificationChecksPrivateMutations(t *testing.T) {
 	fx := newMCPArchiveFixture(t)
 	imported := exportedMCPImport(t, fx.session, ExportSelection{Servers: map[string][]string{fx.sshID: {"main"}}, RemoteMCP: fx.bindings})
-	destination := importDestination(t, false, nil)
+	destination := importDestination(t, nil)
 	if err := destination.ApplyOwnerImportDirectory(imported); err != nil || destination.VerifyOwnerImportDirectory(imported) != nil {
 		t.Fatal("freshly applied MCP import did not verify")
 	}
@@ -767,7 +746,7 @@ func TestOwnerMCPImportResumeVerificationChecksPrivateMutations(t *testing.T) {
 		t.Fatal("resume verification missed an imported MCP header mutation")
 	}
 
-	lastDestination := importDestination(t, false, nil)
+	lastDestination := importDestination(t, nil)
 	if err := lastDestination.ApplyOwnerImportDirectory(imported); err != nil || lastDestination.VerifyOwnerImportDirectory(imported) != nil {
 		t.Fatal("freshly applied MCP import did not verify before Last mutation")
 	}
@@ -782,7 +761,7 @@ func TestOwnerMCPImportResumeVerificationChecksPrivateMutations(t *testing.T) {
 func TestOwnerMCPImportResumeDetectsChangedAuthentication(t *testing.T) {
 	fx := newMCPArchiveFixture(t)
 	imported := exportedMCPImport(t, fx.session, ExportSelection{Servers: map[string][]string{fx.sshID: {"main"}}, RemoteMCP: fx.bindings})
-	destination := importDestination(t, false, nil)
+	destination := importDestination(t, nil)
 	if err := destination.ApplyOwnerImportDirectory(imported); err != nil {
 		t.Fatal(err)
 	}
@@ -819,7 +798,7 @@ func TestOwnerMCPImportDestinationConflicts(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			destination := importDestination(t, false, func(state *Vault) {
+			destination := importDestination(t, func(state *Vault) {
 				state.RemoteMCP = mcpdirectory.New()
 				if _, err := state.RemoteMCP.AddServer(test.existingName, test.endpoint); err != nil {
 					t.Fatal(err)
@@ -832,7 +811,7 @@ func TestOwnerMCPImportDestinationConflicts(t *testing.T) {
 		})
 	}
 	t.Run("server limit", func(t *testing.T) {
-		destination := importDestination(t, false, func(state *Vault) {
+		destination := importDestination(t, func(state *Vault) {
 			state.RemoteMCP = mcpdirectory.New()
 			for n := 0; n < mcpdirectory.MaxServers; n++ {
 				name := fmt.Sprintf("existing-%02d", n)
@@ -910,7 +889,7 @@ func TestOwnerMCPArchiveAllowsSharedSourceURLsButRefusesDestinationCollision(t *
 		}
 	}
 
-	empty := importDestination(t, false, nil)
+	empty := importDestination(t, nil)
 	if conflicts, err := empty.ImportConflicts(imported); err != nil || len(conflicts) != 0 {
 		t.Fatalf("shared-URL archive conflicted with empty destination: %v", conflicts)
 	}
@@ -931,7 +910,7 @@ func TestOwnerMCPArchiveAllowsSharedSourceURLsButRefusesDestinationCollision(t *
 
 	var existingServerID, existingAccountID string
 	const existingSecret = "synthetic-destination-secret"
-	collision := importDestination(t, false, func(current *Vault) {
+	collision := importDestination(t, func(current *Vault) {
 		current.RemoteMCP = mcpdirectory.New()
 		var err error
 		existingServerID, err = current.RemoteMCP.AddServer("destination", sharedURL)

@@ -12,8 +12,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreref"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpacket"
@@ -33,8 +31,6 @@ type backend struct {
 	flushErr        error
 	flushes         int
 	partial         bool
-	linkedDirectory string
-	linkedMaster    []byte
 	archivePath     string
 	archivePassword []byte
 }
@@ -47,18 +43,11 @@ func fixture(t *testing.T) *backend {
 	}
 	pin := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(public)))
 	server, alias := strings.Repeat("01", 16), strings.Repeat("02", 16)
-	reference, err := appstoreref.New([16]byte{1}, [16]byte{2}, [16]byte{3}, [16]byte{4})
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := appstoreplaceholder.Encode(reference)
-	if err != nil {
-		t.Fatal(err)
-	}
 	v := vault.NewDirectory()
 	v.Targets["production"] = vault.Target{Address: "example.invalid:22", User: "operator", Password: []byte("synthetic-existing-password"), HostKeys: []string{pin}, Usage: "both"}
 	v.Servers[server] = vault.Server{Name: "production", Accounts: map[string]string{"main": "production"}}
-	v.Secrets[alias] = vault.SecretBinding{Name: "token", Ref: string(encoded)}
+	v.Secrets[alias] = vault.SecretBinding{Name: "token"}
+	v.SecretValues = map[string][]byte{alias: []byte("synthetic-existing-value")}
 	v.RemoteMCP = mcpdirectory.New()
 	mcpServer, mcpAccount, boundAccount, boundServer := strings.Repeat("03", 16), strings.Repeat("04", 16), strings.Repeat("05", 16), strings.Repeat("06", 16)
 	v.RemoteMCP.Servers[mcpServer] = mcpdirectory.Server{Name: "docs", URL: "https://docs.invalid/mcp", Enabled: true, Revision: 1}
@@ -126,12 +115,6 @@ func (b *backend) record(action string) error {
 	b.calls = append(b.calls, action)
 	return nil
 }
-func (b *backend) Link(directory string, master []byte) error {
-	b.mu.Lock()
-	b.linkedDirectory, b.linkedMaster = directory, append([]byte(nil), master...)
-	b.mu.Unlock()
-	return b.record("link")
-}
 func (b *backend) ApproveApplication(ownerpacket.ApprovalChange) error {
 	return b.record("approve-application")
 }
@@ -139,9 +122,6 @@ func (b *backend) RevokeApplication(ownerpacket.ApprovalChange) error {
 	return b.record("revoke-application")
 }
 func (b *backend) RetryDatabase() error { return b.record("retry-db") }
-func (b *backend) Reconcile() error     { return b.record("reconcile") }
-func (b *backend) ResumeDraft() error   { return b.record("resume-draft") }
-func (b *backend) CancelDraft() error   { return b.record("cancel-draft") }
 func (b *backend) ResumeImport() error  { return b.record("resume-import") }
 func (b *backend) AbortImport() error   { return b.record("abort-import") }
 func (b *backend) InspectImport(path string, password []byte) error {

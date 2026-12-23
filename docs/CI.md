@@ -28,8 +28,7 @@ a CI artifact. Newer runs cancel obsolete feature runs for the same event ref;
 full sprint/release checks are not cancelled by this feature concurrency group.
 
 The CI Python helpers live in per-topic folders under `scripts/ci/` (`plan`,
-`workflows`, `owner`, `appstore`, `declarative`, `delivery`, `conformance`,
-`remote_mcp`), at most seven code files each. Unittest discovery does not enter
+`workflows`, `owner`, `declarative`, `remote_mcp`), at most seven code files each. Unittest discovery does not enter
 folders without `__init__.py`, so `python3 scripts/ci/run_tests.py` runs
 `unittest discover` once per folder containing `test_*.py` and fails if any
 folder fails or none is found. A new test file is picked up by placing it in any

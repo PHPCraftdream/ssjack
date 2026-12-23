@@ -1,6 +1,6 @@
 # Declarative MCP specification
 
-**Status: broader proposed design plus a narrow implemented runtime.** This directory describes more than the Linux/amd64 synthetic metadata/delivery slice. Required root acceptance passed as part of [full CI 41796602948](https://github.com/PHPCraftdream/ssjack/actions/runs/41796602948) on ssjack `0576409`; that is not production enrollment, a general v1 driver, independent security audit or application adoption. See [authority boundary](authority.md) for actual runtime scope.
+**Status: broader proposed design plus a narrow implemented runtime.** This directory describes more than the Linux/amd64 synthetic metadata slice. Required root acceptance passed as part of [full CI 41796602948](https://github.com/PHPCraftdream/ssjack/actions/runs/41796602948) on ssjack `0576409`; that is not production enrollment, a general v1 driver, independent security audit or application adoption. See [authority boundary](authority.md) for actual runtime scope.
 
 ## Pages
 
@@ -13,7 +13,7 @@
 
 ## Current source-slice status
 
-The separate `ssjack declarative setup|register|revoke|run` path implements only the Linux/amd64 fixed synthetic-metadata slice described in [authority](authority.md). It has two MCP tools and is not the proposed general declarative v1. Separate `register-delivery|revoke-delivery` grants support the fixed synthetic confidential-delivery route through `appstore unlock`; they do not authorize general driver execution or the separately granted text adapters. No production enrollment distribution, generic secret resolver, sandbox or restart-durable general operation journal is supplied. The source-specific CI receipt above establishes the narrow regression path only. The broader enrollment/driver/policy/lifecycle text below remains proposed design, not implemented requirements.
+The separate `ssjack declarative setup|register|revoke|run` path implements only the Linux/amd64 fixed synthetic-metadata slice described in [authority](authority.md). It has two MCP tools and is not the proposed general declarative v1. No production enrollment distribution, generic secret resolver, sandbox or restart-durable general operation journal is supplied. The source-specific CI receipt above establishes the narrow regression path only. The broader enrollment/driver/policy/lifecycle text below remains proposed design, not implemented requirements.
 
 
 There is no generic production v1 driver runner or general-purpose launch path. The narrow synthetic metadata route does use immutable artifact binding and a Linux/amd64 process exchange; it does not supply the broader v1 execution contract. A disconnected `internal/driverframe` transport-framing prerequisite also exists. It is not the generic v1 runtime and does not implement that contract's full schema, sandbox, enrollment, or lifecycle obligations. `internal/driverexec` is absent. Do not infer an empty child environment or any other environment guarantee on Windows.
@@ -86,4 +86,4 @@ Keeper owns authorization, scope, policy, plan binding, operation records and sa
 
 Protocol, schema, desired and plan digests use policy `JCS-SSJACK-1` integer-only canonical JSON. Domains are `ssjack-schema-v1`, `ssjack-tool-schema-v1`, `ssjack-plan-v1`, `ssjack-desired-v1`, `ssjack-effects-v1`, and `ssjack-enrollment-v1` (ASCII + NUL + canonical bytes). `schemas.md` defines deterministic JSON Schema documents and exact schema IDs/digests; no external bundle or lookup is used. Driver schema subset forbids regex, references, formats, floats and ambiguous composition keywords. Resource schema IDs identify schema documents; resource IDs identify instances. Driver requests/responses are each ≤64 KiB payload (length prefix excluded); outer Ktav encoded frame ≤256 KiB (four-byte prefix excluded). Four ordinary slots and one emergency cancellation slot per enrollment; cancellation has a separate 4096-byte reserve per operation. See policy, driver and protocol.
 
-Tracking references: #131 declarative runtime; #125 application store; #140 crypto/unlock. These identify follow-up tasks only; they do not imply implementation, credentials, approval, or production readiness.
+Tracking references: #131 declarative runtime; #140 crypto/unlock. These identify follow-up tasks only; they do not imply implementation, credentials, approval, or production readiness.

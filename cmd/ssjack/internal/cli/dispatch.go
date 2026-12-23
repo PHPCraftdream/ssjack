@@ -9,7 +9,6 @@ import (
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/jackcmd"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/ownercmd"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/shell"
-	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/textadapter"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/vaultcmd"
 	"github.com/PHPCraftdream/ssjack/internal/application"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
@@ -65,14 +64,8 @@ func namedCommandAllowed(command []string) bool {
 	if len(command) == 0 {
 		return true
 	}
-	if command[0] == "text-adapter" && len(command) > 1 {
-		switch command[1] {
-		case "register", "register-reverse", "revoke", "register-stream", "register-reverse-stream", "revoke-stream":
-			return false
-		}
-	}
 	switch command[0] {
-	case "vault", "list", "add", "show", "edit", "remove", "key", "policy", "doctor", "hostkey", "appstore", "mcp", "declarative", "hook", "install-hooks":
+	case "vault", "list", "add", "show", "edit", "remove", "key", "policy", "doctor", "hostkey", "appstore", "text-adapter", "mcp", "declarative", "hook", "install-hooks":
 		return false
 	}
 	return true
@@ -92,8 +85,8 @@ func dispatchStartupCommand(ctx context.Context, flags *flag.FlagSet, vaultPath,
 		return handledStartup(jackcmd.Run(ctx, flags, vaultPath, server, account, command[1:]))
 	case "cred":
 		return handledStartup(creds.Run(ctx, flags, vaultPath, server, account, command[1:]))
-	case "text-adapter":
-		return handledStartup(textadapter.Run(ctx, vaultPath, profile, command[1:]))
+	case "appstore", "text-adapter":
+		return 1, true, errors.New("the separate application store was removed; secrets are kept in the database: ssjack help cred")
 	case "ssh":
 		if len(command) != 1 {
 			return 1, true, errors.New("usage: ssjack [-p PROFILE] ssh")

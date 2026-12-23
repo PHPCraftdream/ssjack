@@ -37,7 +37,7 @@ The following ssjack-owned formats use Ktav:
 - Protected key containers and encrypted installation metadata.
 - Framed request/response bodies on the primary internal TLS connection.
 
-`.ssh/ssjack.ktav` is a legacy plaintext metadata input, never a normal startup configuration. JSON is used at MCP/configuration boundaries, archive manifests and separately versioned private HTTP text protocols (NDJSON for streaming). The application store has its own authenticated binary format. Existing `json` struct tags are also used by Ktav for field mapping; they do not make database payloads JSON.
+`.ssh/ssjack.ktav` is a legacy plaintext metadata input, never a normal startup configuration. JSON is used at MCP/configuration boundaries and archive manifests. Existing `json` struct tags are also used by Ktav for field mapping; they do not make database payloads JSON.
 
 Normal startup reads only the encrypted profile database. Select a profile with `-p NAME` / `--profile NAME`; absence means `main`, not a guessed single record. Use `ssjack ssh`, `ssjack run claude -c`, and `ssjack edit` for the selected profile.
 
@@ -45,11 +45,11 @@ An old plaintext target file is an explicit migration input only: `ssjack [-p NA
 
 ## Owner session and named directory
 
-`ssjack --interactive` unlocks once and runs the Bubble Tea connection picker and owner editor. Connection points are named server/account pairs; even a singleton requires Enter. Selectors can focus a server/account page without connecting. Server/account forms accept key-file or hidden-password authentication, shared verified host pins and per-account usage. Global and server-local secret values use the linked private app-store path; bindings carry exact refs and explicit stable-server-ID scopes, not a fallback hierarchy.
+`ssjack --interactive` unlocks once and runs the Bubble Tea connection picker and owner editor. Connection points are named server/account pairs; even a singleton requires Enter. Selectors can focus a server/account page without connecting. Server/account forms accept key-file or hidden-password authentication, shared verified host pins and per-account usage. Global and server secrets are names with values in the same database.
 
-The owner coordinator retains authenticated RAM state, serializes encrypted saves and exposes explicit pending-intent recovery. Export scopes all/server/account/global include actual values; encrypted by default, exact `EXPORT PLAINTEXT` for the deliberate alternative. Import inspects existing ZIP archives in RAM, previews metadata and requires `IMPORT`; conflicts refuse without overwrite, and values receive fresh authenticated destination refs. Per-secret intents are durable; the remainder of a partial import plan is RAM-only, with no full-plan restart resume. These owner capabilities are not MCP getters or remote enrollment.
+The owner coordinator retains authenticated RAM state, serializes encrypted saves and exposes explicit recovery of a failed save. Export scopes all/server/account/global include actual values; encrypted by default, exact `EXPORT PLAINTEXT` for the deliberate alternative. Import inspects existing ZIP archives in RAM, previews metadata and requires `IMPORT`; conflicts refuse without overwrite, and an import is one change: all of it or nothing. These owner capabilities are not MCP getters or remote enrollment.
 
-`vault init` creates directory payload schema v2 directly, with the selected profile name as the first server and credential name and one `main` account. Existing directory databases need no conversion; the pre-release profile converter has been removed. `vault upgrade` remains a separate outer-container operation. See [the credential guide](docs/VAULT.md) and [owner menu](docs/application-store/OWNER-TUI.md).
+`vault init` creates directory payload schema v2 directly, with the selected profile name as the first server and credential name and one `main` account. Existing directory databases need no conversion; the pre-release profile converter has been removed. `vault upgrade` remains a separate outer-container operation. See [the credential guide](docs/VAULT.md) and [owner menu](docs/OWNER-MENU.md).
 
 ## Keys and host verification
 
@@ -163,13 +163,9 @@ The installer stages and verifies the candidate, renames the previous executable
 
 Running processes continue their old code until explicitly restarted. After an incompatible bootstrap change, restart the launcher and bridge together. Installers do not migrate the encrypted database or alter SSH credentials.
 
-## Application secrets and separate text adapters
+## Secrets and declarative slice
 
-Application-secret values use a separate encrypted versioned store. The owner directory stores names/scopes/refs and its encrypted store link, not a second ordinary value database. `appstore setup|put|inspect|unlock` covers the explicit installation/first-entry/inspection/fixed-delivery path; owner CRUD and archive import/export extend that path without a public value getter. Setup does not enroll a service. See [store entry](docs/application-store/ENTRY.md) and [owner coordination](docs/application-store/OWNER-COORDINATOR.md).
-
-The Linux/amd64 `text-adapter` CLI is separate from general `app_*` transport and synthetic delivery. Root registers/revokes exact finite grants; a non-root operator unlocks the selected account and installation and launches a direction-specific listener through `serve` (v1) or `serve-stream` (v2). Forward hydration never grants reverse reads. A v2 grant has its own namespace and no v1/raw fallback. A consumer explicitly passes `--stream-references PATH` for large-text deploy/backup (see [consumer conformance](docs/CONSUMER-CONFORMANCE.md)); the file is canonical reference metadata, not approval or values.
-
-Private hydration and reverse-copy pipelines keep selected values out of model/tool responses. Reverse output is a validated reference-only copy, not a rewrite of the source. V2 uses bounded framing and up to 64 MiB decoded input/output, with status-only delivery outcomes. `received` does not establish adoption; uncertain effects must not be retried automatically. Literal replacement does not escape structured formats or discover unknown secrets. A grant may pin `template_sha256` (forward) or list `optional_references` (reverse); a reverse copy with a missing required reference or a remaining known value returns no completed result. See [text adapter](docs/application-store/TEXT-ADAPTER.md), [stream HTTP](docs/application-store/TEXT-STREAM-HTTP.md) and [consumer conformance kit](docs/CONSUMER-CONFORMANCE.md).
+A secret is a key and a value in the encrypted database, global or for one server. A model writes `{{KEY}}` in an SSH command or in a call of a signed mcp-jack server; the keeper inserts the value just before sending and masks it in the answer. See [secrets and placeholders](docs/OWNER-CLI.md#secrets-and-placeholders).
 
 The separate `declarative setup|register|revoke|run` path implements only a synthetic Linux/amd64 metadata slice; general enrollment, restricted-driver execution and lifecycle specifications remain proposals. `--mode declarative` metadata descriptors do not enable that general runtime. See [declarative scope](docs/declarative/README.md).
 

@@ -15,7 +15,7 @@ import (
 
 const (
 	domain          = "ssjack/owner-ipc/v1"
-	protocolVersion = 3
+	protocolVersion = 4
 )
 
 type box interface {

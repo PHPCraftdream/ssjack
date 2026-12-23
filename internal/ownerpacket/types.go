@@ -60,9 +60,7 @@ type SecretChange struct {
 	AliasID           string `json:"alias_id"`
 	Name              string `json:"name"`
 	ServerID          string `json:"server_id"`
-	ObjectID          string `json:"object_id"`
 	PreviousReference string `json:"previous_ref"`
-	MediaType         string `json:"media_type"`
 	Value             []byte `json:"value"`
 }
 type Export struct {
@@ -71,10 +69,6 @@ type Export struct {
 	Global       bool                   `json:"global"`
 	Destination  string                 `json:"destination"`
 	Confirmation string                 `json:"confirmation"`
-}
-type Link struct {
-	Directory string `json:"directory"`
-	Master    []byte `json:"master"`
 }
 type Inspect struct {
 	Path     string `json:"path"`
@@ -96,7 +90,6 @@ type Command struct {
 	Directory   *DirectoryChange   `json:"directory,omitempty"`
 	Secret      *SecretChange      `json:"secret,omitempty"`
 	Export      *Export            `json:"export,omitempty"`
-	Link        *Link              `json:"link,omitempty"`
 	Inspect     *Inspect           `json:"inspect,omitempty"`
 	Approval    *ApprovalChange    `json:"approval,omitempty"`
 	Recovery    string             `json:"recovery,omitempty"`
@@ -120,9 +113,6 @@ func (c *Command) Clear() {
 		clear(c.JackBinding.Seed)
 		clear(c.JackBinding.ServerKey)
 	}
-	if c.Link != nil {
-		clear(c.Link.Master)
-	}
 	if c.Inspect != nil {
 		clear(c.Inspect.Password)
 	}
@@ -138,24 +128,22 @@ type ServerMetadata struct {
 	Proxy             sshproxy.Metadata
 }
 type Binding struct{ Name, ServerID, Ref string }
-type Store struct{ Directory, StoreID, PendingID, PendingPhase string }
 type ApprovalRecord struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
 	Hash string `json:"hash"`
 }
 type Metadata struct {
-	Servers    []ServerMetadata
-	Secrets    map[string]Binding
-	OwnerStore *Store
-	RemoteMCP  mcpdirectory.Metadata
-	Approvals  []ApprovalRecord
+	Servers   []ServerMetadata
+	Secrets   map[string]Binding
+	RemoteMCP mcpdirectory.Metadata
+	Approvals []ApprovalRecord
 }
 type Status struct {
-	Revision, SavedRevision                       uint64
-	Saving, DatabaseFailed, Busy, Pending, Failed bool
-	CipherDigest                                  [32]byte
-	SSH                                           *sshstatus.Status `json:"ssh,omitempty"`
+	Revision, SavedRevision              uint64
+	Saving, DatabaseFailed, Busy, Failed bool
+	CipherDigest                         [32]byte
+	SSH                                  *sshstatus.Status `json:"ssh,omitempty"`
 }
 type Conflict struct{ Kind, Subject string }
 type ImportSecret struct {
@@ -191,13 +179,13 @@ type Reply struct {
 func (c Command) valid() bool {
 	importDecision := c.Operation == "confirm-import" || (c.Operation == "recovery" && (c.Recovery == "resume-import" || c.Recovery == "abort-import"))
 	if c.Operation == "rotation" {
-		return c.Revision != nil && c.Plan == 0 && !importDecision && c.Directory == nil && c.Secret == nil && c.Export == nil && c.Link == nil && c.Inspect == nil && c.Approval == nil && c.JackBinding == nil && c.Recovery == "" && validRotationCommand(c.Rotation)
+		return c.Revision != nil && c.Plan == 0 && !importDecision && c.Directory == nil && c.Secret == nil && c.Export == nil && c.Inspect == nil && c.Approval == nil && c.JackBinding == nil && c.Recovery == "" && validRotationCommand(c.Rotation)
 	}
 	if c.Rotation != nil || importDecision != (c.Plan != 0) {
 		return false
 	}
 	bodies := 0
-	for _, present := range []bool{c.Directory != nil, c.Secret != nil, c.Export != nil, c.Link != nil, c.Inspect != nil, c.Approval != nil, c.JackBinding != nil, c.Recovery != ""} {
+	for _, present := range []bool{c.Directory != nil, c.Secret != nil, c.Export != nil, c.Inspect != nil, c.Approval != nil, c.JackBinding != nil, c.Recovery != ""} {
 		if present {
 			bodies++
 		}
@@ -285,8 +273,6 @@ func (c Command) valid() bool {
 			return false
 		}
 		return len(mcpAccounts) <= 64
-	case "link":
-		return bodies == 1 && c.Link != nil && len(c.Link.Directory) > 0 && len(c.Link.Directory) <= 4096 && len(c.Link.Master) > 0 && len(c.Link.Master) <= 16384
 	case "inspect-import":
 		return bodies == 1 && c.Inspect != nil && len(c.Inspect.Path) > 0 && len(c.Inspect.Path) <= 4096 && len(c.Inspect.Password) <= 16384
 	case "recovery":
@@ -294,7 +280,7 @@ func (c Command) valid() bool {
 			return false
 		}
 		switch c.Recovery {
-		case "retry-db", "reconcile", "resume-draft", "cancel-draft", "resume-import", "abort-import":
+		case "retry-db", "resume-import", "abort-import":
 			return true
 		}
 	}
@@ -458,7 +444,7 @@ func validApproval(change *ApprovalChange, approve bool) bool {
 	if len(change.ApplicationName) == 0 || len(change.ApplicationName) > 64 {
 		return false
 	}
-	// The all-zero digest is rejected to match the repository's existing digest rule (internal/vault/internal/core/ownerstore.go).
+	// The all-zero digest is rejected to match the repository's existing digest rule (internal/vault/internal/core/rotation.go).
 	hash := func(value string) bool {
 		if len(value) != 64 {
 			return false

@@ -217,8 +217,8 @@ func TestRenderPlanAndApplyGolden(t *testing.T) {
 		result declarativeslice.ApplyResult
 		want   string
 	}{
-		{declarativeslice.ApplyResult{OperationID: "op1", State: "SUCCEEDED", Delivery: "RECEIVED"}, "Operation op1: SUCCEEDED\nDelivery: RECEIVED"},
-		{declarativeslice.ApplyResult{OperationID: "op2", State: "UNKNOWN", Delivery: "WITHHELD"}, "Operation op2: UNKNOWN\nDelivery: WITHHELD"},
+		{declarativeslice.ApplyResult{OperationID: "op1", State: "SUCCEEDED"}, "Operation op1: SUCCEEDED"},
+		{declarativeslice.ApplyResult{OperationID: "op2", State: "UNKNOWN"}, "Operation op2: UNKNOWN"},
 		{declarativeslice.ApplyResult{OperationID: "op3", State: "SUCCEEDED"}, "Operation op3: SUCCEEDED"},
 		{declarativeslice.ApplyResult{State: "FAILED"}, "Operation: FAILED"},
 	} {

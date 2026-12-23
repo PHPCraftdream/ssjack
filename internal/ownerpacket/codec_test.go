@@ -82,7 +82,7 @@ func TestOwnerMutualAuthenticationAndFinalSequenceReply(t *testing.T) {
 	handshake(t, server, client)
 	server.peer.sequence, client.peer.sequence = MaxMessages, MaxMessages
 	revision := uint64(0)
-	request := Command{Operation: "secret", Revision: &revision, Secret: &SecretChange{Action: "add", Name: "token", Value: []byte("synthetic-private-owner-value"), MediaType: "text/plain"}}
+	request := Command{Operation: "secret", Revision: &revision, Secret: &SecretChange{Action: "add", Name: "token", Value: []byte("synthetic-private-owner-value")}}
 	encoded, err := client.Command(request)
 	if err != nil || bytes.Contains(encoded, request.Secret.Value) {
 		t.Fatal("request was not encrypted")
@@ -142,7 +142,8 @@ func TestOwnerProtocolRefusesReplayReflectionCrossBindingAndMalformedPayload(t *
 			}
 			switch mode {
 			case "duplicate":
-				data = bytes.Replace(data, []byte(`"version":3`), []byte(`"version":3,"version":3`), 1)
+				version := fmt.Appendf(nil, `"version":%d`, protocolVersion)
+				data = bytes.Replace(data, version, append(append(append([]byte{}, version...), ','), version...), 1)
 			case "unknown":
 				data = append(data[:len(data)-1], []byte(`,"unknown":true}`)...)
 			case "trailing":
@@ -298,10 +299,9 @@ func TestApprovalMetadataMaximalReplyFitsPacketBounds(t *testing.T) {
 	}
 	reply := Reply{
 		Metadata: Metadata{
-			Approvals:  records,
-			Servers:    []ServerMetadata{{ID: "server-a", Name: "production", Address: "host.invalid:22"}, {ID: "server-b", Name: "staging", Address: "staging.invalid:22"}},
-			Secrets:    map[string]Binding{"alias": {Name: "token", ServerID: "server-a", Ref: "reference"}},
-			OwnerStore: &Store{Directory: "store", StoreID: "store-id", PendingID: "pending", PendingPhase: "prepared"},
+			Approvals: records,
+			Servers:   []ServerMetadata{{ID: "server-a", Name: "production", Address: "host.invalid:22"}, {ID: "server-b", Name: "staging", Address: "staging.invalid:22"}},
+			Secrets:   map[string]Binding{"alias": {Name: "token", ServerID: "server-a", Ref: "reference"}},
 		},
 		Import: ImportStatus{Phase: "staged", Published: 1, Total: 2, Preview: Preview{Servers: []ServerMetadata{{ID: "preview", Name: "preview"}}}, Conflicts: []Conflict{{Kind: "destination", Subject: "current"}}},
 	}
@@ -800,7 +800,7 @@ func TestOwnerOperationsRejectMixedApprovalBodies(t *testing.T) {
 	}
 	for _, body := range []Command{
 		{Directory: &DirectoryChange{}}, {Secret: &SecretChange{}}, {Export: &Export{}},
-		{Link: &Link{}}, {Inspect: &Inspect{}}, {Recovery: "retry-db"}, {Rotation: &Rotation{}},
+		{Inspect: &Inspect{}}, {Recovery: "retry-db"}, {Rotation: &Rotation{}},
 	} {
 		body.Operation, body.Revision, body.Approval = "approve_application", &revision, &valid
 		if body.valid() {
@@ -922,7 +922,7 @@ func TestOwnerPacketFullProfile(t *testing.T) {
 	defer clear(value)
 	expected := append([]byte(nil), value...)
 	defer clear(expected)
-	request := Command{Operation: "secret", Revision: &revision, Secret: &SecretChange{Action: "add", Name: "token", Value: value, MediaType: "text/plain"}}
+	request := Command{Operation: "secret", Revision: &revision, Secret: &SecretChange{Action: "add", Name: "token", Value: value}}
 	encoded, err := client.Command(request)
 	if err != nil || bytes.Contains(encoded, value) || bytes.Contains(encoded, password) {
 		t.Fatal("owner request encryption exposed private input")

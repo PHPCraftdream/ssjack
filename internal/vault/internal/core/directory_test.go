@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -16,9 +15,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreref"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
+	"github.com/PHPCraftdream/ssjack/internal/secretref"
 	"github.com/PHPCraftdream/ssjack/internal/sshproxy"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/record"
 	"github.com/ktav-lang/golang/pure"
@@ -199,11 +197,11 @@ func directoryFixture(t *testing.T) (*Vault, string) {
 
 func directoryRef(t *testing.T, version byte) string {
 	t.Helper()
-	r, err := appstoreref.New([16]byte{1}, [16]byte{2}, [16]byte{version}, [16]byte{4})
+	r, err := secretref.New([16]byte{1}, [16]byte{2}, [16]byte{version}, [16]byte{4})
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := appstoreplaceholder.Encode(r)
+	encoded, err := secretref.Encode(r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,47 +295,57 @@ func TestDirectoryAccountsAndStableRename(t *testing.T) {
 	}
 }
 
-func TestDirectoryNamedSecretScopesAndVersions(t *testing.T) {
+// A database of an earlier version may hold references to values in the
+// removed application store and the link to that store.
+func TestDatabaseOfTheRemovedStoreStillOpens(t *testing.T) {
 	v, server := directoryFixture(t)
-	global := SecretBinding{Name: "token", Ref: directoryRef(t, 3)}
-	globalID, err := v.BindSecret("", global)
+	refs := map[string]SecretBinding{
+		"00000000000000000000000000000003": {Name: "token", Ref: directoryRef(t, 3)},
+		"00000000000000000000000000000005": {Name: "token", ServerID: server, Ref: directoryRef(t, 5)},
+	}
+	for id, secret := range refs {
+		v.Secrets[id] = secret
+	}
+	value, err := v.SetSecret("", "stored", "", []byte("a value"))
 	if err != nil {
 		t.Fatal(err)
-	}
-	local := SecretBinding{Name: "token", ServerID: server, Ref: directoryRef(t, 5)}
-	localID, err := v.BindSecret("", local)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for scope, want := range map[string]string{"": global.Ref, server: local.Ref} {
-		got, err := v.NamedReference(scope, "token")
-		if err != nil || got != want {
-			t.Fatal("scope selected the wrong immutable reference")
-		}
-	}
-	if _, err := v.BindSecret("", local); err == nil {
-		t.Fatal("duplicate scoped name was accepted")
-	}
-	local.Name, local.Ref = "renamed", directoryRef(t, 6)
-	gotID, err := v.BindSecret(localID, local)
-	if err != nil || gotID != localID || v.Secrets[globalID] != global {
-		t.Fatal("secret edit changed identity or another scope")
-	}
-	if _, err := v.NamedReference(server, "token"); err == nil {
-		t.Fatal("missing local secret fell back to a global value")
 	}
 	encoded, err := Marshal(v)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer clear(encoded)
-	decoded, err := Unmarshal(encoded)
+	old, err := pure.LoadsStrict(string(encoded))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer decoded.Close()
-	if !reflect.DeepEqual(decoded.Secrets, v.Secrets) {
-		t.Fatal("named reference roundtrip changed metadata")
+	old.(map[string]any)["owner_store"] = map[string]any{"directory": "store", "store_id": "01", "master": []byte("synthetic master"), "pending": nil}
+	text, err := pure.EmitCanonical(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Unmarshal([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer loaded.Close()
+	if !reflect.DeepEqual(loaded.Secrets, v.Secrets) || string(loaded.SecretValues[value]) != "a value" {
+		t.Fatal("a secret changed")
+	}
+	if usable := loaded.UsableSecrets(server); len(usable) != 1 || string(usable["stored"]) != "a value" {
+		t.Fatalf("usable secrets: %d", len(usable))
+	}
+	saved, err := Marshal(loaded)
+	if err != nil || !bytes.Equal(saved, encoded) {
+		t.Fatalf("the link to the store is still saved: %v", err)
+	}
+	// A new value takes the place of the reference.
+	for id, secret := range refs {
+		if _, err := loaded.SetSecret(id, secret.Name, secret.ServerID, []byte("new value")); err != nil || loaded.Secrets[id].Ref != "" {
+			t.Fatalf("set again: %v", err)
+		}
+	}
+	if err := loaded.RemoveSecretBinding("00000000000000000000000000000003"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -380,37 +388,25 @@ func TestDirectoryPasswordRoundtripAndCleanup(t *testing.T) {
 func TestEmptyDirectoryRoundtrip(t *testing.T) {
 	v := NewDirectory()
 	defer v.Close()
-	link := OwnerStore{Directory: t.TempDir(), StoreID: ownerID(1), Master: []byte("synthetic empty master")}
-	for _, linked := range []bool{false, true} {
-		if linked {
-			if err := v.LinkOwnerStore(link); err != nil {
-				t.Fatal(err)
-			}
-		}
-		encoded, err := Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		decoded, err := Unmarshal(encoded)
-		clear(encoded)
-		if err != nil {
-			t.Fatal("empty version 2 database did not decode")
-		}
-		if decoded.Version != 2 || decoded.Targets == nil || decoded.Servers == nil || decoded.Secrets == nil ||
-			len(decoded.Targets) != 0 || len(decoded.Servers) != 0 || len(decoded.Secrets) != 0 {
-			decoded.Close()
-			t.Fatal("empty version 2 database lost its non-nil empty maps")
-		}
-		if err := decoded.validate(); err != nil {
-			decoded.Close()
-			t.Fatal(err)
-		}
-		if linked && (decoded.OwnerStore == nil || decoded.OwnerStore.Directory != link.Directory || decoded.OwnerStore.StoreID != link.StoreID) {
-			decoded.Close()
-			t.Fatal("empty linked database lost its owner store link")
-		}
-		decoded.Close()
+	encoded, err := Marshal(v)
+	if err != nil {
+		t.Fatal(err)
 	}
+	decoded, err := Unmarshal(encoded)
+	clear(encoded)
+	if err != nil {
+		t.Fatal("empty version 2 database did not decode")
+	}
+	if decoded.Version != 2 || decoded.Targets == nil || decoded.Servers == nil || decoded.Secrets == nil ||
+		len(decoded.Targets) != 0 || len(decoded.Servers) != 0 || len(decoded.Secrets) != 0 {
+		decoded.Close()
+		t.Fatal("empty version 2 database lost its non-nil empty maps")
+	}
+	if err := decoded.validate(); err != nil {
+		decoded.Close()
+		t.Fatal(err)
+	}
+	decoded.Close()
 }
 
 // TestEmptyVersionOneKeepsNilDirectory keeps the version 1 contract: no
@@ -482,8 +478,8 @@ func TestDirectoryInvalidEditsLeaveOriginalUntouched(t *testing.T) {
 	if _, err := v.AddServer("production", "main", v.Targets["production"]); err == nil {
 		t.Fatal("duplicate server name was accepted")
 	}
-	if _, err := v.BindSecret("", SecretBinding{Name: "token", Ref: "not-a-reference"}); err == nil {
-		t.Fatal("invalid secret reference was accepted")
+	if _, err := v.SetSecret("", "token", "missing", []byte("a value")); err == nil {
+		t.Fatal("a secret of an unknown server was accepted")
 	}
 	after, err := Marshal(v)
 	if err != nil {
@@ -497,9 +493,7 @@ func TestDirectoryInvalidEditsLeaveOriginalUntouched(t *testing.T) {
 
 func TestDirectoryRejectsUnknownWireFields(t *testing.T) {
 	v, server := directoryFixture(t)
-	if _, err := v.BindSecret("", SecretBinding{Name: "token", Ref: directoryRef(t, 3)}); err != nil {
-		t.Fatal(err)
-	}
+	v.Secrets["00000000000000000000000000000003"] = SecretBinding{Name: "token", Ref: directoryRef(t, 3)}
 	encoded, err := Marshal(v)
 	if err != nil {
 		t.Fatal(err)
@@ -741,234 +735,6 @@ func TestProxyCodecRejectsUnknownFieldsAndLegacyPayloads(t *testing.T) {
 		if bad, err := Unmarshal([]byte(broken)); err == nil {
 			bad.Close()
 			t.Fatalf("invalid proxy schema accepted: %s", mode)
-		}
-	}
-}
-
-func ownerID(value byte) string {
-	id := [16]byte{value}
-	return hex.EncodeToString(id[:])
-}
-
-func ownerReference(t *testing.T, object, version, snapshot byte) appstoreref.Ref {
-	t.Helper()
-	reference, err := appstoreref.New([16]byte{1}, [16]byte{object}, [16]byte{version}, [16]byte{snapshot})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return reference
-}
-
-func ownerReferenceText(t *testing.T, reference appstoreref.Ref) string {
-	t.Helper()
-	text, err := appstoreplaceholder.Encode(reference)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(text)
-}
-
-func ownerStoreFixture(t *testing.T) (*Vault, string) {
-	t.Helper()
-	v, server := directoryFixture(t)
-	master := []byte("synthetic linked-store master")
-	if err := v.LinkOwnerStore(OwnerStore{Directory: t.TempDir(), StoreID: ownerID(1), Master: master}); err != nil {
-		t.Fatal(err)
-	}
-	clear(master)
-	if !bytes.Equal(v.OwnerStore.Master, []byte("synthetic linked-store master")) {
-		t.Fatal("owner-store link borrowed the input master buffer")
-	}
-	return v, server
-}
-
-func TestOwnerStoreDraftRoundtripAndCleanup(t *testing.T) {
-	v, server := ownerStoreFixture(t)
-	value := []byte("synthetic pending value")
-	operation, err := v.StageOwnerChange(OwnerChange{Action: "add", Name: "token", ServerID: server, MediaType: "text/plain", Value: value})
-	if err != nil {
-		t.Fatal(err)
-	}
-	clear(value)
-	if v.OwnerStore.Pending.ID != operation || v.OwnerStore.Pending.Phase != "draft" || len(v.Secrets) != 0 || !bytes.Equal(v.OwnerStore.Pending.Change.Value, []byte("synthetic pending value")) {
-		t.Fatal("draft changed aliases or lost its owned value")
-	}
-	encoded, err := Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer clear(encoded)
-	decoded, err := Unmarshal(encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(v.OwnerStore, decoded.OwnerStore) {
-		decoded.Close()
-		t.Fatal("owner-store draft changed during roundtrip")
-	}
-	master, pending := decoded.OwnerStore.Master, decoded.OwnerStore.Pending.Change.Value
-	decoded.Close()
-	if !bytes.Equal(master, make([]byte, len(master))) || !bytes.Equal(pending, make([]byte, len(pending))) {
-		t.Fatal("owner unlock material or pending input was not cleared")
-	}
-	if _, err := v.BindSecret("", SecretBinding{Name: "racing", Ref: directoryRef(t, 3)}); err == nil {
-		t.Fatal("a binding edit raced with a pending owner operation")
-	}
-	if err := v.RenameServer(server, "renamed-server"); err != nil {
-		t.Fatal("unrelated server metadata could not be edited")
-	}
-	pending = v.OwnerStore.Pending.Change.Value
-	if err := v.CancelOwnerDraft(operation); err != nil || v.OwnerStore.Pending != nil || !bytes.Equal(pending, make([]byte, len(pending))) {
-		t.Fatal("cancelling a pre-dispatch draft did not clear its private input")
-	}
-}
-
-func TestOwnerStoreProposalAndReceiptPreserveUnrelatedAliases(t *testing.T) {
-	v, _ := ownerStoreFixture(t)
-	old := ownerReferenceText(t, ownerReference(t, 2, 3, 4))
-	selected, err := v.BindSecret("", SecretBinding{Name: "token", Ref: old})
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, err := v.BindSecret("", SecretBinding{Name: "other", Ref: ownerReferenceText(t, ownerReference(t, 9, 10, 4))})
-	if err != nil {
-		t.Fatal(err)
-	}
-	operation, err := v.StageOwnerChange(OwnerChange{Action: "update", AliasID: selected, Name: "renamed", PreviousReference: old, MediaType: "text/plain", Value: []byte("new synthetic value")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := v.PrepareOwnerChange(operation, ownerID(8), ownerID(7), strings.Repeat("a", 64), ownerID(2), map[string]string{ownerID(2): ownerID(5)}); err == nil || v.OwnerStore.Pending.Phase != "draft" {
-		t.Fatal("proposal dropped an unrelated alias or mutated a refused draft")
-	}
-	versions := map[string]string{ownerID(2): ownerID(5), ownerID(9): ownerID(6)}
-	if err := v.PrepareOwnerChange(operation, ownerID(8), ownerID(7), strings.Repeat("a", 64), ownerID(2), versions); err != nil {
-		t.Fatal(err)
-	}
-	versions[ownerID(2)] = ownerID(99)
-	if v.OwnerStore.Pending.Versions[ownerID(2)] != ownerID(5) {
-		t.Fatal("prepared version map borrowed caller storage")
-	}
-	if err := v.CancelOwnerDraft(operation); err == nil {
-		t.Fatal("prepared intent was erased without reconciliation")
-	}
-	references := []appstoreref.Ref{ownerReference(t, 2, 5, 7), ownerReference(t, 9, 6, 7)}
-	if err := v.FinishOwnerChange(operation, ownerID(99), ownerID(7), references); err == nil || v.Secrets[selected].Ref != old {
-		t.Fatal("mismatched receipt changed aliases")
-	}
-	pending := v.OwnerStore.Pending.Change.Value
-	if err := v.FinishOwnerChange(operation, ownerID(8), ownerID(7), references); err != nil {
-		t.Fatal(err)
-	}
-	if v.OwnerStore.Pending != nil || !bytes.Equal(pending, make([]byte, len(pending))) || v.Secrets[selected].Name != "renamed" || v.Secrets[selected].Ref != ownerReferenceText(t, references[0]) || v.Secrets[other].Ref != ownerReferenceText(t, references[1]) {
-		t.Fatal("verified metadata finalization lost names, versions or input cleanup")
-	}
-}
-
-func TestOwnerStorePreparedRoundtripAndNewAlias(t *testing.T) {
-	v, server := ownerStoreFixture(t)
-	operation, err := v.StageOwnerChange(OwnerChange{Action: "add", Name: "token", ServerID: server, MediaType: "text/plain", Value: []byte("synthetic")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	alias := v.OwnerStore.Pending.Change.AliasID
-	if err := v.PrepareOwnerChange(operation, ownerID(8), ownerID(7), strings.Repeat("a", 64), ownerID(2), map[string]string{ownerID(2): ownerID(5)}); err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer clear(encoded)
-	decoded, err := Unmarshal(encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer decoded.Close()
-	reference := ownerReference(t, 2, 5, 7)
-	if err := decoded.FinishOwnerChange(operation, ownerID(8), ownerID(7), []appstoreref.Ref{reference}); err != nil {
-		t.Fatal(err)
-	}
-	if decoded.Secrets[alias] != (SecretBinding{Name: "token", ServerID: server, Ref: ownerReferenceText(t, reference)}) {
-		t.Fatal("reopened prepared intent did not restore its exact named binding")
-	}
-}
-
-func TestVerifiedNoCommitRecoveryPreservesTheDraftValue(t *testing.T) {
-	v, _ := ownerStoreFixture(t)
-	operation, err := v.StageOwnerChange(OwnerChange{Action: "add", Name: "token", MediaType: "text/plain", Value: []byte("retained pending value")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := v.PrepareOwnerChange(operation, ownerID(8), ownerID(7), strings.Repeat("a", 64), ownerID(2), map[string]string{ownerID(2): ownerID(5)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := v.ReopenOwnerDraft(operation, ownerID(99), ownerID(7)); err == nil || v.OwnerStore.Pending.Phase != "prepared" {
-		t.Fatal("uncorrelated recovery changed the prepared intent")
-	}
-	if err := v.ReopenOwnerDraft(operation, ownerID(8), ownerID(7)); err != nil {
-		t.Fatal(err)
-	}
-	if v.OwnerStore.Pending.Phase != "draft" || v.OwnerStore.Pending.TransactionID != "" || !bytes.Equal(v.OwnerStore.Pending.Change.Value, []byte("retained pending value")) || len(v.Secrets) != 0 {
-		t.Fatal("no-commit recovery lost private input or fabricated a committed alias")
-	}
-}
-
-func TestOwnerStoreRemovalFinalizesWithoutAnotherObject(t *testing.T) {
-	v, _ := ownerStoreFixture(t)
-	old := ownerReferenceText(t, ownerReference(t, 2, 3, 4))
-	alias, err := v.BindSecret("", SecretBinding{Name: "token", Ref: old})
-	if err != nil {
-		t.Fatal(err)
-	}
-	operation, err := v.StageOwnerChange(OwnerChange{Action: "remove", AliasID: alias, Name: "token", PreviousReference: old})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := v.PrepareOwnerChange(operation, ownerID(8), ownerID(7), strings.Repeat("a", 64), ownerID(2), map[string]string{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := v.FinishOwnerChange(operation, ownerID(8), ownerID(7), nil); err != nil || len(v.Secrets) != 0 || v.OwnerStore.Pending != nil {
-		t.Fatal("owner removal did not finish the exact prepared alias change")
-	}
-}
-
-func TestOwnerStoreRejectsUnknownOrMissingWireFields(t *testing.T) {
-	v, _ := ownerStoreFixture(t)
-	if _, err := v.StageOwnerChange(OwnerChange{Action: "add", Name: "token", MediaType: "text/plain", Value: []byte("synthetic")}); err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer clear(encoded)
-	for _, mutate := range []func(map[string]any){
-		func(owner map[string]any) { owner["approved"] = true },
-		func(owner map[string]any) { owner["master"] = nil },
-		func(owner map[string]any) { owner["pending"].(map[string]any)["approved"] = true },
-		func(owner map[string]any) { owner["pending"].(map[string]any)["phase"] = "received" },
-		func(owner map[string]any) {
-			owner["pending"].(map[string]any)["change"].(map[string]any)["extra"] = true
-		},
-		func(owner map[string]any) {
-			delete(owner["pending"].(map[string]any)["change"].(map[string]any), "value")
-		},
-	} {
-		value, err := pure.LoadsStrict(string(encoded))
-		if err != nil {
-			t.Fatal(err)
-		}
-		root := value.(map[string]any)
-		mutate(root["owner_store"].(map[string]any))
-		text, err := pure.EmitCanonical(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		decoded, err := Unmarshal([]byte(text))
-		if err == nil {
-			decoded.Close()
-			t.Fatal("owner-store schema accepted an unknown or missing field")
 		}
 	}
 }

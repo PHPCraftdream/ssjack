@@ -171,7 +171,6 @@ func TestAgentSSHRejectsUnconfirmedOrIneligibleState(t *testing.T) {
 			target.Proxy = &sshproxy.Config{Type: "socks5", Address: "127.0.0.1:1080"}
 			f.session.state.Targets[f.profile] = target
 		}, 7, [32]byte{1}},
-		{"owner-pending", func(f *agentSourceFixture) { f.session.state.OwnerStore = &OwnerStore{Pending: &OwnerIntent{}} }, 7, [32]byte{1}},
 		{"multiple-profiles", func(f *agentSourceFixture) {
 			for id, server := range f.session.state.Servers {
 				server.Accounts["secondary"] = f.profile
@@ -592,7 +591,7 @@ func TestRotationJournalCodecRoundTripsPreparedCancelledAndComplete(t *testing.T
 func TestCredentialGuardPrivatelyCapturesAllCredentialClasses(t *testing.T) {
 	state := core.New()
 	state.Targets["synthetic"] = Target{Password: []byte("ssh-password"), PrivateKey: []byte("private-key"), Proxy: &sshproxy.Config{Password: []byte("proxy-password")}}
-	state.OwnerStore = &OwnerStore{Master: []byte("installation-master")}
+	state.SecretValues = map[string][]byte{"id": []byte("secret-value")}
 	state.RemoteMCP = mcpdirectory.New()
 	state.RemoteMCP.Accounts["disabled"] = mcpdirectory.Account{Enabled: false, Auth: mcpdirectory.Authentication{Secret: []byte("remote-auth")}, Headers: []mcpdirectory.Header{{Value: []byte("header-value")}}}
 	digest := [32]byte{1}
@@ -607,7 +606,7 @@ func TestCredentialGuardPrivatelyCapturesAllCredentialClasses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := []byte("ssh-password|private-key|proxy-password|installation-master|remote-auth|header-value|public")
+	input := []byte("ssh-password|private-key|proxy-password|secret-value|remote-auth|header-value|public")
 	for _, value := range input {
 		if _, err := writer.Write([]byte{value}); err != nil {
 			t.Fatal(err)
@@ -634,7 +633,6 @@ func TestSessionGuardRequiresExactConfirmedPersistenceEvidence(t *testing.T) {
 		{"unsaved", func(s *Session) { s.saved-- }},
 		{"save-error", func(s *Session) { s.saveErr = errors.New("private diagnostic") }},
 		{"digest", func(s *Session) { s.savedCipher[0]++ }},
-		{"owner-pending", func(s *Session) { s.state.OwnerStore = &OwnerStore{Pending: &OwnerIntent{}} }},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {

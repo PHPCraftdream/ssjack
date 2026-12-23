@@ -37,7 +37,6 @@ const (
 	PolicyProtocol     = brokercore.PolicyProtocol
 	SnapshotProtocol   = brokercore.SnapshotProtocol
 	SyntheticProtocol  = brokercore.SyntheticProtocol
-	DeliveryProtocol   = brokercore.DeliveryProtocol
 	DiscoveryRequest   = brokercore.DiscoveryRequest
 )
 

@@ -14,7 +14,7 @@ import (
 )
 
 func TestDeclarativeToolsAreTextOnly(t *testing.T) {
-	for _, protocol := range []string{broker.SyntheticProtocol, broker.DeliveryProtocol} {
+	for _, protocol := range []string{broker.SyntheticProtocol} {
 		t.Run(protocol, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
@@ -28,7 +28,7 @@ func TestDeclarativeToolsAreTextOnly(t *testing.T) {
 						Effects: []declarativeslice.Effect{{Class: "cache_metadata", SummaryID: "S1"}},
 					}, nil)
 				case "plan_apply":
-					return broker.Result(declarativeslice.ApplyResult{OperationID: "op1", State: "SUCCEEDED", Delivery: "RECEIVED"}, nil)
+					return broker.Result(declarativeslice.ApplyResult{OperationID: "op1", State: "SUCCEEDED"}, nil)
 				}
 				return wire.Reply{Error: "denied"}
 			})
@@ -85,7 +85,7 @@ func TestDeclarativeToolsAreTextOnly(t *testing.T) {
 			if err != nil || apply.IsError {
 				t.Fatalf("plan_apply: %+v, %v", apply, err)
 			}
-			if text := requireTextContract(t, "plan_apply", apply); text != "Operation op1: SUCCEEDED\nDelivery: RECEIVED" {
+			if text := requireTextContract(t, "plan_apply", apply); text != "Operation op1: SUCCEEDED" {
 				t.Fatalf("plan_apply returned %q", text)
 			}
 		})

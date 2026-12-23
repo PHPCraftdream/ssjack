@@ -55,7 +55,7 @@ type RotationInfo struct {
 // unlock context. It does not run the KDF and requires exact saved revision.
 func (s *Session) PrepareKeyRotationAt(expected uint64, serverID, account string) (RotationInfo, error) {
 	s.mu.Lock()
-	if s.closed || s.closing || s.state == nil || s.exportKey == nil || s.revision != expected || s.saved != expected || s.saveErr != nil || (s.state.OwnerStore != nil && s.state.OwnerStore.Pending != nil) {
+	if s.closed || s.closing || s.state == nil || s.exportKey == nil || s.revision != expected || s.saved != expected || s.saveErr != nil {
 		s.mu.Unlock()
 		return RotationInfo{}, ErrOwnerRevision
 	}
@@ -368,7 +368,7 @@ func (s *Session) ArchiveRotationAt(ctx context.Context, path string, expected, 
 	if err := ctx.Err(); err != nil {
 		return RotationInfo{}, err
 	}
-	if s.closed || s.closing || s.state == nil || s.revision != expected || s.saved != expected || s.saveErr != nil || s.savedCipher == ([sha256.Size]byte{}) || (s.state.OwnerStore != nil && s.state.OwnerStore.Pending != nil) {
+	if s.closed || s.closing || s.state == nil || s.revision != expected || s.saved != expected || s.saveErr != nil || s.savedCipher == ([sha256.Size]byte{}) {
 		return RotationInfo{}, ErrOwnerRevision
 	}
 	j := s.state.Rotation
@@ -445,18 +445,10 @@ type ServerMetadata struct {
 	Proxy        sshproxy.Metadata
 }
 
-type OwnerStoreMetadata struct {
-	Directory    string
-	StoreID      string
-	PendingID    string
-	PendingPhase string
-}
-
 type DirectoryMetadata struct {
-	Servers    []ServerMetadata
-	Secrets    map[string]SecretBinding
-	OwnerStore *OwnerStoreMetadata
-	RemoteMCP  mcpdirectory.Metadata
+	Servers   []ServerMetadata
+	Secrets   map[string]SecretBinding
+	RemoteMCP mcpdirectory.Metadata
 	// Approvals lists owner application approvals sorted by name.
 	Approvals []approval.Record
 }
@@ -533,13 +525,6 @@ func (s *Session) metadata() (DirectoryMetadata, error) {
 		result.Approvals = append(result.Approvals, record)
 	}
 	sort.Slice(result.Approvals, func(i, j int) bool { return result.Approvals[i].Name < result.Approvals[j].Name })
-	if owner := s.state.OwnerStore; owner != nil {
-		result.OwnerStore = &OwnerStoreMetadata{Directory: owner.Directory, StoreID: owner.StoreID}
-		if owner.Pending != nil {
-			result.OwnerStore.PendingID = owner.Pending.ID
-			result.OwnerStore.PendingPhase = owner.Pending.Phase
-		}
-	}
 	return result, nil
 }
 
@@ -547,7 +532,7 @@ func (s *Session) AgentSSHAt(expected uint64, digest [32]byte, profile string) (
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	unavailable := errors.New("agent SSH configuration unavailable")
-	if s.closed || s.closing || s.state == nil || s.state.Version != 2 || s.revision != expected || s.saved != expected || s.saveErr != nil || digest == ([32]byte{}) || digest != s.savedCipher || (s.state.OwnerStore != nil && s.state.OwnerStore.Pending != nil) {
+	if s.closed || s.closing || s.state == nil || s.state.Version != 2 || s.revision != expected || s.saved != expected || s.saveErr != nil || digest == ([32]byte{}) || digest != s.savedCipher {
 		return nil, "", "", unavailable
 	}
 	var serverID, account string
@@ -637,7 +622,7 @@ func (s *Session) AgentAccountSSHAt(expected uint64, serverID, account string) (
 	if expected != s.revision {
 		return nil, "", nil, ErrOwnerRevision
 	}
-	if s.closed || s.closing || s.state == nil || s.state.Version != 2 || s.revision != expected || s.saved != expected || s.saveErr != nil || (s.state.OwnerStore != nil && s.state.OwnerStore.Pending != nil) {
+	if s.closed || s.closing || s.state == nil || s.state.Version != 2 || s.revision != expected || s.saved != expected || s.saveErr != nil {
 		return nil, "", nil, errors.New("database session is closed")
 	}
 	profile, err := s.state.AccountProfile(serverID, account)
@@ -712,9 +697,6 @@ func (s *Session) RemoteMCPCaptureAt(ctx context.Context, expected uint64, diges
 	if s.closed || s.closing || s.state == nil || s.revision != expected || s.saved != expected || s.saveErr != nil || digest == ([32]byte{}) || digest != s.savedCipher {
 		return nil, mcpgrant.ErrGrant
 	}
-	if s.state.OwnerStore != nil && s.state.OwnerStore.Pending != nil {
-		return nil, mcpgrant.ErrGrant
-	}
 	if !s.state.HasMCPContext(profile) {
 		return nil, mcpgrant.ErrGrant
 	}
@@ -742,7 +724,7 @@ func (s *Session) RememberRemoteMCPAt(ctx context.Context, expected uint64, dige
 	owned := append([]mcpdirectory.Binding{}, selected...)
 	return s.ApplyAt(expected, func(candidate *Vault) error {
 		// Apply holds s.mu; do not call another Session method here.
-		if ctx.Err() != nil || s.saved != expected || s.saveErr != nil || s.savedCipher != digest || (candidate.OwnerStore != nil && candidate.OwnerStore.Pending != nil) {
+		if ctx.Err() != nil || s.saved != expected || s.saveErr != nil || s.savedCipher != digest {
 			return mcpdirectory.ErrChanged
 		}
 		if !candidate.HasMCPContext(profile) {
@@ -765,7 +747,6 @@ func (s *Session) RememberRemoteMCPAt(ctx context.Context, expected uint64, dige
 }
 
 // OutputGuardAt returns a private capability for one confirmed database state.
-// Linked application values must be added separately before model admission.
 func (s *Session) OutputGuardAt(expected uint64, digest [32]byte) (*outputguard.Snapshot, error) {
 	if s == nil {
 		return nil, outputguard.ErrGuard
@@ -773,9 +754,6 @@ func (s *Session) OutputGuardAt(expected uint64, digest [32]byte) (*outputguard.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.closing || s.state == nil || s.revision != expected || s.saved != expected || s.saveErr != nil || digest == ([32]byte{}) || digest != s.savedCipher {
-		return nil, outputguard.ErrGuard
-	}
-	if s.state.OwnerStore != nil && s.state.OwnerStore.Pending != nil {
 		return nil, outputguard.ErrGuard
 	}
 	return core.CredentialGuard(s.state)

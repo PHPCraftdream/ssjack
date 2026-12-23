@@ -111,7 +111,7 @@ func verifyOwnerRPC(t *testing.T, ctx context.Context) {
 	must(t, err)
 	defer client.Close()
 	revision := uint64(7)
-	command := ownerpacket.Command{Operation: "secret", Revision: &revision, Secret: &ownerpacket.SecretChange{Action: "add", Name: "token", Value: value, MediaType: "text/plain"}}
+	command := ownerpacket.Command{Operation: "secret", Revision: &revision, Secret: &ownerpacket.SecretChange{Action: "add", Name: "token", Value: value}}
 	reply, err := client.Call(ctx, command)
 	must(t, err)
 	if !reflect.DeepEqual(reply, handler.reply) || handler.calls.Load() != 1 {
@@ -512,7 +512,7 @@ func (a *nativeJackAccessor) OwnerJackSSHAt(ctx context.Context, revision uint64
 	bounded, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	snapshot, err := a.client.Execute(bounded, ownerpacket.Command{Operation: "flush"})
-	if err != nil || snapshot.Status.Database.Revision != revision || snapshot.Status.Database.SavedRevision != revision || snapshot.Status.Database.Pending || snapshot.Status.Database.Err != nil || snapshot.Status.Busy || snapshot.Status.Pending || snapshot.Status.Err != nil || snapshot.CipherDigest == ([32]byte{}) {
+	if err != nil || snapshot.Status.Database.Revision != revision || snapshot.Status.Database.SavedRevision != revision || snapshot.Status.Database.Pending || snapshot.Status.Database.Err != nil || snapshot.Status.Busy || snapshot.Status.Err != nil || snapshot.CipherDigest == ([32]byte{}) {
 		return nil, "", nil, ownerjack.ErrDefinite
 	}
 	return a.unlock.AgentMCPJackSSHAt(a.path, revision, snapshot.CipherDigest, server, account)
@@ -604,7 +604,7 @@ func pollNativeJackDurability(ctx context.Context, client *ownerrpc.Client, prev
 		if status.Database.Revision > previousRevision+1 {
 			return errors.New("owner RPC binding revision advanced unexpectedly")
 		}
-		if status.Database.Revision == previousRevision+1 && status.Database.SavedRevision == status.Database.Revision && !status.Database.Pending && !status.Pending && !status.Busy && len(snapshot.Directory.RemoteMCP.JackBindings) == 1 {
+		if status.Database.Revision == previousRevision+1 && status.Database.SavedRevision == status.Database.Revision && !status.Database.Pending && !status.Busy && len(snapshot.Directory.RemoteMCP.JackBindings) == 1 {
 			return nil
 		}
 		select {

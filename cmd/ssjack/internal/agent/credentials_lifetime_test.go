@@ -852,7 +852,7 @@ func keeperLifetimeAcceptance(t *testing.T, directory bool) {
 	defer loaded.Close()
 	if directory {
 		if snapshot, err := loaded.LegacyOutputGuard(ctx, path); snapshot != nil || err != outputguard.ErrGuard {
-			t.Fatal("directory startup bypassed linked-value guard admission")
+			t.Fatal("directory startup bypassed guard admission")
 		}
 		profile, err := loaded.AccountProfile(serverID, "main")
 		if err != nil || loaded.Targets[profile].User != "edited" || loaded.Targets[profile].Usage != "human" || loaded.RemoteMCP == nil || len(loaded.RemoteMCP.Last[profile]) != 1 {

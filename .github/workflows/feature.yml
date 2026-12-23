@@ -46,8 +46,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          overlay="$(python3 scripts/ci/kdfseam/overlay.py)"
-          python3 scripts/ci/plan/plan.py test --output "$RUNNER_TEMP/ci-plan.json" --overlay "$overlay"
+          python3 scripts/ci/plan/plan.py test --output "$RUNNER_TEMP/ci-plan.json"
       - name: Repeat MCP inventory-refusal cleanup evidence
         if: runner.os == 'Linux'
         shell: bash
@@ -85,7 +84,7 @@ jobs:
             exit 1
           fi
       - name: Native owner CLI helper with production KDF
-        if: steps.scope.outputs.appstorecli == 'true'
+        if: steps.scope.outputs.cli == 'true'
         shell: bash
         env:
           SSJACK_TEST_FULL_KDF: '1'
@@ -104,7 +103,7 @@ jobs:
           grep -q -- '--- PASS: TestVaultOwnerControlFullProfile/actual-keeper-process/edit/native-human-ssh ' "$RUNNER_TEMP/native-owner-cli.log"
           grep -q -- '--- PASS: TestVaultOwnerControlFullProfile/actual-keeper-process/edit/native-human-ssh/legacy-writer-refusal ' "$RUNNER_TEMP/native-owner-cli.log"
       - name: Owner key rotation recovery with production KDF
-        if: steps.scope.outputs.appstorecli == 'true'
+        if: steps.scope.outputs.cli == 'true'
         shell: bash
         env:
           SSJACK_TEST_FULL_KDF: '1'
@@ -172,7 +171,7 @@ jobs:
             exit 1
           fi
       - name: File transfer full-profile keeper with production KDF
-        if: runner.os == 'Linux' && steps.scope.outputs.appstorecli == 'true'
+        if: runner.os == 'Linux' && steps.scope.outputs.cli == 'true'
         shell: bash
         env:
           SSJACK_TEST_FULL_KDF: '1'
@@ -188,7 +187,7 @@ jobs:
             exit 1
           fi
       - name: Native output-filter bypass with production KDF
-        if: steps.scope.outputs.appstorecli == 'true'
+        if: steps.scope.outputs.cli == 'true'
         shell: bash
         env:
           SSJACK_TEST_FULL_KDF: '1'
@@ -199,7 +198,7 @@ jobs:
           grep -q -- '--- PASS: TestVaultOutputFilterFullProfile/bypass/native-mcp-guard ' "$RUNNER_TEMP/native-output-filter.log"
           grep -q -- '--- PASS: TestVaultOutputFilterFullProfile/bypass/native-human-ssh ' "$RUNNER_TEMP/native-output-filter.log"
       - name: Native selected owner archive with production KDF
-        if: steps.scope.outputs.appstorecli == 'true'
+        if: steps.scope.outputs.cli == 'true'
         shell: bash
         env:
           SSJACK_TEST_FULL_KDF: '1'
@@ -207,17 +206,8 @@ jobs:
           set -o pipefail
           go test -v -mod=readonly -p 1 -run '^TestVaultOwnerArchiveFullProfile$' -count=1 -timeout 600s ./cmd/ssjack/... | tee "$RUNNER_TEMP/native-owner-archive.log"
           grep -q '^--- PASS: TestVaultOwnerArchiveFullProfile ' "$RUNNER_TEMP/native-owner-archive.log"
-      - name: Text owner startup with production KDF
-        if: runner.os == 'Linux' && steps.scope.outputs.appstorecli == 'true'
-        shell: bash
-        env:
-          SSJACK_TEST_FULL_KDF: '1'
-        run: |
-          set -o pipefail
-          go test -v -mod=readonly -p 1 -run '^TestVaultTextOwnerFullProfile$' -count=1 -timeout 180s ./cmd/ssjack/... | tee "$RUNNER_TEMP/text-owner.log"
-          grep -q '^--- PASS: TestVaultTextOwnerFullProfile ' "$RUNNER_TEMP/text-owner.log"
       - name: Remote MCP startup with production KDF
-        if: steps.scope.outputs.appstorecli == 'true'
+        if: steps.scope.outputs.cli == 'true'
         shell: bash
         env:
           SSJACK_TEST_FULL_KDF: '1'
@@ -234,7 +224,7 @@ jobs:
             exit 1
           fi
       - name: Connected remote MCP startup with production KDF
-        if: steps.scope.outputs.appstorecli == 'true'
+        if: steps.scope.outputs.cli == 'true'
         shell: bash
         run: |
           set -o pipefail
@@ -243,10 +233,6 @@ jobs:
           for name in connected-basic connected-bypass connected-active-cancel connected-empty connected-cancel connected-no-ssh; do
             grep -q -- "--- PASS: TestVaultRemoteMCPStartupFullProfile/$name " "$RUNNER_TEMP/remote-mcp-connected.log" || { echo "Mandatory connected remote MCP acceptance did not report PASS: $name"; exit 1; }
           done
-      - name: Scoped app-store CLI acceptance (Linux private overlay)
-        if: runner.os == 'Linux' && steps.scope.outputs.appstorecli == 'true'
-        shell: bash
-        run: python3 scripts/ci/appstore/appstore_scoped.py
       - name: Build changed installer fixture
         if: steps.scope.outputs.installers == 'true'
         shell: bash
@@ -292,7 +278,7 @@ jobs:
           $identity = & (Join-Path $prefix 'ssjack.exe') --version
           if ($LASTEXITCODE -ne 0 -or $identity -notlike "*$(git rev-parse HEAD)*") { throw 'Source install identity mismatch' }
       - name: Retain native remote MCP acceptance logs
-        if: always() && steps.scope.outputs.appstorecli == 'true'
+        if: always() && steps.scope.outputs.cli == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: native-remote-mcp-${{ runner.os }}-${{ runner.arch }}-feature
@@ -342,14 +328,6 @@ jobs:
         run: |
           go build -mod=readonly -trimpath -o /tmp/ssjack ./cmd/ssjack
           python3 scripts/ci/declarative/declarative_scoped.py /tmp/ssjack "$GITHUB_WORKSPACE"
-      - name: Connected text-adapter acceptance
-        if: steps.scope.outputs.declarative == 'true' || steps.scope.outputs.appstorecli == 'true'
-        shell: bash
-        run: python3 scripts/ci/declarative/text_adapter_scoped.py
-      - name: Public confidential-delivery acceptance
-        if: steps.scope.outputs.declarative == 'true' || steps.scope.outputs.appstorecli == 'true'
-        shell: bash
-        run: python3 scripts/ci/delivery/delivery_scoped.py
 
   full:
     name: Explicit full sprint gate
@@ -429,9 +407,3 @@ jobs:
         run: claude plugin validate plugins/ssjack-ui
       - name: Run the ssjack-ui plugin tests
         run: claude plugin test plugins/ssjack-ui
-
-  consumer-conformance:
-    if: ${{ !(github.event_name == 'push' && contains(github.event.head_commit.message, '[ci:full]')) }}
-    uses: ./.github/workflows/consumer-conformance.yml
-    with:
-      source_ref: ${{ github.sha }}

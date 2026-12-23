@@ -81,9 +81,6 @@ func (r *recorder) EditAt(revision uint64, _ func(*vault.Vault) error) error {
 func (r *recorder) SubmitAt(revision uint64, _ vault.OwnerChange) error {
 	return r.record("submit", revision)
 }
-func (r *recorder) LinkAt(revision uint64, _ string, _ []byte) error {
-	return r.record("link", revision)
-}
 func (r *recorder) ExportAt(revision uint64, _ ownerdb.ExportRequest) error {
 	return r.record("export", revision)
 }
@@ -94,9 +91,6 @@ func (r *recorder) ConfirmImportAt(revision uint64) error { return r.record("con
 func (r *recorder) ResumeImportAt(revision uint64) error  { return r.record("resume-import", revision) }
 func (r *recorder) AbortImportAt(revision uint64) error   { return r.record("abort-import", revision) }
 func (r *recorder) RetryDatabaseAt(revision uint64) error { return r.record("retry", revision) }
-func (r *recorder) ReconcileAt(revision uint64) error     { return r.record("reconcile", revision) }
-func (r *recorder) ResumeDraftAt(revision uint64) error   { return r.record("resume-draft", revision) }
-func (r *recorder) CancelDraftAt(revision uint64) error   { return r.record("cancel-draft", revision) }
 func (r *recorder) ConfirmImportPlanAt(revision, plan uint64) error {
 	r.plan = plan
 	return r.record("confirm", revision)
@@ -221,16 +215,12 @@ func TestEveryScopedMutationUsesThePinnedAdmissionAPI(t *testing.T) {
 	cases := map[string]func(ownertui.Backend) error{
 		"edit":          func(b ownertui.Backend) error { return b.Edit(func(*vault.Vault) error { return nil }) },
 		"submit":        func(b ownertui.Backend) error { return b.Submit(vault.OwnerChange{}) },
-		"link":          func(b ownertui.Backend) error { return b.Link("synthetic", []byte("synthetic-master")) },
 		"export":        func(b ownertui.Backend) error { return b.Export(ownerdb.ExportRequest{}) },
 		"inspect":       func(b ownertui.Backend) error { return b.InspectImport("synthetic.zip", []byte("synthetic-password")) },
 		"confirm":       func(b ownertui.Backend) error { return b.ConfirmImport() },
 		"resume-import": func(b ownertui.Backend) error { return b.ResumeImport() },
 		"abort-import":  func(b ownertui.Backend) error { return b.AbortImport() },
 		"retry":         func(b ownertui.Backend) error { return b.RetryDatabase() },
-		"reconcile":     func(b ownertui.Backend) error { return b.Reconcile() },
-		"resume-draft":  func(b ownertui.Backend) error { return b.ResumeDraft() },
-		"cancel-draft":  func(b ownertui.Backend) error { return b.CancelDraft() },
 	}
 	for action, call := range cases {
 		t.Run(action, func(t *testing.T) {

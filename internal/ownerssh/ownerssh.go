@@ -20,7 +20,7 @@ func healthy(snapshot ownerdb.Snapshot) bool {
 	status := snapshot.Status
 	database := status.Database
 	return database.Err == nil && !database.Pending && database.Revision == database.SavedRevision &&
-		!status.Busy && !status.Pending && status.Err == nil && snapshot.CipherDigest != ([32]byte{})
+		!status.Busy && status.Err == nil && snapshot.CipherDigest != ([32]byte{})
 }
 
 func diskDigest(path string) ([sha256.Size]byte, error) {

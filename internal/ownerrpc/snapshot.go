@@ -167,7 +167,7 @@ func encodeSnapshot(s ownerdb.Snapshot, err error) ownerpacket.Reply {
 	r.Status = ownerpacket.Status{
 		Revision: s.Status.Database.Revision, SavedRevision: s.Status.Database.SavedRevision,
 		Saving: s.Status.Database.Pending, DatabaseFailed: s.Status.Database.Err != nil,
-		Busy: s.Status.Busy, Pending: s.Status.Pending, Failed: s.Status.Err != nil, CipherDigest: s.CipherDigest,
+		Busy: s.Status.Busy, Failed: s.Status.Err != nil, CipherDigest: s.CipherDigest,
 		SSH: cloneSSH(s.Status.Database.SSH),
 	}
 	r.Metadata.RemoteMCP = cloneMCP(s.Directory.RemoteMCP)
@@ -176,10 +176,6 @@ func encodeSnapshot(s ownerdb.Snapshot, err error) ownerpacket.Reply {
 		for id, binding := range s.Directory.Secrets {
 			r.Metadata.Secrets[id] = ownerpacket.Binding(binding)
 		}
-	}
-	if s.Directory.OwnerStore != nil {
-		store := ownerpacket.Store(*s.Directory.OwnerStore)
-		r.Metadata.OwnerStore = &store
 	}
 	if s.Directory.Approvals != nil {
 		r.Metadata.Approvals = make([]ownerpacket.ApprovalRecord, 0, len(s.Directory.Approvals))
@@ -209,7 +205,7 @@ func encodeSnapshot(s ownerdb.Snapshot, err error) ownerpacket.Reply {
 
 func decodeSnapshot(r ownerpacket.Reply) (ownerdb.Snapshot, error) {
 	s := ownerdb.Snapshot{CipherDigest: r.Status.CipherDigest}
-	s.Status = ownerdb.Status{Database: vault.SessionStatus{Revision: r.Status.Revision, SavedRevision: r.Status.SavedRevision, Pending: r.Status.Saving, SSH: cloneSSH(r.Status.SSH)}, Busy: r.Status.Busy, Pending: r.Status.Pending}
+	s.Status = ownerdb.Status{Database: vault.SessionStatus{Revision: r.Status.Revision, SavedRevision: r.Status.SavedRevision, Pending: r.Status.Saving, SSH: cloneSSH(r.Status.SSH)}, Busy: r.Status.Busy}
 	if r.Status.DatabaseFailed {
 		s.Status.Database.Err = errDatabase
 	}
@@ -222,10 +218,6 @@ func decodeSnapshot(r ownerpacket.Reply) (ownerdb.Snapshot, error) {
 		for id, binding := range r.Metadata.Secrets {
 			s.Directory.Secrets[id] = vault.SecretBinding(binding)
 		}
-	}
-	if r.Metadata.OwnerStore != nil {
-		store := vault.OwnerStoreMetadata(*r.Metadata.OwnerStore)
-		s.Directory.OwnerStore = &store
 	}
 	if r.Metadata.Approvals != nil {
 		s.Directory.Approvals = make([]vault.Approval, 0, len(r.Metadata.Approvals))

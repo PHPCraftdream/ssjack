@@ -23,8 +23,6 @@ type manager interface {
 	SubmitAt(uint64, vault.OwnerChange) error
 	Export(ownerdb.ExportRequest) error
 	ExportAt(uint64, ownerdb.ExportRequest) error
-	Link(string, []byte) error
-	LinkAt(uint64, string, []byte) error
 	InspectImport(string, []byte) error
 	InspectImportAt(uint64, string, []byte) error
 	ConfirmImport() error
@@ -38,12 +36,6 @@ type manager interface {
 	AbortImportPlanAt(uint64, uint64) error
 	RetryDatabase() error
 	RetryDatabaseAt(uint64) error
-	Reconcile() error
-	ReconcileAt(uint64) error
-	ResumeDraft() error
-	ResumeDraftAt(uint64) error
-	CancelDraft() error
-	CancelDraftAt(uint64) error
 	ApproveWithSnapshot(context.Context, uint64, ownerdb.ApprovalMutation) error
 	AddMCPJackBinding(context.Context, uint64, string, mcpdirectory.JackBinding) error
 	ReplaceMCPJackBinding(context.Context, uint64, string, mcpdirectory.BindingToken, mcpdirectory.JackBinding) error
@@ -105,13 +97,6 @@ func (b *Local) AbortImport() error {
 func (b *Local) RetryDatabase() error {
 	return b.decision(b.manager.RetryDatabaseAt, b.manager.RetryDatabase)
 }
-func (b *Local) Reconcile() error { return b.decision(b.manager.ReconcileAt, b.manager.Reconcile) }
-func (b *Local) ResumeDraft() error {
-	return b.decision(b.manager.ResumeDraftAt, b.manager.ResumeDraft)
-}
-func (b *Local) CancelDraft() error {
-	return b.decision(b.manager.CancelDraftAt, b.manager.CancelDraft)
-}
 
 func (b *Local) Edit(edit func(*vault.Vault) error) error {
 	if b.expected != nil {
@@ -148,12 +133,6 @@ func (b *Local) RevokeApplication(change ownerpacket.ApprovalChange) error {
 		return ownerpacket.ErrProtocol
 	}
 	return b.approve(ownerdb.ApprovalMutation{Kind: "revoke", Name: change.ApplicationName, Hash: change.ReviewedHash, Replaces: change.ReplacesHash})
-}
-func (b *Local) Link(directory string, master []byte) error {
-	if b.expected != nil {
-		return b.manager.LinkAt(*b.expected, directory, master)
-	}
-	return b.manager.Link(directory, master)
 }
 func (b *Local) Export(request ownerdb.ExportRequest) error {
 	if b.expected != nil {

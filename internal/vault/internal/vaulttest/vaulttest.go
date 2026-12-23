@@ -2,7 +2,6 @@
 package vaulttest
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -13,9 +12,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreref"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
+	"github.com/PHPCraftdream/ssjack/internal/secretref"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/core"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/record"
 )
@@ -57,11 +55,11 @@ func DirectoryFixture(t *testing.T) (*core.Vault, string) {
 
 func DirectoryRef(t *testing.T, version byte) string {
 	t.Helper()
-	r, err := appstoreref.New([16]byte{1}, [16]byte{2}, [16]byte{version}, [16]byte{4})
+	r, err := secretref.New([16]byte{1}, [16]byte{2}, [16]byte{version}, [16]byte{4})
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := appstoreplaceholder.Encode(r)
+	encoded, err := secretref.Encode(r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,38 +69,6 @@ func DirectoryRef(t *testing.T, version byte) string {
 func OwnerID(value byte) string {
 	id := [16]byte{value}
 	return hex.EncodeToString(id[:])
-}
-
-func OwnerReference(t *testing.T, object, version, snapshot byte) appstoreref.Ref {
-	t.Helper()
-	reference, err := appstoreref.New([16]byte{1}, [16]byte{object}, [16]byte{version}, [16]byte{snapshot})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return reference
-}
-
-func OwnerReferenceText(t *testing.T, reference appstoreref.Ref) string {
-	t.Helper()
-	text, err := appstoreplaceholder.Encode(reference)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(text)
-}
-
-func OwnerStoreFixture(t *testing.T) (*core.Vault, string) {
-	t.Helper()
-	v, server := DirectoryFixture(t)
-	master := []byte("synthetic linked-store master")
-	if err := v.LinkOwnerStore(core.OwnerStore{Directory: t.TempDir(), StoreID: OwnerID(1), Master: master}); err != nil {
-		t.Fatal(err)
-	}
-	clear(master)
-	if !bytes.Equal(v.OwnerStore.Master, []byte("synthetic linked-store master")) {
-		t.Fatal("owner-store link borrowed the input master buffer")
-	}
-	return v, server
 }
 
 func RotationIdentity(t *testing.T) ([]byte, []byte) {

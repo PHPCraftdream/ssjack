@@ -182,12 +182,6 @@ func (m *Model) performPending(action string) error {
 	switch action {
 	case "retry-db":
 		return m.backend.RetryDatabase()
-	case "reconcile":
-		return m.backend.Reconcile()
-	case "resume-draft":
-		return m.backend.ResumeDraft()
-	case "cancel-draft":
-		return m.backend.CancelDraft()
 	case "resume-import":
 		return m.backend.ResumeImport()
 	case "abort-import":
@@ -213,7 +207,7 @@ func editServer(v *vault.Vault, id, address, replacement string) error {
 }
 
 func (m *Model) submitSecret(f *form) error {
-	change := vault.OwnerChange{Action: "add", Name: string(f.fields[0].value), ServerID: f.origin.server, MediaType: "text/plain"}
+	change := vault.OwnerChange{Action: "add", Name: string(f.fields[0].value), ServerID: f.origin.server}
 	if f.action != "add-secret" {
 		metadata, err := m.backend.Metadata()
 		if err != nil {

@@ -3,7 +3,6 @@ package nativeownercheck
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -126,38 +125,37 @@ func verifyGuardAdmission(t *testing.T, ctx context.Context, path string, manage
 	must(t, manager.Flush(ctx))
 }
 
-func verifyLinkedGuardAdmission(t *testing.T, ctx context.Context, store string, storeID [16]byte, master []byte) {
+func verifySecretGuardAdmission(t *testing.T, ctx context.Context) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "guard.ktav")
-	password := []byte("synthetic linked guard database password")
+	password := []byte("synthetic guard database password")
 	defer clear(password)
 	v := vault.NewDirectory()
 	defer v.Close()
-	must(t, v.LinkOwnerStore(vault.OwnerStore{Directory: store, StoreID: hex.EncodeToString(storeID[:]), Master: master}))
 	must(t, vault.CreateWithRecords(ctx, path, v, password))
 	manager, err := ownerdb.Open(ctx, path, password)
 	must(t, err)
 	defer manager.Discard()
-	must(t, manager.Submit(vault.OwnerChange{Action: "add", Name: "guard-value", MediaType: "text/plain", Value: []byte("synthetic-old-linked-value")}))
+	must(t, manager.Submit(vault.OwnerChange{Action: "add", Name: "guard-value", Value: []byte("synthetic-old-secret-value")}))
 	must(t, manager.Flush(ctx))
 	old, err := manager.OutputGuard(ctx)
 	must(t, err)
-	guardResult(t, old, string(master)+"|synthetic-old-linked-value", "[REDACTED]|[REDACTED]")
+	guardResult(t, old, "synthetic-old-secret-value", "[REDACTED]")
 	metadata, err := manager.Metadata()
 	must(t, err)
 	var alias string
 	for id := range metadata.Secrets {
 		alias = id
 	}
-	must(t, manager.Submit(vault.OwnerChange{Action: "update", AliasID: alias, Name: "guard-value", PreviousReference: metadata.Secrets[alias].Ref, MediaType: "text/plain", Value: []byte("synthetic-new-linked-value")}))
+	must(t, manager.Submit(vault.OwnerChange{Action: "update", AliasID: alias, Name: "guard-value", Value: []byte("synthetic-new-secret-value")}))
 	must(t, manager.Flush(ctx))
 	current, err := manager.OutputGuard(ctx)
 	must(t, err)
-	guardResult(t, current, "synthetic-old-linked-value|synthetic-new-linked-value", "[REDACTED]|[REDACTED]")
-	guardResult(t, old, "synthetic-new-linked-value", "synthetic-new-linked-value")
+	guardResult(t, current, "synthetic-old-secret-value|synthetic-new-secret-value", "[REDACTED]|[REDACTED]")
+	guardResult(t, old, "synthetic-new-secret-value", "synthetic-new-secret-value")
 	must(t, manager.Close(ctx))
 	if snapshot, err := manager.OutputGuard(ctx); snapshot != nil || err != outputguard.ErrGuard {
 		t.Fatal("closed coordinator granted a capability")
 	}
-	guardResult(t, current, "synthetic-old-linked-value|synthetic-new-linked-value", "[REDACTED]|[REDACTED]")
+	guardResult(t, current, "synthetic-old-secret-value|synthetic-new-secret-value", "[REDACTED]|[REDACTED]")
 }

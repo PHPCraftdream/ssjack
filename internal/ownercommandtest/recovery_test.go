@@ -59,7 +59,7 @@ func TestImportCommandRefusesPartialWrongConfirmationAndSupportsPreviewCancel(t 
 }
 
 func TestEveryPendingDecisionUsesTheSameMenuDispatch(t *testing.T) {
-	for _, action := range []string{"retry-db", "reconcile", "resume-draft", "cancel-draft", "resume-import", "abort-import"} {
+	for _, action := range []string{"retry-db", "resume-import", "abort-import"} {
 		t.Run(action, func(t *testing.T) {
 			left, right := fixture(t), fixture(t)
 			left.imports.Phase = ownerdb.ImportComplete

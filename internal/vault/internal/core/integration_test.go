@@ -488,7 +488,7 @@ func verifyOwnerExportFullProfile(t *testing.T, session *sessionpkg.Session, pas
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(selected.Targets) != 1 || len(selected.Servers) != 1 || len(selected.Secrets) != 0 || selected.OwnerStore != nil || selected.Servers[server].Name != "second-save" || len(selected.Targets["production"].PrivateKey) == 0 {
+			if len(selected.Targets) != 1 || len(selected.Servers) != 1 || len(selected.Secrets) != 0 || selected.Servers[server].Name != "second-save" || len(selected.Targets["production"].PrivateKey) == 0 {
 				selected.Close()
 				t.Fatal("encrypted export lost its exact selected directory")
 			}

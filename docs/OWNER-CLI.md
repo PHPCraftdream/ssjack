@@ -76,8 +76,7 @@ There is no global fallback or ambiguous account inference in owner commands.
 | `export-jack-key`, `export-mcp-credential` | `--server NAME --account NAME` (remote MCP server/account) | `--destination` |
 | `export` | `--scope all\|global\|server\|account\|mcp` (default `all`) | `--destination`, `--format encrypted\|plaintext`, `--mcp-accounts ID[,ID…]` |
 | `import` | Whole archive | `--file` |
-| `link` | Database | `--directory` |
-| `pending` | Database | `--action retry-db\|reconcile\|resume-draft\|cancel-draft\|resume-import\|abort-import` |
+| `pending` | Database | `--action retry-db\|resume-import\|abort-import` |
 | `rotate-key` | Existing `--server NAME --account NAME` | `--recover`; `--recover --cancel-prepared`; `--recover --abandon` (local close of a journal stuck after an attempted add); `--retire-old` (separate exact-confirmed removal of the old remote key after completion); `--archive-completed` (separate exact-confirmed preservation) |
 
 Server/account export scopes require `--server`; account scope also requires
@@ -211,7 +210,7 @@ A secret is a key and a value in the encrypted database, next to the SSH and mcp
 
 What this does not protect against: a model that may run commands can make a command transform a value, for example encode or split it, and masking finds only the exact value. Give a session only the secrets it may use: bind a secret to its server where possible. In an SSH command the value is part of the remote command line, which other users of that machine may see while it runs; `printf %s '{{KEY}}' | command` keeps it out of the command's own arguments. A server that receives a value can store it: Process Compose, for example, writes it into its configuration file.
 
-A secret of an earlier version, whose value is in an application store, is listed but not inserted. Change its value to move it into the database.
+A database of an earlier version may hold a secret without a value: the value was in the separate application store, which was removed. Such a secret is listed but not inserted. Set it again or delete it.
 
 ## Import by the model
 
@@ -399,26 +398,24 @@ ssjack owner edit-secret --scope server --server production --secret api-token
 ssjack owner export --scope account --server production --account operator --destination owner.zip
 ssjack owner export --scope mcp --mcp-accounts 00112233445566778899aabbccddeeff --destination mcp.zip
 ssjack owner import --file owner.zip
-ssjack owner pending --action reconcile
+ssjack owner pending --action retry-db
 ssjack help owner edit-account
 ```
 
 For the first example, the form asks for the SSH password and verified host keys
 not supplied by parameters. Supplying all metadata never supplies a password or
-removes Apply. Secret operations require the already linked/provisioned private
-application store. Protected owner storage/editing supports Windows, Linux and
-macOS; Linux amd64 text adapters retain their narrower platform boundary. There
-is no secret getter or JSON plaintext output.
+removes Apply. Everything works on Windows, Linux and
+macOS.
 
 ## Import and recovery
 
 Import still authenticates the archive in RAM, shows metadata/conflicts and
 requires exact `IMPORT`. It never silently merges or overwrites. The command
-waits for complete application; a partial import returns failure, not success.
-Per-secret encrypted intents remain recoverable. The remaining import plan lives
+waits for complete application. An import is one change of the database: all of it
+or nothing. The import plan lives
 only in the coordinator's RAM and is lost when that coordinator exits. An attached
 helper owns its inspected plan; another helper cannot act merely by knowing its
-PlanID. Disconnect cleans up no-effect state only. A retained effectful/partial plan
+PlanID. Disconnect cleans up no-effect state only. A plan whose save failed
 requires an explicit recovery decision against freshly displayed revision/PlanID;
 attachment never resumes it automatically. Use a retained keeper or `--interactive`
 session when in-process recovery matters. Abort does not roll back entries already

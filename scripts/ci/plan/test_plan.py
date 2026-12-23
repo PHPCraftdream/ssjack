@@ -26,49 +26,20 @@ class SelectionTests(unittest.TestCase):
     def selected(self, *paths):
         return plan.select(self.graph, paths)["packages"]
 
-    def test_new_text_adapter_paths_select_owner_and_scoped_reverse_dependencies(self):
-        # Model the production package graph: each changed source file selects its
-        # owner package, then reverse dependencies drive the scoped workflow outputs.
-        graph = [
-            {"directory": "cmd/ssjack", "import": "example.test/app/cmd/ssjack",
-             "dependencies": ["example.test/app/internal/appstorecrypto",
-                             "example.test/app/internal/apptransport",
-                             "example.test/app/internal/declarativeslice"]},
-            {"directory": "internal/appstorecrypto", "import": "example.test/app/internal/appstorecrypto",
-             "dependencies": []},
-            {"directory": "internal/apptransport", "import": "example.test/app/internal/apptransport",
-             "dependencies": []},
-            {"directory": "internal/declarativeauthority", "import": "example.test/app/internal/declarativeauthority",
-             "dependencies": []},
-            {"directory": "internal/declarativeslice", "import": "example.test/app/internal/declarativeslice",
-             "dependencies": ["example.test/app/internal/declarativeauthority"]},
-        ]
-        cases = {
-            "cmd/ssjack/text_adapter.go": {"./cmd/ssjack"},
-            "internal/appstorecrypto/text_adapter.go": {"./internal/appstorecrypto", "./cmd/ssjack"},
-            "internal/declarativeauthority/text_adapter.go": {"./internal/declarativeauthority", "./internal/declarativeslice", "./cmd/ssjack"},
-            "internal/declarativeslice/text_adapter_test.go": {"./internal/declarativeslice", "./cmd/ssjack"},
-            "internal/apptransport/server.go": {"./internal/apptransport", "./cmd/ssjack"},
-            "internal/apptransport/text_adapter_test.go": {"./internal/apptransport", "./cmd/ssjack"},
-        }
-        for path, expected in cases.items():
-            with self.subTest(path=path):
-                self.assertEqual(set(plan.select(graph, [path])["packages"]), expected)
-
     def test_native_owner_acceptance_follows_private_storage_edges(self):
         graph = [
-            {"directory": "internal/ownerfs", "import": "app/ownerfs", "dependencies": []},
-            {"directory": "internal/appstorenative", "import": "app/native",
-             "dependencies": ["app/ownerfs"]},
-            {"directory": "internal/appstorefile", "import": "app/file",
+            {"directory": "internal/ownerpacket", "import": "app/ownerpacket", "dependencies": []},
+            {"directory": "internal/ownerlocal", "import": "app/native",
+             "dependencies": ["app/ownerpacket"]},
+            {"directory": "internal/ownerservice", "import": "app/file",
              "dependencies": ["app/native"]},
-            {"directory": "internal/appstorecrypto", "import": "app/crypto",
+            {"directory": "internal/ownerdb", "import": "app/crypto",
              "dependencies": ["app/file"]},
             {"directory": "internal/nativeownercheck", "import": "app/nativeownercheck",
-             "dependencies": ["app/crypto", "app/ownerfs"]},
+             "dependencies": ["app/crypto", "app/ownerpacket"]},
         ]
-        for path in ("internal/ownerfs/fs_windows.go", "internal/appstorenative/state.go",
-                     "internal/appstorefile/file_other.go", "internal/appstorecrypto/master.go",
+        for path in ("internal/ownerpacket/types.go", "internal/ownerlocal/state.go",
+                     "internal/ownerservice/file_other.go", "internal/ownerdb/master.go",
                      "internal/nativeownercheck/fullprofile_test.go"):
             with self.subTest(path=path):
                 self.assertIn("./internal/nativeownercheck", plan.select(graph, [path])["packages"])
@@ -153,7 +124,7 @@ class SelectionTests(unittest.TestCase):
         # The split layout keeps cmd/ssjack as the facade and relocates packages
         # under cmd/ssjack/internal; terminalacceptance is test-only, so no
         # production import edge reaches it. Any CLI change still runs it all,
-        # which is what preserves the appstorecli gate.
+        # which is what preserves the cli gate.
         graph = self.graph + [
             {"directory": "cmd/ssjack", "import": "example.test/ssjack",
              "dependencies": ["example.test/ssjack/internal/terminal"]},
@@ -183,7 +154,7 @@ class SelectionTests(unittest.TestCase):
              "dependencies": ["example.test/app/internal/consumer"]},
             {"directory": "cmd/ssjack/internal/terminal",
              "import": "example.test/ssjack/internal/terminal", "dependencies": []},
-            {"directory": "cmd/ssjack-lab", "import": "example.test/ssjacklab",
+            {"directory": "cmd/ssjack-other", "import": "example.test/ssjackother",
              "dependencies": []},
         ]
         self.assertEqual(plan.select(graph, ["internal/independent/new_test.go"])["packages"],
@@ -194,11 +165,11 @@ class SelectionTests(unittest.TestCase):
             {"directory": "cmd/ssjack", "import": "example.test/ssjack", "dependencies": []},
             {"directory": "cmd/ssjack/internal/terminal",
              "import": "example.test/ssjack/internal/terminal", "dependencies": []},
-            {"directory": "cmd/ssjack-lab", "import": "example.test/ssjacklab",
+            {"directory": "cmd/ssjack-other", "import": "example.test/ssjackother",
              "dependencies": []},
         ]
-        result = plan.select(graph, ["cmd/ssjack-lab/lab.go"])
-        self.assertEqual(result["packages"], ["./cmd/ssjack-lab"])
+        result = plan.select(graph, ["cmd/ssjack-other/other.go"])
+        self.assertEqual(result["packages"], ["./cmd/ssjack-other"])
 
     def test_discovered_cli_package_via_reverse_edge_expands_the_family(self):
         graph = self.graph + [
@@ -273,27 +244,14 @@ class SelectionTests(unittest.TestCase):
             plan.main()
         return run.call_args.args[0]
 
-    def test_overlay_flag_added_only_with_value(self):
-        command = self._run_test_mode(
-            ["plan.py", "test", "--output", "unused.json",
-             "--overlay", "/runner/temp/kdf-overlay.json"])
-        self.assertIn("-overlay", command)
-        self.assertEqual(command[command.index("-overlay") + 1],
-                         "/runner/temp/kdf-overlay.json")
-        plain = self._run_test_mode(["plan.py", "test", "--output", "unused.json"])
-        self.assertNotIn("-overlay", plain)
+    def test_race_flag_is_linux_only_and_precedes_packages(self):
+        argv = ["plan.py", "test", "--output", "unused.json"]
+        plain = self._run_test_mode(argv)
+        self.assertNotIn("-race", plain)
         for flag in ("-mod=readonly", "-count=1", "-timeout=180s"):
-            self.assertIn(flag, command)
             self.assertIn(flag, plain)
-
-    def test_overlay_flag_precedes_race_and_packages(self):
-        command = self._run_test_mode(
-            ["plan.py", "test", "--output", "unused.json",
-             "--overlay", "/runner/temp/kdf-overlay.json"],
-            runner_os="Linux")
-        self.assertLess(command.index("-overlay"), command.index("-race"))
-        self.assertLess(command.index("-race"),
-                        command.index("./internal/example"))
+        linux = self._run_test_mode(argv, runner_os="Linux")
+        self.assertLess(linux.index("-race"), linux.index("./internal/example"))
 
 
 if __name__ == "__main__":

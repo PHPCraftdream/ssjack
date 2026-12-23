@@ -59,7 +59,7 @@ class FullTriggerTests(unittest.TestCase):
 
     def test_full_profile_and_release_contract_remain_present(self):
         self.assertIn("SSJACK_TEST_FULL_KDF: '1'", self.full)
-        self.assertIn("TestAppstoreMasterFullProfile", self.full)
+        self.assertIn("TestVaultDirectoryFullProfile", self.full)
         self.assertIn("name: verified-cli-", self.full)
         release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("uses: ./.github/workflows/ci.yml", release)

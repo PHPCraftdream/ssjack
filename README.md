@@ -10,8 +10,8 @@
 
 ssjack is a Go SSH client, credential manager, Bubble Tea terminal interface,
 key utility, and MCP keeper. SSH runs inside ssjack: a harness receives neither
-SSH private keys/passwords nor the database master. Application-secret delivery
-has separate, finite authorization; unrestricted SSH output is **not** secret-safe.
+SSH private keys/passwords nor the database master. An agent names a secret by its
+key and never reads the value; unrestricted SSH output is **not** secret-safe.
 
 > **Experimental, security-sensitive software.** The custom encryption composition
 > is not independently audited. Passing CI is regression evidence, not security
@@ -35,8 +35,7 @@ has separate, finite authorization; unrestricted SSH output is **not** secret-sa
 | Application operations | Opt-in registration of applications that ship an `ssjack-app.json` descriptor, and finite `app_*` jobs; optional fixed Incus route. This remains trusted shell-capable application code, not a sandbox. |
 | Secrets | A key and a value in the same encrypted database as the SSH and mcp-jack keys, global or for one server. `{{KEY}}` in an agent's SSH command or mcp-jack call becomes the value just before sending ([docs](docs/OWNER-CLI.md#secrets-and-placeholders)). |
 | Credential commands | `ssjack cred` lists, sets, imports, exports and deletes SSH accounts, mcp-jack keys, secrets and other MCP credentials ([docs](docs/OWNER-CLI.md#all-credentials-ssjack-cred)). |
-| Text deploy/backup | Separately granted hydration and reference-only reverse copy; v1 bounded text or opt-in v2 streaming up to 64 MiB. Consumer conformance kit with real keeper/SSH acceptance ([docs](docs/CONSUMER-CONFORMANCE.md)). |
-| Declarative slice | Separate Linux/amd64 root-granted synthetic metadata and delivery paths. The general declarative driver/enrollment contract remains a proposal. |
+| Declarative slice | Separate Linux/amd64 root-granted synthetic metadata path. The general declarative driver/enrollment contract remains a proposal. |
 | Distribution | Windows/Linux/macOS installers, verified release/local candidates, embedded build identity and third-party license notices. |
 
 The database-password holder owns its contents. Multiple SSH accounts do **not**
@@ -92,7 +91,7 @@ After a supported SSH handoff the menu resumes without another database unlock.
 If terminal input cannot be released, ssjack closes safely rather than starting a
 competing reader; Windows VT consoles may require restarting ssjack after SSH.
 
-See [the menu guide](docs/application-store/OWNER-TUI.md) for exact fields and limits.
+See [the menu guide](docs/OWNER-MENU.md) for exact fields and limits.
 
 ## Run one owner action with parameters
 
@@ -174,38 +173,8 @@ Create destination directories first. Private-key OpenSSH exports need a distinc
 passphrase and are not equivalent to the custom encrypted database backup.
 Rotation is key-only, retains old remote keys and requires explicit approval before
 remote addition. `doctor` is local/read-only; host-key replacement is never TOFU.
-See [the full credential guide](docs/VAULT.md).
-
-## Separate application store and selected-text delivery
-
-This part is only for deployment programs with root-approved grants. Your own
-secrets do not need it.
-
-The [application-store guide](docs/application-store/ENTRY.md) covers provisioning,
-`appstore setup|put|inspect|unlock`, private owner changes and exact references.
-Setup does not enroll a service; `put` is first-entry only.
-
-The [text adapter](docs/application-store/TEXT-ADAPTER.md) has its own root-approved
-grants. `text-adapter serve` serves v1; `serve-stream` serves separate forward or
-reverse v2 grants. Metadata, CLI flags and a parsed reference are **not approval**.
-
-For v2, a consumer uses the single valued `--stream-references PATH` option on
-its deploy/backup subcommand; the file contains exact canonical refs, never values.
-There is no v1 fallback. Streaming uses bounded 32 KiB frames with 64 MiB decoded
-input/output caps, at most 16 refs and 1 MiB selected values. Backup publishes only
-a validated reference-only copy, never modifies the remote source and never
-replaces an existing local output. Restore reuses captured exact refs.
-
-Hydration is literal, single-pass, leftmost-longest and nonrecursive; it is not a
-JSON/YAML escaping engine or a secret-discovery service. The operator owns mapping
-completeness, file selection, representation and consumer compatibility. Explicitly
-approved consumer plaintext configuration is permitted. `withheld` means pre-run
-refusal, `received` is delivery evidence, and `unknown` may follow effects: no blind
-retry, adoption claim or crash-durability guarantee follows from a receipt.
-
-[Streaming and HTTP](docs/application-store/TEXT-STREAM-HTTP.md) ·
-[Consumer conformance kit](docs/CONSUMER-CONFORMANCE.md) ·
-[Registered application contract](docs/APP-CONTRACT.md)
+See [the full credential guide](docs/VAULT.md). Applications you register are
+described in [their contract](docs/APP-CONTRACT.md).
 
 ## Security boundaries
 
@@ -224,8 +193,7 @@ bootstrap capability; it is not an OS firewall. Full `remote_*` and registered
 `human`/`agent` usage is accident prevention, not server-side privilege enforcement.
 Only separate server accounts, permissions and isolation establish least privilege.
 
-Application-store and root-granted text/declarative runtimes have additional
-Linux/amd64 constraints. General driver enrollment, universal restricted execution,
+The declarative runtime is Linux/amd64 only. General driver enrollment, universal restricted execution,
 OpenClaw/provider adoption, automatic server hardening and secret discovery are
 not implemented by these narrow paths. See [SECURITY.md](SECURITY.md),
 [the audit scope](docs/AUDIT.md) and [the capability map](docs/README.md).
@@ -264,7 +232,7 @@ that every installed or future revision behaves identically.
 ```sh
 ssjack help
 ssjack help --interactive
-ssjack help text-adapter
+ssjack help cred
 ssjack help vault init
 ssjack --version
 ssjack --licenses

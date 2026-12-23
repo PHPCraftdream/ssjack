@@ -13,7 +13,7 @@ func (m *Manager) ownerSnapshot(metadata vault.DirectoryMetadata, database vault
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return Snapshot{Directory: metadata, Status: Status{Database: database, Busy: m.busy, Pending: m.pending != nil, Err: m.err}, Import: m.importStatus(), Rotation: rotation, CipherDigest: digest}, nil
+	return Snapshot{Directory: metadata, Status: Status{Database: database, Busy: m.busy, Err: m.err}, Import: m.importStatus(), Rotation: rotation, CipherDigest: digest}, nil
 }
 
 func (m *Manager) rotationSnapshot() (*vault.RotationInfo, error) {
@@ -190,7 +190,7 @@ func (m *Manager) rotationBlocksMutation() bool {
 }
 
 func (m *Manager) rotationAdmission(deciding bool) error {
-	if m == nil || m.closed || m.closing || m.busy || m.pending != nil || m.err != nil || m.db == nil || activeImportPhase(m.imp.phase) {
+	if m == nil || m.closed || m.closing || m.busy || m.err != nil || m.db == nil || activeImportPhase(m.imp.phase) {
 		return ErrPending
 	}
 	if !deciding {

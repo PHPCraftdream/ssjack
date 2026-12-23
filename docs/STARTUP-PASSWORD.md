@@ -80,13 +80,13 @@ buffers after use. No password is included in flag defaults or diagnostic errors
 ## Scope
 
 The source applies to existing credential-database unlock paths, including owner
-commands, the interactive editor, SSH/check/harness credentials, metadata listing,
-existing-vault maintenance and the text adapter's credential database. Owner forms
+commands, the interactive editor, SSH/check/harness credentials, metadata listing
+and existing-vault maintenance. Owner forms
 and human SSH still require their original trusted terminals. Supplying a password
 does not automatically select or confirm an SSH connection or MCP server.
 
 New database passwords, password changes, imported-key passphrases, backup
-passwords, application-store masters, SSH/MCP credentials and exact confirmations
+passwords, SSH/MCP credentials and exact confirmations
 remain separate terminal prompts. Root provisioning and `ssjack mcp` do not acquire
 owner authority from this variable. The source does not change encryption, KDF
 parameters, data-layer count, permissions or grant boundaries.

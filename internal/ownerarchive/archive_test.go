@@ -16,15 +16,14 @@ import (
 
 	"github.com/ktav-lang/golang/pure"
 
-	"github.com/PHPCraftdream/ssjack/internal/appstoreplaceholder"
-	"github.com/PHPCraftdream/ssjack/internal/appstoreref"
+	"github.com/PHPCraftdream/ssjack/internal/secretref"
 )
 
-func fixture(t *testing.T) (*Archive, appstoreref.Ref) {
+func fixture(t *testing.T) (*Archive, secretref.Ref) {
 	t.Helper()
-	ref, err := appstoreref.New([16]byte{1}, [16]byte{2}, [16]byte{3}, [16]byte{4})
+	ref, err := secretref.New([16]byte{1}, [16]byte{2}, [16]byte{3}, [16]byte{4})
 	noErr(t, err)
-	encoded, err := appstoreplaceholder.Encode(ref)
+	encoded, err := secretref.Encode(ref)
 	noErr(t, err)
 	database, err := pure.EmitCanonical(map[string]any{"version": 2, "targets": map[string]any{}, "servers": map[string]any{}, "secrets": map[string]any{"01000000000000000000000000000000": map[string]string{"name": "token", "server_id": "", "ref": string(encoded)}}})
 	noErr(t, err)

@@ -24,9 +24,7 @@ var appNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 var hashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // The route patterns replicate internal/application/application.go
-// containerName and userName. Importing internal/application is not possible:
-// it transitively reaches internal/vault through apptransport ->
-// apptransport/internal/server -> appstorecrypto/ownereditor.
+// containerName and userName, so the record needs no application package.
 var (
 	containerNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	userNamePattern      = regexp.MustCompile(`^[a-z_][a-z0-9_.-]{0,31}$`)

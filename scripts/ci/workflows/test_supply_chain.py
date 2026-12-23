@@ -27,8 +27,6 @@ class SupplyChainTests(unittest.TestCase):
         for name, text in WORKFLOWS.items():
             for image in re.findall(r"^\s*(?:image|container): (\S+)$", text, re.M):
                 self.assertRegex(image, r"@sha256:[0-9a-f]{64}$", name)
-        lab = (ROOT / "scripts/lab/run.py").read_text(encoding="utf-8")
-        self.assertRegex(lab, r'image = "python:[\w.-]+@sha256:[0-9a-f]{64}"')
 
     def test_both_tiers_scan_every_release_platform_with_a_pinned_tool(self):
         for name in ("ci.yml", "feature.yml"):

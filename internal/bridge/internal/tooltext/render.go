@@ -50,7 +50,6 @@ func renderApps(list application.ListOutput) string {
 // An apply is:
 //
 //	Operation <operation_id>: <state>
-//	Delivery: <delivery>            (only when the keeper reports one)
 
 const noPrecondition = "none"
 
@@ -87,11 +86,7 @@ func renderApply(result declarativeslice.ApplyResult) string {
 	if result.OperationID != "" {
 		headline = fmt.Sprintf("Operation %s: %s", result.OperationID, result.State)
 	}
-	lines := []string{headline}
-	if result.Delivery != "" {
-		lines = append(lines, "Delivery: "+result.Delivery)
-	}
-	return strings.Join(lines, "\n")
+	return headline
 }
 
 // Text contract of the remote and application tools (see docs/REMOTE-MCP.md).

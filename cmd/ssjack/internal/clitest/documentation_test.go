@@ -17,9 +17,8 @@ func TestCurrentOperatorDocumentationLinksResolve(t *testing.T) {
 	links := regexp.MustCompile(`\[[^\]]*\]\(([^\s()]+)\)`)
 	for _, name := range []string{
 		"README.md", "SSJACK.md", "docs/README.md", "docs/VAULT.md", "docs/INSTALL.md", "docs/PROXY.md", "docs/OWNER-CLI.md",
-		"docs/application-store/NAMED-DIRECTORY.md", "docs/application-store/TEXT-ADAPTER.md",
-		"docs/application-store/TEXT-REVERSE-COPY.md", "docs/application-store/TEXT-STREAMING.md",
-		"docs/application-store/TEXT-STREAM-HTTP.md", "docs/declarative/README.md",
+		"docs/NAMED-DIRECTORY.md", "docs/NAMED-STARTUP.md", "docs/OWNER-MENU.md", "docs/OWNER-EXPORT-FORMAT.md",
+		"docs/APP-CONTRACT.md", "docs/LAYOUT.md", "docs/CI.md", "docs/OWNER-IPC-PROTOCOL.md", "docs/declarative/README.md",
 	} {
 		path := filepath.Join(root, filepath.FromSlash(name))
 		data, err := os.ReadFile(path)

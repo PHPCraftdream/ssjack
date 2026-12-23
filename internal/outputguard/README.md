@@ -46,18 +46,15 @@ policy and publication remain the runtime owner's responsibility, not this helpe
 
 `vault.Session.OutputGuardAt` privately captures database credentials only at an
 exact saved revision and nonzero saved-ciphertext digest. It includes SSH passwords,
-private keys, proxy passwords, remote MCP authentication/header values and the linked
-installation master, including credentials not currently enabled. It refuses
-pending persistence, save errors, closing sessions and unresolved owner intents.
-It does not collect linked application values or retain the startup database password.
-`appstorecrypto.OwnerEditor.OutputGuard` separately captures selected exact committed
-bindings after clean-editor, reference, writer-history and current-state checks.
-Neither seam returns values or performs another unlock; errors are fixed `ErrGuard`.
+private keys, proxy passwords, remote MCP authentication/header values and secret
+values, including credentials not currently enabled. It refuses
+pending persistence, save errors and closing sessions. It does not retain the
+startup database password, returns no values and performs no other unlock; errors
+are fixed `ErrGuard`.
 
-Runtime integration must compose both capabilities, refresh only from confirmed
-owner state, preserve old literals needed by frozen consumers and filter before any
+Runtime integration must refresh only from confirmed owner state, preserve old literals needed by frozen consumers and filter before any
 original-byte base64 or textual result can reach a model. A saved revision is not
-consumer adoption. Control fields, private hydration, signed/binary protocols and
+consumer adoption. Control fields, signed/binary protocols and
 human streams must remain unchanged. These private construction seams alone do not
 route model output through filtering.
 
@@ -73,13 +70,11 @@ application jobs use this constructor by default. A missing provider refuses job
 The unguarded manager remains a separate primitive; private stream/human paths are
 unchanged and do not obtain this additional output filter.
 
-`ownerdb.Manager.OutputGuard` composes both private snapshots under owner admission,
+`ownerdb.Manager.OutputGuard` takes the private snapshot under owner admission,
 checks the exact saved ciphertext before and after construction and retains a bounded
 union of previously admitted literals. Busy/pending/import/recovery states refuse;
-construction failure never returns the old capability as a stale fallback. Linked
-state uses the retained installation/editor instead of another Store lease or KDF.
-Each admission validates the latest confirmed state and current linked history;
-there is no per-packet unlock and no raw-value RPC. Manager close drops its history
+construction failure never returns the old capability as a stale fallback. Each
+admission validates the latest confirmed state; there is no per-packet unlock and no raw-value RPC. Manager close drops its history
 reference after consumer shutdown; captured immutable capabilities remain usable
 by their existing holders. This is admission-time refresh, not automatic live-stream
 adoption. Startup must seed before exposing frozen runners or admitting private
@@ -90,7 +85,7 @@ success must not silently omit credentials already frozen without initial covera
 Legacy version-1 startup instead captures a fixed credential snapshot from an
 unchanged authenticated Vault before closing it. It checks the retained authentication,
 canonical payload and saved ciphertext without repeating KDF, and cannot substitute
-for version-2 linked-value admission. Main startup passes the same provider to
+for version-2 admission. Main startup passes the same provider to
 remote and application model-job managers, not to their private StreamRunner or
 application-transport streams. Registered-application bootstrap-token masking
 remains in place inside the known-literal guard.

@@ -37,7 +37,6 @@ type Vault struct {
 	// SecretValues has the value of every secret that is no store reference. It
 	// is apart from Secrets, which is copied into display metadata.
 	SecretValues map[string][]byte          `json:"-"`
-	OwnerStore   *OwnerStore                `json:"owner_store,omitempty"`
 	RemoteMCP    *mcpdirectory.Directory    `json:"remote_mcp,omitempty"`
 	Rotation     *RotationJournal           `json:"rotation,omitempty"`
 	Approvals    map[string]approval.Record `json:"applications,omitempty"`
@@ -67,8 +66,6 @@ func (v *Vault) Close() {
 		clear(value)
 		delete(v.SecretValues, id)
 	}
-	v.OwnerStore.clear()
-	v.OwnerStore = nil
 	v.RemoteMCP.Clear()
 	v.RemoteMCP = nil
 	v.Approvals = nil
@@ -119,14 +116,11 @@ func (v *Vault) validate() error {
 	if (v.Version != 1 && v.Version != 2) || v.Targets == nil || len(v.Targets) > 64 {
 		return errors.New("unsupported vault version or target count")
 	}
-	if v.Version == 1 && (v.Servers != nil || v.Secrets != nil || v.OwnerStore != nil || v.RemoteMCP != nil || v.Rotation != nil || v.Approvals != nil) {
+	if v.Version == 1 && (v.Servers != nil || v.Secrets != nil || v.RemoteMCP != nil || v.Rotation != nil || v.Approvals != nil) {
 		return errors.New("version 1 cannot contain directory metadata")
 	}
 	if v.Version == 2 {
 		if err := v.validateDirectory(); err != nil {
-			return err
-		}
-		if err := v.validateOwnerStore(); err != nil {
 			return err
 		}
 		if err := v.validateRemoteMCP(); err != nil {

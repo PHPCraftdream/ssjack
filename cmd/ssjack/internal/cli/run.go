@@ -12,7 +12,6 @@ import (
 	"time"
 
 	project "github.com/PHPCraftdream/ssjack"
-	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/appstore"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/declarative"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/help"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/keys"
@@ -89,7 +88,7 @@ func runWithStartupPassword(ctx context.Context, args []string) (code int, resul
 	}
 	if len(args) > 0 {
 		switch args[0] {
-		case "declarative", "appstore", "hook", "mcp", "install-hooks":
+		case "declarative", "hook", "mcp", "install-hooks":
 			if err := refuseLatePasswordOption(args[1:]); err != nil {
 				return 1, err
 			}
@@ -97,9 +96,6 @@ func runWithStartupPassword(ctx context.Context, args []string) (code int, resul
 	}
 	if len(args) > 0 && args[0] == "declarative" {
 		return declarative.Run(ctx, args[1:])
-	}
-	if len(args) > 0 && args[0] == "appstore" {
-		return appstore.Run(ctx, args[1:])
 	}
 	if len(args) > 0 && args[0] == "hook" {
 		return remotemcp.RunHook(args[1:])
@@ -279,7 +275,7 @@ func runWithStartupPassword(ctx context.Context, args []string) (code int, resul
 	}
 	if named {
 		if *modeFlag != string(broker.ModeFull) || *generatePath != "" || *protectPath != "" || *keyOutput != "" || !namedCommandAllowed(command) {
-			return 1, errors.New("--server/--account select SSH, check, rotate, text-adapter or a full-mode harness; use --interactive for directory editing")
+			return 1, errors.New("--server/--account select SSH, check, rotate or a full-mode harness; use --interactive for directory editing")
 		}
 		profile = selectorProfile
 	}

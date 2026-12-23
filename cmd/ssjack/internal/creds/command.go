@@ -354,7 +354,7 @@ func (c *command) list() error {
 	for _, secret := range state.Secrets {
 		detail := names[secret.ServerID]
 		if secret.Ref != "" {
-			detail += ", value in an old application store"
+			detail += ", no value: it was in the removed application store, set it again"
 		}
 		row(Secret, secret.Name, detail)
 	}

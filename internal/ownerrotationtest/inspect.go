@@ -110,7 +110,7 @@ func snapshotStats(snapshot ownerdb.Snapshot) rotationSnapshotStats {
 	status := snapshot.Status.Database
 	return rotationSnapshotStats{
 		phase: observedRotationPhase(snapshot.Rotation), revision: status.Revision, savedRevision: status.SavedRevision,
-		ownerError: snapshot.Status.Err != nil, ownerPending: snapshot.Status.Pending, ownerBusy: snapshot.Status.Busy,
+		ownerError: snapshot.Status.Err != nil, ownerBusy: snapshot.Status.Busy,
 		databaseError: status.Err != nil, databasePending: status.Pending, digest: snapshot.CipherDigest != ([32]byte{}),
 	}
 }
@@ -124,8 +124,6 @@ func rotationSnapshotState(snapshot ownerdb.Snapshot, err error, ready, complete
 		switch {
 		case snapshot.Status.Err != nil:
 			return "owner-status-error"
-		case snapshot.Status.Pending:
-			return "owner-pending"
 		case snapshot.Status.Busy:
 			return "owner-busy"
 		case status.Err != nil:
