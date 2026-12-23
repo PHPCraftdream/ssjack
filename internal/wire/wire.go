@@ -48,8 +48,64 @@ func RandomToken() (string, error) {
 	return hex.EncodeToString(value[:]), nil
 }
 
-func Write(w io.Writer, value any) error {
+// Ktav cannot carry every text inside a text: data with a trailing space in a
+// line, for example, has no canonical form. Such a message travels as bytes.
+type bytesRequest struct {
+	Operation string `json:"operation"`
+	DataBytes []byte `json:"data_bytes"`
+}
+
+type bytesReply struct {
+	OK         bool   `json:"ok"`
+	ErrorBytes []byte `json:"error_bytes"`
+	DataBytes  []byte `json:"data_bytes"`
+}
+
+func emit(value any) (string, error) {
 	text, err := pure.EmitCanonical(value)
+	if err == nil {
+		return text, nil
+	}
+	switch v := value.(type) {
+	case Request:
+		return pure.EmitCanonical(bytesRequest{v.Operation, []byte(v.Data)})
+	case Reply:
+		return pure.EmitCanonical(bytesReply{v.OK, []byte(v.Error), []byte(v.Data)})
+	}
+	return "", err
+}
+
+// load accepts both forms of a message.
+func load(text string, value any) error {
+	if err := pure.LoadsInto(text, value); err != nil {
+		return err
+	}
+	invalid := errors.New("invalid Ktav message")
+	switch v := value.(type) {
+	case *Request:
+		if v.Data != "" {
+			return nil
+		}
+		var b bytesRequest
+		if pure.LoadsInto(text, &b) != nil || !utf8.Valid(b.DataBytes) {
+			return invalid
+		}
+		v.Data = string(b.DataBytes)
+	case *Reply:
+		if v.Data != "" || v.Error != "" {
+			return nil
+		}
+		var b bytesReply
+		if pure.LoadsInto(text, &b) != nil || !utf8.Valid(b.ErrorBytes) || !utf8.Valid(b.DataBytes) {
+			return invalid
+		}
+		v.Error, v.Data = string(b.ErrorBytes), string(b.DataBytes)
+	}
+	return nil
+}
+
+func Write(w io.Writer, value any) error {
+	text, err := emit(value)
 	if err != nil {
 		return err
 	}
@@ -92,7 +148,7 @@ func Read(r io.Reader, value any) error {
 	if _, err := io.ReadFull(r, data); err != nil {
 		return err
 	}
-	if !utf8.Valid(data) || pure.LoadsInto(string(data), value) != nil {
+	if !utf8.Valid(data) || load(string(data), value) != nil {
 		return errors.New("invalid Ktav message")
 	}
 	return nil

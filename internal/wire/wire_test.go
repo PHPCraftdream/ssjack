@@ -95,3 +95,37 @@ func TestReadRejectsFrameSizeBeforeReadingBody(t *testing.T) {
 		t.Fatal("size refusal did not happen before the body was read")
 	}
 }
+
+// Text of any form has to pass: a refused frame used to end the session.
+func TestNestedTextWithTrailingSpacesPasses(t *testing.T) {
+	type input struct {
+		Command string `json:"command"`
+	}
+	for _, command := range []string{"plain", "cat <<E\nline \nE", "a\t\nb\n", "((\n x \n", "x \n)", "\n \n", "last "} {
+		data, err := Encode(input{command})
+		if err != nil {
+			t.Fatalf("%q: %v", command, err)
+		}
+		var frame bytes.Buffer
+		if err := Write(&frame, Request{Operation: "start", Data: data}); err != nil {
+			t.Errorf("%q: request: %v", command, err)
+			continue
+		}
+		var request Request
+		var got input
+		if err := Read(&frame, &request); err != nil || request.Operation != "start" || request.Data != data || Decode(request.Data, &got) != nil || got.Command != command {
+			t.Errorf("%q: request came as %+v, %v", command, request, err)
+		}
+		for _, sent := range []Reply{{OK: true, Data: data}, {Error: command}} {
+			frame.Reset()
+			if err := Write(&frame, sent); err != nil {
+				t.Errorf("%q: reply: %v", command, err)
+				continue
+			}
+			var reply Reply
+			if err := Read(&frame, &reply); err != nil || reply != sent {
+				t.Errorf("%q: reply came as %+v, %v", command, reply, err)
+			}
+		}
+	}
+}
