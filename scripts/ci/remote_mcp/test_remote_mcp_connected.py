@@ -86,7 +86,7 @@ class RemoteMCPConnectedCI(unittest.TestCase):
             "esc", "ctrl-c", "stale-ciphertext", "mcp-nonterminal-refusal", "issue-refusal",
             "prepared-launch-no-output-filter",
         )
-        connected = ("connected-basic", "connected-bypass", "connected-active-cancel", "connected-empty", "connected-cancel")
+        connected = ("connected-basic", "connected-bypass", "connected-active-cancel", "connected-empty", "connected-cancel", "connected-no-ssh")
         feature_startup = named_step(self.feature, "Remote MCP startup with production KDF")
         feature_connected = named_step(self.feature, "Connected remote MCP startup with production KDF")
         full_startup = named_step(self.workflow, "Native remote MCP startup with production KDF")
@@ -162,7 +162,7 @@ class RemoteMCPConnectedCI(unittest.TestCase):
             "esc", "ctrl-c", "stale-ciphertext", "mcp-nonterminal-refusal", "issue-refusal",
             "prepared-launch-no-output-filter",
         )
-        expected_connected = ("connected-basic", "connected-bypass", "connected-active-cancel", "connected-empty", "connected-cancel")
+        expected_connected = ("connected-basic", "connected-bypass", "connected-active-cancel", "connected-empty", "connected-cancel", "connected-no-ssh")
         scenario_lists = [
             tuple(re.findall(r'"([^\"]+)"', body))
             for body in re.findall(r"for _, scenario := range \[\]string\{([^}]*)\}", self.driver)
