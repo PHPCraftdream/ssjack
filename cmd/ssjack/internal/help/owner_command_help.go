@@ -44,7 +44,7 @@ func ownerHelpEntries() []commandHelp {
 			if spec.Action == "remove-jack-binding" {
 				details += " Accepts no metadata options. The trusted terminal form captures the current binding token and requires REMOVE confirmation; a stale binding is refused."
 			} else {
-				details += " Optional --ssh-server NAME and --ssh-account NAME prefill the SSH route fields as read-only metadata. The trusted terminal form collects any remaining route choice, audience, gateway port, invite, server-key pin, expected-admin choice and confirmations; these values are terminal-only and cannot be supplied as options or prefills."
+				details += " Optional --ssh-server NAME and --ssh-account NAME prefill the SSH route fields as read-only metadata; --encryption off|optional|required prefills the encryption mode. The trusted terminal form collects any remaining route choice, audience, gateway port, invite, server-key pin, expected-admin choice and confirmations; these values are terminal-only and cannot be supplied as options or prefills."
 				if spec.Action == "replace-jack-binding" {
 					details += " Replacement captures the current binding token for confirmation, requires REPLACE in the trusted terminal, and refuses a stale binding."
 				}

@@ -182,7 +182,7 @@ func (b *Remote) mutateJackBinding(operation, action, accountID string, binding 
 		Seed: append([]byte(nil), binding.Seed...), UserKID: binding.UserKID,
 		ServerKey: append([]byte(nil), binding.ServerKey...), ServerKID: binding.ServerKID,
 		Audience: binding.Audience, Port: binding.Port, SSHServerID: binding.SSHServerID,
-		SSHAccount: binding.SSHAccount, URL: binding.URL, Era: binding.Era, Token: token,
+		SSHAccount: binding.SSHAccount, URL: binding.URL, Encryption: binding.Encryption, Era: binding.Era, Token: token,
 	}
 	command := ownerpacket.Command{Operation: operation, JackBinding: change}
 	defer command.Clear()

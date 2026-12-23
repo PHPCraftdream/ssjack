@@ -86,7 +86,7 @@ func (d *Dispatcher) route(ctx context.Context, c *ownerpacket.Command) error {
 			ServerID: change.ServerID, AccountName: change.AccountName, Seed: change.Seed,
 			UserKID: change.UserKID, ServerKey: change.ServerKey, ServerKID: change.ServerKID,
 			Audience: change.Audience, Port: change.Port, SSHServerID: change.SSHServerID,
-			SSHAccount: change.SSHAccount, URL: change.URL, Era: change.Era,
+			SSHAccount: change.SSHAccount, URL: change.URL, Encryption: change.Encryption, Era: change.Era,
 		}
 		if c.Operation == "jack-binding-add" {
 			return d.manager.AddMCPJackBinding(ctx, revision, change.AccountID, binding)

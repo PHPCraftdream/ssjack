@@ -1,7 +1,7 @@
 charm.land/bubbletea/v2 v2.0.10 h1:oolvo20VBpI0PfqE7iFjkZ1bx0WpmXGfnKz5Yldjq5o=
 charm.land/bubbletea/v2 v2.0.10/go.mod h1:QOatcnhOjYIfxzUSTz6raF7Ex4R/rIuHa3SnBdCCpMc=
-github.com/PHPCraftdream/mcp-jack v0.0.0-20261223071926-9b3faddc5399 h1:xRU73S9RDgPdblGKWYtwUPr+3Uk6cIjZIN1LCbaGh84=
-github.com/PHPCraftdream/mcp-jack v0.0.0-20261223071926-9b3faddc5399/go.mod h1:uq8fa0zlGRZqEFD/8Cq1iReG9gW/VFXfUmp4e9v1nU0=
+github.com/PHPCraftdream/mcp-jack v0.0.0-20261223213526-b7e6cd06e48b h1:3myTXQOIiJjz33bbD4ke1W2Vs8BRg0SdWdbvLCkkieo=
+github.com/PHPCraftdream/mcp-jack v0.0.0-20261223213526-b7e6cd06e48b/go.mod h1:SqemG6FyCQkOG8qJHjIEzv03biSx0WI5QrVNJH9rpQQ=
 github.com/aymanbagabas/go-udiff v0.2.0 h1:TK0fH4MteXUDspT88n8CKzvK0X9O2xu9yQjWpi6yML8=
 github.com/aymanbagabas/go-udiff v0.2.0/go.mod h1:RE4Ex0qsGkTAJoQdQQCA0uG+nAzJO/pI/QwceO5fgrA=
 github.com/charmbracelet/colorprofile v0.4.3 h1:QPa1IWkYI+AOB+fE+mg/5/4HRMZcaXex9t5KX76i20Q=

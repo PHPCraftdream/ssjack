@@ -16,6 +16,10 @@ import (
 
 const maxResponseBytes = 256 << 10
 
+// maxEnvelopeBytes is what encryption may add to an answer: its fixed parts and
+// the largest header block.
+const maxEnvelopeBytes = 36 + 4 + 16<<10
+
 // ErrorClass is a bounded adapter error category. Messages never include remote data.
 type ErrorClass string
 
@@ -31,6 +35,8 @@ const (
 	ErrForbiddenTool   ErrorClass = "forbidden_tool"
 	ErrCall            ErrorClass = "call_failed"
 	ErrUncertain       ErrorClass = "outcome_uncertain"
+	// ErrEncryption: one side requires encryption and the other has it off.
+	ErrEncryption ErrorClass = "encryption_mismatch"
 )
 
 func (e ErrorClass) Error() string { return string(e) }
@@ -44,6 +50,8 @@ type Config struct {
 	Signer    client.Signer
 	Route     http.RoundTripper
 	Timeout   time.Duration
+	// Encryption is off, optional or required.
+	Encryption string
 }
 
 type Adapter struct {
@@ -58,8 +66,13 @@ func New(cfg Config) (*Adapter, error) {
 	}
 	key := append([]byte(nil), cfg.ServerKey...)
 	// Legacy mode omits gateway initialization; provisioned-gateway compatibility is unverified.
-	httpClient := &http.Client{Transport: &responseLimit{next: cfg.Route}}
-	c, err := client.NewClient(client.Config{BaseURL: cfg.Endpoint, Aud: cfg.Audience, ServerKey: key, Signer: cfg.Signer, HTTP: httpClient, Era: client.EraLegacy})
+	encryption := client.Encryption(cfg.Encryption)
+	limit := maxResponseBytes
+	if encryption.Enabled() {
+		limit += maxEnvelopeBytes
+	}
+	httpClient := &http.Client{Transport: &responseLimit{next: cfg.Route, limit: limit}}
+	c, err := client.NewClient(client.Config{BaseURL: cfg.Endpoint, Aud: cfg.Audience, ServerKey: key, Signer: cfg.Signer, HTTP: httpClient, Era: client.EraLegacy, Encryption: encryption})
 	if err != nil {
 		return nil, ErrInvalidConfig
 	}
@@ -78,7 +91,10 @@ func isNil(v any) bool {
 	return false
 }
 
-type responseLimit struct{ next http.RoundTripper }
+type responseLimit struct {
+	next  http.RoundTripper
+	limit int
+}
 
 func (l *responseLimit) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := l.next.RoundTrip(req)
@@ -91,7 +107,7 @@ func (l *responseLimit) RoundTrip(req *http.Request) (*http.Response, error) {
 	if resp == nil || resp.Body == nil {
 		return nil, errEmptyRouteResponse
 	}
-	resp.Body = &limitedBody{ReadCloser: resp.Body, remaining: maxResponseBytes + 1}
+	resp.Body = &limitedBody{ReadCloser: resp.Body, remaining: l.limit + 1}
 	return resp, nil
 }
 
@@ -140,42 +156,7 @@ func (a *Adapter) Call(ctx context.Context, name string, arguments any, out any)
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, errLoopbackUncertain) {
-		return ErrUncertain
-	}
-	var httpErr *client.HTTPError
-	if errors.As(err, &httpErr) {
-		return ErrSignedRejection
-	}
-	var unauth *client.UnauthenticatedResponseError
-	if errors.As(err, &unauth) {
-		return ErrUnsigned401
-	}
-	if errors.Is(err, errResponseLimit) {
-		return ErrOversize
-	}
-	if errors.Is(err, errRouteFailure) || errors.Is(err, errEmptyRouteResponse) {
-		return ErrRoute
-	}
-	if errors.Is(err, ErrSigning) {
-		return ErrSigning
-	}
-	var redirect *client.RedirectRefusedError
-	if errors.As(err, &redirect) {
-		return ErrRoute
-	}
-	var jackErr *jack.Error
-	if errors.As(err, &jackErr) {
-		switch jackErr.Code {
-		case jack.CodeUnknownServerKey:
-			return ErrUntrustedSigner
-		case jack.CodeBadSignature, jack.CodeMissingAuth:
-			return ErrUnverified
-		default:
-			return ErrUnverified
-		}
-	}
-	return ErrCall
+	return classifyError(err)
 }
 
 func forbidden(name string) bool {

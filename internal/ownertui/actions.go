@@ -60,6 +60,10 @@ func input(label, help string, limit int, secret bool, value string) field {
 	return field{label: label, help: help, limit: limit, secret: secret, value: []byte(value)}
 }
 
+func encryptionInput(mode string) field {
+	return input("Encryption", "off, optional (encrypt if the server offers it) or required (never send a plain request).", 8, false, mode)
+}
+
 func (m *Model) openForm(action string) {
 	if m.jackController != nil && (m.jackController.Status() == ownerjackflow.StatePendingSave || m.jackController.Status() == ownerjackflow.StateStaged) {
 		m.message = "MCP-JACK save is pending; press R to retry saving only or A to abandon."
@@ -69,6 +73,11 @@ func (m *Model) openForm(action string) {
 	switch action {
 	case "add-jack-binding":
 		f.fields = []field{input("SSH server", "Configured SSH server name.", 256, false, ""), input("SSH account", "Agent-eligible SSH account name.", 256, false, ""), input("Audience", "MCP-JACK audience.", 256, false, ""), input("Loopback gateway port", "TCP port 1-65535.", 5, false, ""), input("Server public key", "Strict canonical unpadded base64url Ed25519 key.", 128, true, ""), input("Invite", "Enrollment invite; hidden.", 4096, true, ""), input("Expected admin", "true or false.", 5, false, "")}
+		f.fields = append(f.fields, encryptionInput("optional"))
+	case "edit-jack-encryption":
+		binding, _ := m.jackBindingMetadata(f.origin.account)
+		f.scopeLabel = "The server must accept the new mode before it is saved."
+		f.fields = []field{encryptionInput(mcpdirectory.EncryptionMode(binding.Encryption))}
 	case "replace-jack-binding":
 		binding, ok := m.jackBindingMetadata(f.origin.account)
 		if !ok {
@@ -83,6 +92,7 @@ func (m *Model) openForm(action string) {
 		f.jackToken, f.jackHasToken = token, true
 		f.scopeLabel = "Captured binding token: " + escaped(token.Encode())
 		f.fields = []field{input("SSH server", "Configured SSH server name.", 256, false, ""), input("SSH account", "Agent-eligible SSH account name.", 256, false, ""), input("Audience", "MCP-JACK audience.", 256, false, ""), input("Loopback gateway port", "TCP port 1-65535.", 5, false, ""), input("Server public key", "Strict canonical unpadded base64url Ed25519 key.", 128, true, ""), input("Invite", "Enrollment invite; hidden.", 4096, true, ""), input("Expected admin", "true or false.", 5, false, "")}
+		f.fields = append(f.fields, encryptionInput(mcpdirectory.EncryptionMode(binding.Encryption)))
 	case "remove-jack-binding":
 		id := f.origin.account
 		if m.jackController != nil && m.jackController.Status() == ownerjackflow.StateStaged {
@@ -183,6 +193,7 @@ func (m *Model) openForm(action string) {
 			input("Key file", "Client credential file. The server must accept the key before it is saved.", 4096, false, ""),
 			input("SSH server", "Optional: reach the server through this stored SSH server.", 64, false, ""),
 			input("SSH account", "Account of that SSH server; it must allow agent usage.", 64, false, ""),
+			encryptionInput("optional"),
 		}
 	case "pending":
 		f.fields = []field{input("Action", "retry-db, resume-import or abort-import; no automatic replay.", 32, false, "")}
@@ -267,7 +278,7 @@ func (m *Model) perform(f *form) error {
 		return err
 	case "pending":
 		return m.performPending(value(0))
-	case "remove-server", "remove-account", "import-secret", "import-jack-key", "export-ssh", "export-secret", "export-jack-key", "export-mcp-credential":
+	case "remove-server", "remove-account", "import-secret", "import-jack-key", "edit-jack-encryption", "export-ssh", "export-secret", "export-jack-key", "export-mcp-credential":
 		return m.performCredential(f)
 	case "add-secret", "edit-secret", "remove-secret":
 		return m.submitSecret(f)
@@ -381,7 +392,7 @@ func (m *Model) abandonJack() string {
 }
 
 func (m *Model) prepareJackConfirmation(f *form) error {
-	if len(f.fields) != 7 || m.jackProvider == nil {
+	if len(f.fields) != 8 || m.jackProvider == nil {
 		return ownerjackflow.ErrFlow
 	}
 	if m.jackController != nil && (m.jackController.Status() == ownerjackflow.StatePendingSave || m.jackController.Status() == ownerjackflow.StateStaged) {
@@ -444,12 +455,13 @@ func (m *Model) prepareJackConfirmation(f *form) error {
 	}
 	adm := string(f.fields[6].value)
 	audience := string(f.fields[2].value)
-	if (adm != "true" && adm != "false") || matches != 1 || sshID == "" || sshName == "" || audience == "" || len(audience) > 256 || len(f.fields[5].value) == 0 {
+	encryption, e := mcpdirectory.ParseEncryption(string(f.fields[7].value))
+	if e != nil || (adm != "true" && adm != "false") || matches != 1 || sshID == "" || sshName == "" || audience == "" || len(audience) > 256 || len(f.fields[5].value) == 0 {
 		clear(key)
 		return ownerjackflow.ErrFlow
 	}
 	fingerprint := ownerjack.BindingFingerprint(key)
-	cfg := ownerjackflow.Config{AccountID: a.ID, AccountName: a.Name, ServerID: a.ServerID, SSHServerID: sshID, SSHAccount: sshName, Audience: audience, Port: port, ExpectedAdmin: adm == "true", Invite: append([]byte(nil), f.fields[5].value...), ServerKey: key}
+	cfg := ownerjackflow.Config{AccountID: a.ID, AccountName: a.Name, ServerID: a.ServerID, SSHServerID: sshID, SSHAccount: sshName, Audience: audience, Port: port, Encryption: encryption, ExpectedAdmin: adm == "true", Invite: append([]byte(nil), f.fields[5].value...), ServerKey: key}
 	if f.action == "replace-jack-binding" {
 		cfg.Token = bindingToken
 		cfg.Replace = true
@@ -465,7 +477,7 @@ func (m *Model) prepareJackConfirmation(f *form) error {
 		clear(f.fields[i].value)
 	}
 	f.action = "confirm-jack-binding"
-	f.scopeLabel = "MCP server: " + escaped(ms.Name) + "\nMCP account: " + escaped(a.Name) + "\nAudience: " + escaped(audience) + "\nPort: " + strconv.Itoa(port) + "\nSSH route: " + escaped(sshRoute) + "\nExpected admin: " + adm + "\nFingerprint: " + escaped(fingerprint)
+	f.scopeLabel = "MCP server: " + escaped(ms.Name) + "\nMCP account: " + escaped(a.Name) + "\nAudience: " + escaped(audience) + "\nPort: " + strconv.Itoa(port) + "\nSSH route: " + escaped(sshRoute) + "\nEncryption: " + mcpdirectory.EncryptionMode(encryption) + "\nExpected admin: " + adm + "\nFingerprint: " + escaped(fingerprint)
 	if cfg.Replace {
 		f.scopeLabel += "\nREPLACE captured binding token: " + escaped(cfg.Token.Encode())
 	}

@@ -83,6 +83,16 @@ func Import(ctx context.Context, o Owner, server, account string, options map[st
 	return result.KID, checked, err
 }
 
+// SetEncryption changes the encryption mode of a stored key, like "jack
+// encryption"; the server must accept it.
+func SetEncryption(ctx context.Context, o Owner, server, account, mode string) error {
+	r, err := parse([]string{"encryption", "--mode", mode}, server, account)
+	if err != nil {
+		return errors.New("the encryption mode must be off, optional or required")
+	}
+	return (&session{ctx: ctx, owner: o, request: r, out: io.Discard, notes: io.Discard}).run()
+}
+
 // Run executes one command. It asks for the database password; results are
 // public data on stdout.
 func Run(ctx context.Context, flags *flag.FlagSet, path, server, account string, args []string) (int, error) {
@@ -142,6 +152,8 @@ func (s *session) run() error {
 		return s.public()
 	case "key-rotate":
 		return s.rotate()
+	case "encryption":
+		return s.encryption()
 	case "tools", "call":
 		return s.application()
 	}

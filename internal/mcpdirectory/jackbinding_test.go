@@ -397,6 +397,7 @@ func TestDirectBindingIsStoredWithoutSSH(t *testing.T) {
 		"SSH account": func(b *JackBinding) { b.SSHAccount = "main" },
 		"plain http":  func(b *JackBinding) { b.URL = "http://pc.example/mcp" },
 		"no route":    func(b *JackBinding) { b.URL = "" },
+		"mode":        func(b *JackBinding) { b.Encryption = "optional" }, // stored as nothing
 	} {
 		bad := ownJackBinding(binding)
 		change(&bad)
@@ -445,6 +446,38 @@ func TestDirectBindingIsStoredWithoutSSH(t *testing.T) {
 	copied := d.CloneOwned()
 	if !reflect.DeepEqual(copied.JackBindings[id].URL, binding.URL) {
 		t.Error("a copy lost the address")
+	}
+	if bytes.Contains(encoded, []byte("encryption")) {
+		t.Error("the default mode changed the stored form")
+	}
+
+	previous, err := d.JackBindingToken(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding.Encryption = "required"
+	if err := d.ReplaceJackBinding(id, previous, binding, map[string]map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	if encoded, err = json.Marshal(d.Record()); err != nil {
+		t.Fatal(err)
+	}
+	if err := decode(func(map[string]any) {}); err != nil || !bytes.Contains(encoded, []byte(`"encryption":"required"`)) {
+		t.Fatalf("a stored mode is refused or lost: %v", err)
+	}
+	for name, value := range map[string]any{"empty": "", "optional": "optional", "unknown": "on", "type": true} {
+		if decode(func(b map[string]any) { b["encryption"] = value }) == nil {
+			t.Errorf("encryption %s was accepted", name)
+		}
+	}
+	weaker := d.JackBindings[id]
+	covered := bindingToken(id, weaker)
+	weaker.Encryption = ""
+	if bindingToken(id, weaker) == covered {
+		t.Error("the token does not cover the mode")
+	}
+	if summary := d.Metadata().JackBindings[0]; summary.Encryption != "required" || ValidateBindingMetadata(summary) != nil || d.CloneOwned().JackBindings[id].Encryption != "required" {
+		t.Errorf("metadata: %+v", summary)
 	}
 }
 

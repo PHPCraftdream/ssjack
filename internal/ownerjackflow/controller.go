@@ -249,7 +249,7 @@ func (c *Controller) resolveEnrollment(saver Saver) (bool, error) {
 func bindingMatches(meta mcpdirectory.JackBindingMetadata, binding mcpdirectory.JackBinding) bool {
 	return meta.UserKID == binding.UserKID && meta.ServerID == binding.ServerID && meta.SSHServerID == binding.SSHServerID &&
 		meta.SSHAccount == binding.SSHAccount && meta.ServerKID == binding.ServerKID && meta.Audience == binding.Audience &&
-		meta.Port == binding.Port && meta.Era == binding.Era
+		meta.Port == binding.Port && meta.URL == binding.URL && meta.Encryption == binding.Encryption && meta.Era == binding.Era
 }
 
 func (c *Controller) flush(ctx context.Context, saver Saver, saveErr error) error {

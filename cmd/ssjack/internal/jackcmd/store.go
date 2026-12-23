@@ -150,7 +150,7 @@ func (s *session) store() (failure error) {
 	case "enroll":
 		enrolled, err := ownerjackflow.Enroll(s.ctx, s.owner.JackProvider(state.revision), ownerjackflow.EnrollerFunc(ownerjack.Enroll), ownerjackflow.Config{
 			AccountID: account.ID, AccountName: account.Name, ServerID: account.ServerID, SSHServerID: binding.SSHServerID, SSHAccount: binding.SSHAccount,
-			Audience: binding.Audience, Port: binding.Port, URL: binding.URL, ExpectedAdmin: s.flag("admin"), Token: token, Replace: replace,
+			Audience: binding.Audience, Port: binding.Port, URL: binding.URL, Encryption: binding.Encryption, ExpectedAdmin: s.flag("admin"), Token: token, Replace: replace,
 			Invite: bytes.Clone(invite), ServerKey: bytes.Clone(binding.ServerKey),
 		})
 		if err != nil {
@@ -278,6 +278,13 @@ func (s *session) settings(state directory, imported importedKey) (mcpdirectory.
 	if s.has("port") {
 		b.Port = int(s.number("port"))
 	}
+	if s.has("encryption") {
+		mode, err := mcpdirectory.ParseEncryption(s.values["encryption"])
+		if err != nil {
+			return b, ErrArguments
+		}
+		b.Encryption = mode
+	}
 	if s.has("ssh-server") != s.has("ssh-account") {
 		return b, errors.New("--ssh-server and --ssh-account belong together")
 	}
@@ -374,7 +381,7 @@ func (s *session) save(accountID string, token mcpdirectory.BindingToken, bindin
 		}
 		current, bound := state.binding(accountID)
 		if bound && current.UserKID == binding.UserKID && current.ServerKID == binding.ServerKID && current.Audience == binding.Audience &&
-			current.Port == binding.Port && current.URL == binding.URL && current.SSHServerID == binding.SSHServerID && current.SSHAccount == binding.SSHAccount {
+			current.Port == binding.Port && current.URL == binding.URL && current.Encryption == binding.Encryption && current.SSHServerID == binding.SSHServerID && current.SSHAccount == binding.SSHAccount {
 			return nil
 		}
 		if bound != !token.IsZero() || bound && current.Token != token.Encode() {

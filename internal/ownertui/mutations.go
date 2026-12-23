@@ -338,7 +338,7 @@ func (m *Model) performCredential(f *form) error {
 		return CredentialError("type " + wanted + " to confirm")
 	}
 	switch f.action {
-	case "export-jack-key", "export-mcp-credential":
+	case "export-jack-key", "export-mcp-credential", "edit-jack-encryption":
 		for _, server := range m.metadata.RemoteMCP.Servers {
 			if server.ID == f.origin.server {
 				request.Server = server.Name

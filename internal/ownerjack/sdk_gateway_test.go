@@ -5,14 +5,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/base64"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	jack "github.com/PHPCraftdream/mcp-jack"
 	jackserver "github.com/PHPCraftdream/mcp-jack/server"
 	"github.com/PHPCraftdream/ssjack/internal/mcpjack"
 )
@@ -21,6 +24,11 @@ import (
 // checked against the real protocol and not against a copy of it.
 func sdkGateway(t *testing.T, key ed25519.PrivateKey, state jackserver.StateStore) http.Handler {
 	t.Helper()
+	return encryptedGateway(t, key, state, jackserver.EncryptionOff, "echo")
+}
+
+func encryptedGateway(t *testing.T, key ed25519.PrivateKey, state jackserver.StateStore, mode jackserver.Encryption, tool string) http.Handler {
+	t.Helper()
 	verifier, err := jackserver.NewVerifier(jackserver.Config{
 		Aud: "ownerjack-test", State: state, Nonces: jackserver.NewNonceStore(),
 		Native: jackserver.NewNativeTools(jackserver.NativeOptions{}), Audit: jackserver.NewMemoryAuditSink(),
@@ -28,7 +36,7 @@ func sdkGateway(t *testing.T, key ed25519.PrivateKey, state jackserver.StateStor
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := jackserver.NewHandler(jackserver.HandlerConfig{Verifier: verifier, ServerKey: key, Profile: jackserver.ProfileBoth},
+	handler, err := jackserver.NewHandler(jackserver.HandlerConfig{Verifier: verifier, ServerKey: key, Profile: jackserver.ProfileBoth, Encryption: mode},
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var call struct {
 				ID any `json:"id"`
@@ -36,7 +44,7 @@ func sdkGateway(t *testing.T, key ed25519.PrivateKey, state jackserver.StateStor
 			body, _ := io.ReadAll(r.Body)
 			_ = jsonUnmarshal(body, &call)
 			reply, _ := jsonMarshal(map[string]any{"jsonrpc": "2.0", "id": call.ID, "result": map[string]any{
-				"tools": []any{map[string]any{"name": "echo", "inputSchema": map[string]any{"type": "object"}}}}})
+				"tools": []any{map[string]any{"name": tool, "inputSchema": map[string]any{"type": "object"}}}}})
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(reply)
 		}))
@@ -144,3 +152,67 @@ func TestInviteCodeIsNotSentToAForeignListener(t *testing.T) {
 		t.Fatal("the request is empty or reveals the invite code")
 	}
 }
+
+// The adapter of an agent session, against every mode of the server.
+func TestSessionAdapterEncryptionModes(t *testing.T) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := bytes.Repeat([]byte{7}, ed25519.SeedSize)
+	state := jackserver.NewMemoryState()
+	if err := state.Update(func(e *jackserver.StateEdit) error {
+		user := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+		e.PutKey(jackserver.RegistryEntry{Kid: jack.KeyID(user), PublicKey: jack.EncodeBase64URL(user), Name: "agent"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The answer fits only if the envelope may exceed the limit of the content.
+	tool := "marker-" + strings.Repeat("x", 256<<10-200)
+	off, optional, required := jackserver.EncryptionOff, jackserver.EncryptionOptional, jackserver.EncryptionRequired
+	for server, clients := range map[jackserver.Encryption]map[string]string{
+		off:      {"off": "plain", "optional": "plain", "required": "refused"},
+		optional: {"off": "plain", "optional": "encrypted", "required": "encrypted"},
+		required: {"off": "refused", "optional": "encrypted", "required": "encrypted"},
+	} {
+		gateway := encryptedGateway(t, private, state, server, tool)
+		for mode, want := range clients {
+			var wire bytes.Buffer
+			route := routeFunc(func(r *http.Request) (*http.Response, error) {
+				recorder := httptest.NewRecorder()
+				r = r.Clone(r.Context())
+				r.Body = io.NopCloser(io.TeeReader(r.Body, &wire))
+				r.RequestURI = r.URL.RequestURI()
+				gateway.ServeHTTP(recorder, r)
+				wire.Write(recorder.Body.Bytes())
+				return recorder.Result(), nil
+			})
+			signer, err := mcpjack.NewSeedSigner(seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			adapter, err := mcpjack.New(mcpjack.Config{Endpoint: "http://127.0.0.1:8190/mcp", Audience: "ownerjack-test", ServerKey: public, Signer: signer, Route: route, Timeout: 5 * time.Second, Encryption: mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tools, err := adapter.ListTools(t.Context())
+			visible := bytes.Contains(wire.Bytes(), []byte("marker-")) || bytes.Contains(wire.Bytes(), []byte("tools/list"))
+			switch want {
+			case "refused":
+				if err != mcpjack.ErrEncryption || mode == "required" && visible {
+					t.Errorf("server %s, client %s: %v, visible %v", server, mode, err, visible)
+				}
+			default:
+				if err != nil || len(tools) != 1 || visible != (want == "plain") {
+					t.Errorf("server %s, client %s: %d tools, %v, visible %v", server, mode, len(tools), err, visible)
+				}
+			}
+			signer.Close()
+		}
+	}
+}
+
+type routeFunc func(*http.Request) (*http.Response, error)
+
+func (f routeFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

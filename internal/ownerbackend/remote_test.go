@@ -105,7 +105,7 @@ func TestVaultOwnerBackendRemoteBindingFullProfile(t *testing.T) {
 		clear(private)
 		key := append([]byte(nil), serverPublic...)
 		serverDigest := sha256.Sum256(key)
-		return mcpdirectory.JackBinding{ServerID: remoteServerID, AccountName: "signed", Seed: seed, UserKID: base64.RawURLEncoding.EncodeToString(userDigest[:]), ServerKey: key, ServerKID: base64.RawURLEncoding.EncodeToString(serverDigest[:]), Audience: "gateway", Port: 12000, SSHServerID: sshServerID, SSHAccount: "main", Era: "legacy"}
+		return mcpdirectory.JackBinding{ServerID: remoteServerID, AccountName: "signed", Seed: seed, UserKID: base64.RawURLEncoding.EncodeToString(userDigest[:]), ServerKey: key, ServerKID: base64.RawURLEncoding.EncodeToString(serverDigest[:]), Audience: "gateway", Port: 12000, SSHServerID: sshServerID, SSHAccount: "main", Encryption: "required", Era: "legacy"}
 	}
 	initial := makeBinding(0x31)
 	if err := manager.AddMCPJackBinding(context.Background(), 0, accountID, initial); err != nil {
@@ -230,7 +230,7 @@ func (r *remoteRecorder) Execute(ctx context.Context, command ownerpacket.Comman
 }
 
 func TestRemoteJackBindingCommandsCarryRevisionAndOpaqueToken(t *testing.T) {
-	binding := mcpdirectory.JackBinding{ServerID: "00000000000000000000000000000002", AccountName: "account", Seed: []byte("01234567890123456789012345678901"), ServerKey: []byte("01234567890123456789012345678901"), UserKID: strings.Repeat("u", 43), ServerKID: strings.Repeat("s", 43), Audience: "gateway", Port: 4555, SSHServerID: "00000000000000000000000000000003", SSHAccount: "main", Era: "legacy"}
+	binding := mcpdirectory.JackBinding{ServerID: "00000000000000000000000000000002", AccountName: "account", Seed: []byte("01234567890123456789012345678901"), ServerKey: []byte("01234567890123456789012345678901"), UserKID: strings.Repeat("u", 43), ServerKID: strings.Repeat("s", 43), Audience: "gateway", Port: 4555, SSHServerID: "00000000000000000000000000000003", SSHAccount: "main", Encryption: "required", Era: "legacy"}
 	originalSeed, originalKey := string(binding.Seed), string(binding.ServerKey)
 	tokenDirectory := mcpdirectory.New()
 	tokenDirectory.JackBindings = map[string]mcpdirectory.JackBinding{"00000000000000000000000000000001": {Revision: 1, Generation: []byte("0123456789abcdef")}}
@@ -265,7 +265,7 @@ func TestRemoteJackBindingCommandsCarryRevisionAndOpaqueToken(t *testing.T) {
 				want.Seed, want.UserKID = []byte(originalSeed), binding.UserKID
 				want.ServerKey, want.ServerKID = []byte(originalKey), binding.ServerKID
 				want.Audience, want.Port = binding.Audience, binding.Port
-				want.SSHServerID, want.SSHAccount, want.Era = binding.SSHServerID, binding.SSHAccount, binding.Era
+				want.SSHServerID, want.SSHAccount, want.Encryption, want.Era = binding.SSHServerID, binding.SSHAccount, binding.Encryption, binding.Era
 			}
 			command := r.command
 			if command.Operation != test.operation || command.Revision == nil || *command.Revision != 42 || command.JackBinding == nil || !reflect.DeepEqual(command.JackBinding, want) || command.Directory != nil || command.Secret != nil || command.Export != nil || command.Inspect != nil || command.Approval != nil || command.Recovery != "" || command.Rotation != nil {

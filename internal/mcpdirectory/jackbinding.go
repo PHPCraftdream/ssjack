@@ -1,6 +1,7 @@
 package mcpdirectory
 
 import (
+	"cmp"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -29,9 +30,28 @@ type JackBinding struct {
 	SSHServerID string `json:"ssh_server_id"`
 	SSHAccount  string `json:"ssh_account"`
 	URL         string `json:"url,omitempty"`
+	Encryption  string `json:"encryption,omitempty"` // "off", "required" or, as optional, nothing
 	Era         string `json:"era"`
 	Revision    uint64 `json:"revision"`
 	Generation  []byte `json:"generation"`
+}
+
+// ParseEncryption returns the stored form of a mode: off, optional or required.
+func ParseEncryption(mode string) (string, error) {
+	switch mode {
+	case "optional":
+		return "", nil
+	case "off", "required":
+		return mode, nil
+	}
+	return "", ErrInvalid
+}
+
+// EncryptionMode is the inverse of ParseEncryption.
+func EncryptionMode(stored string) string { return cmp.Or(stored, "optional") }
+
+func validEncryption(stored string) bool {
+	return stored == "" || stored == "off" || stored == "required"
 }
 
 func kid(key []byte) string {
@@ -70,7 +90,7 @@ func (b JackBinding) ValidFor(accountID string, accounts map[string]Account, ssh
 }
 
 func (b JackBinding) validFor(accountID string, accounts map[string]Account) bool {
-	if !validID(accountID) || !validID(b.ServerID) || b.Revision == 0 || len(b.Generation) != 16 || len(b.Seed) != ed25519.SeedSize || b.UserKID != userKID(b.Seed) || len(b.ServerKey) != ed25519.PublicKeySize || b.ServerKID != kid(b.ServerKey) || b.Era != "legacy" || !validText(b.Audience, 1, 256) || !validRoute(b.URL, b.Port, b.SSHServerID, b.SSHAccount) {
+	if !validID(accountID) || !validID(b.ServerID) || b.Revision == 0 || len(b.Generation) != 16 || len(b.Seed) != ed25519.SeedSize || b.UserKID != userKID(b.Seed) || len(b.ServerKey) != ed25519.PublicKeySize || b.ServerKID != kid(b.ServerKey) || b.Era != "legacy" || !validEncryption(b.Encryption) || !validText(b.Audience, 1, 256) || !validRoute(b.URL, b.Port, b.SSHServerID, b.SSHAccount) {
 		return false
 	}
 	account, ok := accounts[accountID]
@@ -163,7 +183,7 @@ func (t BindingToken) IsZero() bool { return t.revision == 0 }
 // ValidateBindingMetadata checks the redacted wire summary without requiring private key material.
 func ValidateBindingMetadata(summary JackBindingMetadata) error {
 	if !validID(summary.AccountID) || !validID(summary.ServerID) || !validText(summary.Audience, 1, 256) ||
-		!validRoute(summary.URL, summary.Port, summary.SSHServerID, summary.SSHAccount) || summary.Era != "legacy" ||
+		!validRoute(summary.URL, summary.Port, summary.SSHServerID, summary.SSHAccount) || summary.Era != "legacy" || !validEncryption(summary.Encryption) ||
 		!validKID(summary.UserKID) || !validKID(summary.ServerKID) || summary.Revision == 0 {
 		return ErrInvalid
 	}
@@ -228,6 +248,9 @@ func bindingToken(accountID string, binding JackBinding) BindingToken {
 	values := []string{accountID, binding.ServerID, binding.AccountName, binding.UserKID, binding.ServerKID, binding.Audience, binding.SSHServerID, binding.SSHAccount, binding.Era}
 	if binding.Direct() { // SSH-routed bindings keep the tokens they had
 		values = append(values, binding.URL)
+	}
+	if binding.Encryption != "" { // as above
+		values = append(values, "encryption", binding.Encryption)
 	}
 	h.Write(binding.Generation)
 	for _, value := range values {
@@ -362,7 +385,7 @@ func (d *Directory) advanceAccountRevision(accountID string) error {
 }
 
 func ValidateJackBinding(binding JackBinding) error {
-	if len(binding.Seed) != ed25519.SeedSize || len(binding.ServerKey) != ed25519.PublicKeySize || binding.UserKID != userKID(binding.Seed) || binding.ServerKID != kid(binding.ServerKey) || !validText(binding.Audience, 1, 256) || binding.Era != "legacy" {
+	if len(binding.Seed) != ed25519.SeedSize || len(binding.ServerKey) != ed25519.PublicKeySize || binding.UserKID != userKID(binding.Seed) || binding.ServerKID != kid(binding.ServerKey) || !validText(binding.Audience, 1, 256) || binding.Era != "legacy" || !validEncryption(binding.Encryption) {
 		return ErrInvalid
 	}
 	if binding.Direct() && !validRoute(binding.URL, binding.Port, binding.SSHServerID, binding.SSHAccount) || !binding.Direct() && (binding.Port < 1 || binding.Port > 65535) {
@@ -392,7 +415,7 @@ func validRoute(address string, port int, sshServerID, sshAccount string) bool {
 }
 
 // ValidJackURL accepts https to any host, and http only to a literal loopback
-// address, because signed requests are not encrypted by themselves.
+// address; mcp-jack demands TLS elsewhere, also for encrypted sessions.
 func ValidJackURL(address string) bool {
 	if !validText(address, 1, 2048) {
 		return false

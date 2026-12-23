@@ -143,6 +143,14 @@ func TestMenuHandlesRemoteKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.menu("", line...)
+	mode := func() string { return f.owner.Vault.RemoteMCP.Metadata().JackBindings[0].Encryption }
+	f.menuRefuses("must be off, optional or required", "", "edit-jack-encryption", "--server", "pc", "--account", "agent", "--encryption", "yes")
+	f.menu("", "edit-jack-encryption", "--server", "pc", "--account", "agent", "--encryption", "required")
+	if mode() != "required" {
+		t.Errorf("the menu stored %q", mode())
+	}
+	gateway.Restart(t, jackserver.EncryptionRequired)
+	f.menuRefuses("accepts only encrypted requests", "", "edit-jack-encryption", "--server", "pc", "--account", "agent", "--encryption", "off")
 	f.menu(plaintext, "export-jack-key", "--server", "pc", "--account", "agent", "--destination", f.path("exported"))
 	if f.read("exported") != f.read("credential") {
 		t.Error("the exported credential differs from the imported one")

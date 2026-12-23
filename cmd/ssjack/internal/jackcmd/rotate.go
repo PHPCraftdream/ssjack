@@ -7,6 +7,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
+	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
 
 // rotate replaces the key of the selected account on the server and in the
@@ -66,6 +67,65 @@ func (s *session) rotate() error {
 		return fmt.Errorf("the server has the new key %s, but %w; revoke it and enroll again", replacement.KID(), err)
 	}
 	return s.print(map[string]any{"kid": replacement.KID(), "previous_kid": signer.KID()})
+}
+
+// encryption changes only the mode of the stored connection. The server is
+// asked in the new mode first, so a wrong choice cannot lock the owner out.
+func (s *session) encryption() error {
+	mode, err := mcpdirectory.ParseEncryption(s.values["mode"])
+	if err != nil {
+		return ErrArguments
+	}
+	state, err := s.read()
+	if err != nil {
+		return err
+	}
+	account, err := state.account(s.server, s.account)
+	if err != nil {
+		return err
+	}
+	current, bound := state.binding(account.ID)
+	if !bound {
+		return errors.New("this account has no mcp-jack key; use jack enroll, import or keygen")
+	}
+	token, err := mcpdirectory.ParseBindingToken(current.Token)
+	if err != nil {
+		return err
+	}
+	stored, err := s.owner.ExportCredentialAt(s.ctx, state.revision, vault.CredentialID{Kind: "jack", ID: account.ID})
+	if err != nil {
+		return errors.New("the stored mcp-jack key cannot be used now; the database changed or is busy")
+	}
+	next := stored.Jack
+	next.Seed, next.Encryption, next.Revision, next.Generation = stored.Value, mode, 0, make([]byte, 16)
+	defer next.Clear()
+	if _, err := rand.Read(next.Generation); err != nil {
+		return err
+	}
+	signer, err := newSigner(&next)
+	if err != nil {
+		return err
+	}
+	defer signer.Close()
+	if !s.has("no-check") {
+		if err := s.accepted(state.revision, next, signer); err != nil {
+			return fmt.Errorf("the mode was not changed: %w", err)
+		}
+	}
+	if err := s.save(account.ID, token, next); err != nil {
+		return err
+	}
+	return s.print(map[string]any{"kid": signer.KID(), "encryption": mcpdirectory.EncryptionMode(mode)})
+}
+
+func (s *session) accepted(revision uint64, binding mcpdirectory.JackBinding, signer *mcpdirectory.JackSigner) error {
+	server, err := ownerjack.Connect(s.ctx, s.owner.JackProvider(revision), binding, signer)
+	if err != nil {
+		return err
+	}
+	defer server.Close()
+	_, err = server.WhoAmI(s.ctx)
+	return server.Explain(err)
 }
 
 func (s *session) knows(revision uint64, binding mcpdirectory.JackBinding, signer *mcpdirectory.JackSigner) bool {

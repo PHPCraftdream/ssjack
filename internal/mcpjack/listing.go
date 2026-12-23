@@ -57,6 +57,15 @@ func (a *Adapter) Invoke(ctx context.Context, method string, params any, out any
 	if err != nil {
 		return classifyError(err)
 	}
+	// Call returns a signed refusal of mcp-jack itself like an answer.
+	var refusal struct {
+		Error struct {
+			Code any `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &refusal) == nil && refusal.Error.Code == jack.CodeEncryptionRequired {
+		return ErrEncryption
+	}
 	var response map[string]json.RawMessage
 	if json.Unmarshal(raw, &response) != nil || len(response) != 3 || string(response["jsonrpc"]) != `"2.0"` || len(response["id"]) == 0 {
 		return ErrCall
@@ -107,6 +116,9 @@ func classifyError(err error) error {
 	}
 	var httpErr *client.HTTPError
 	if errors.As(err, &httpErr) {
+		if httpErr.Code == jack.CodeEncryptionRequired {
+			return ErrEncryption
+		}
 		return ErrSignedRejection
 	}
 	var unauth *client.UnauthenticatedResponseError
@@ -119,14 +131,22 @@ func classifyError(err error) error {
 	if errors.Is(err, errRouteFailure) || errors.Is(err, errEmptyRouteResponse) {
 		return ErrRoute
 	}
+	if errors.Is(err, ErrSigning) {
+		return ErrSigning
+	}
 	var redirect *client.RedirectRefusedError
 	if errors.As(err, &redirect) {
 		return ErrRoute
 	}
 	var jackErr *jack.Error
 	if errors.As(err, &jackErr) {
-		if jackErr.Code == jack.CodeUnknownServerKey {
+		switch jackErr.Code {
+		case jack.CodeUnknownServerKey:
 			return ErrUntrustedSigner
+		case jack.CodeEncryptionUnavailable:
+			return ErrEncryption
+		case jack.CodeSessionLimitExceeded:
+			return ErrSignedRejection
 		}
 		return ErrUnverified
 	}

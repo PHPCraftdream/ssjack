@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
 
@@ -21,7 +22,7 @@ type spec struct {
 }
 
 // connection options describe the server when a key is stored.
-var connection = []string{"url", "ssh-server", "ssh-account", "port", "audience", "server-public", "replace", "create"}
+var connection = []string{"url", "ssh-server", "ssh-account", "port", "audience", "server-public", "encryption", "replace", "create"}
 
 var specs = []spec{
 	{"enroll", []string{"invite-file", "admin"}, connection},
@@ -30,6 +31,7 @@ var specs = []spec{
 	{"public", []string{"public-file"}, nil},
 	{"whoami", nil, nil},
 	{"key-rotate", nil, nil},
+	{"encryption", []string{"mode"}, []string{"no-check"}},
 	{"tools", nil, nil},
 	{"call", []string{"tool"}, []string{"args", "args-file"}},
 	{"user-list", nil, nil},
@@ -141,6 +143,9 @@ func acceptable(name, value string) bool {
 	switch name {
 	case "admin":
 		return value == "true" || value == "false"
+	case "encryption", "mode":
+		_, err := mcpdirectory.ParseEncryption(value)
+		return err == nil
 	case "port":
 		low, high = 1, 65535
 	case "ttl-seconds", "key-ttl-seconds":

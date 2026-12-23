@@ -137,8 +137,8 @@ func TestJackBindingSpecsExposeOnlyApprovedMetadata(t *testing.T) {
 		action  string
 		options map[string]string
 	}{
-		{"add-jack-binding", map[string]string{"ssh-server": "SSH server", "ssh-account": "SSH account"}},
-		{"replace-jack-binding", map[string]string{"ssh-server": "SSH server", "ssh-account": "SSH account"}},
+		{"add-jack-binding", map[string]string{"ssh-server": "SSH server", "ssh-account": "SSH account", "encryption": "Encryption"}},
+		{"replace-jack-binding", map[string]string{"ssh-server": "SSH server", "ssh-account": "SSH account", "encryption": "Encryption"}},
 		{"remove-jack-binding", nil},
 	} {
 		spec, ok := Lookup(test.action)

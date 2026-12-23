@@ -29,7 +29,8 @@ import (
 // map invalid_config to ErrUnavailable; signing_failed, route_failed,
 // unreadable_response, unverified_response, unpinned_signer,
 // unverified_unauthorized, signed_rejection, forbidden_tool and call_failed to
-// ErrRefused; outcome_uncertain to ErrUncertain.
+// ErrRefused; outcome_uncertain to ErrUncertain;
+// encryption_mismatch is ErrRefused with a hint.
 var (
 	ErrUnavailable = errors.New("signed MCP transport unavailable")
 	ErrRefused     = errors.New("signed MCP operation refused")
@@ -497,6 +498,8 @@ func (c *connection) write(ctx context.Context, msg jsonrpc.Message) error {
 		message := "signed MCP operation refused"
 		if mcpjack.IsUncertain(err) {
 			message = ErrUncertain.Error()
+		} else if errors.Is(err, mcpjack.ErrEncryption) {
+			message += ": one side requires encryption and the other has it off; the owner can change it with ssjack jack encryption"
 		}
 		response := &jsonrpc.Response{ID: req.ID, Error: &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: message}}
 		responseWire, marshalErr := jsonrpc.EncodeMessage(response)

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/client"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 )
@@ -40,6 +41,7 @@ func Connect(ctx context.Context, provider SSHProvider, binding mcpdirectory.Jac
 	r.Client, err = client.NewClient(client.Config{
 		BaseURL: binding.Endpoint(), Aud: binding.Audience, ServerKey: append([]byte(nil), binding.ServerKey...),
 		Signer: signer, HTTP: &http.Client{Transport: r.route, Timeout: remoteTimeout}, Era: client.EraLegacy,
+		Encryption: client.Encryption(mcpdirectory.EncryptionMode(binding.Encryption)),
 	})
 	if err != nil {
 		closeRoute()
@@ -56,8 +58,11 @@ var errorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 type RefusedError struct{ Code string }
 
 func (e RefusedError) Error() string {
-	if e.Code == "" {
+	switch e.Code {
+	case "":
 		return "the server refused the request"
+	case jack.CodeEncryptionRequired:
+		return "the server accepts only encrypted requests, but encryption is off for this key; see ssjack help jack encryption"
 	}
 	return "the server refused the request: " + e.Code
 }
@@ -65,7 +70,9 @@ func (e RefusedError) Error() string {
 var (
 	// ErrUnknownKey: an unsigned 401 is the answer to an unregistered key, but
 	// anyone holding the port could send it, so it proves nothing else.
-	ErrUnknownKey    = errors.New("the server did not accept the key; it may be unregistered, expired or revoked, or the audience is wrong")
+	ErrUnknownKey = errors.New("the server did not accept the key; it may be unregistered, expired or revoked, or the audience is wrong")
+	// ErrNoEncryption follows a signed answer of the server.
+	ErrNoEncryption  = errors.New("the server does not offer encryption, but this key requires it; the request was not sent")
 	ErrUnknownResult = errors.New("the result is unknown; look at the server's state before you repeat the command")
 )
 
@@ -78,7 +85,12 @@ func (r *Remote) Explain(err error) error {
 	var tool *client.ToolError
 	var rpc *client.RPCError
 	var unknown *client.UnauthenticatedResponseError
+	var local *jack.Error
 	switch {
+	case errors.As(err, &local) && local.Code == jack.CodeEncryptionUnavailable:
+		return ErrNoEncryption
+	case errors.As(err, &local) && local.Code == jack.CodeSessionLimitExceeded:
+		return RefusedError{Code: local.Code}
 	case errors.As(err, &refused):
 		if errorCode.MatchString(refused.Code) {
 			return RefusedError{Code: refused.Code}
@@ -154,6 +166,7 @@ func (r *Remote) ask(ctx context.Context, method string, params map[string]any, 
 	var reply struct {
 		Result json.RawMessage `json:"result"`
 		Error  *struct {
+			Code    any    `json:"code"` // a number from MCP, a name from mcp-jack
 			Message string `json:"message"`
 		} `json:"error"`
 	}
@@ -161,6 +174,12 @@ func (r *Remote) ask(ctx context.Context, method string, params map[string]any, 
 	case json.Unmarshal(raw, &reply) != nil || (reply.Error == nil) == (len(reply.Result) == 0):
 		return errAnswer
 	case reply.Error != nil:
+		if code, refused := reply.Error.Code.(string); refused {
+			if !errorCode.MatchString(code) {
+				code = ""
+			}
+			return RefusedError{Code: code}
+		}
 		return ReplyError{Message: reply.Error.Message}
 	case json.Unmarshal(reply.Result, out) != nil:
 		return errAnswer

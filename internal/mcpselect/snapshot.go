@@ -44,7 +44,7 @@ func New(profile string, revision uint64, metadata mcpdirectory.Metadata) (*Mode
 		entry := item{binding: binding, server: server.Name, account: account.Name, endpoint: server.URL, enabled: server.Enabled && account.Enabled}
 		if route, ok := signed[account.ID]; ok {
 			entry.sshServer, entry.sshAccount, entry.port = route.SSHServerID, route.SSHAccount, route.Port
-			entry.direct = route.URL
+			entry.direct, entry.encryption = route.URL, mcpdirectory.EncryptionMode(route.Encryption)
 		}
 		for _, previous := range metadata.Last[profile] {
 			if previous == binding && entry.enabled {

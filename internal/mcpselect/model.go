@@ -28,6 +28,7 @@ type item struct {
 	sshServer, sshAccount string
 	port                  int
 	direct                string // address of a signed account without SSH
+	encryption            string
 }
 
 type Model struct {
@@ -161,6 +162,9 @@ func (m *Model) View() tea.View {
 		}
 		if entry.port != 0 {
 			route = fmt.Sprintf("signed mcp-jack via SSH server %s account %s, gateway port %d (endpoint %s is not contacted)", strconv.Quote(entry.sshServer), strconv.Quote(entry.sshAccount), entry.port, route)
+		}
+		if entry.encryption != "" {
+			route += ", encryption " + entry.encryption
 		}
 		fmt.Fprintf(&out, "%s [%s] %s / %s / %s%s\n", focus(m.cursor == index), mark, strconv.Quote(entry.server), strconv.Quote(entry.account), route, state)
 	}

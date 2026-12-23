@@ -182,6 +182,9 @@ func (d *Directory) Record() map[string]any {
 			if b.Direct() {
 				bindings[id].(map[string]any)["url"] = b.URL
 			}
+			if b.Encryption != "" {
+				bindings[id].(map[string]any)["encryption"] = b.Encryption
+			}
 		}
 		result["jack_bindings"] = bindings
 	}
@@ -320,15 +323,18 @@ func ValidateFields(raw any) error {
 		}
 		for id, raw := range bindings {
 			keys := []string{"server_id", "account_name", "seed", "user_kid", "server_key", "server_kid", "audience", "port", "ssh_server_id", "ssh_account", "era", "revision", "generation"}
-			binding, ok := object(raw, keys...)
-			address := ""
-			if !ok {
-				if binding, ok = object(raw, append(keys, "url")...); ok {
-					address, _ = binding["url"].(string)
-					ok = address != ""
+			fields, _ := raw.(map[string]any)
+			for _, key := range []string{"url", "encryption"} {
+				if value, exists := fields[key]; exists {
+					if text, _ := value.(string); text == "" {
+						return ErrInvalid
+					}
+					keys = append(keys, key)
 				}
 			}
-			if !ok || !validID(id) {
+			binding, ok := object(raw, keys...)
+			address, _ := binding["url"].(string)
+			if mode, _ := binding["encryption"].(string); !ok || !validID(id) || !validEncryption(mode) {
 				return ErrInvalid
 			}
 			for _, key := range []string{"server_id", "account_name", "user_kid", "server_kid", "audience", "ssh_server_id", "ssh_account", "era"} {

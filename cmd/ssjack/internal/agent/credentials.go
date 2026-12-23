@@ -440,7 +440,7 @@ func ownerSignedMintFactory(owner OwnerSession) SignedMintFactory {
 			closeTunnel()
 			return fail()
 		}
-		adapter, err := mcpjack.New(mcpjack.Config{Endpoint: binding.Endpoint(), Audience: binding.Audience, ServerKey: serverKey, Signer: signer, Route: route, Timeout: 30 * time.Second})
+		adapter, err := mcpjack.New(mcpjack.Config{Endpoint: binding.Endpoint(), Audience: binding.Audience, ServerKey: serverKey, Signer: signer, Route: route, Timeout: 30 * time.Second, Encryption: mcpdirectory.EncryptionMode(binding.Encryption)})
 		clear(serverKey)
 		if err != nil {
 			signer.Close()

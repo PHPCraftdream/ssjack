@@ -551,7 +551,7 @@ func bindingChangeForTest(t *testing.T, action string) *JackBindingChange {
 	seed, serverKey := bytes.Repeat([]byte{7}, 32), bytes.Repeat([]byte{9}, 32)
 	private := ed25519.NewKeyFromSeed(seed)
 	userSum, serverSum := sha256.Sum256(private[ed25519.SeedSize:]), sha256.Sum256(serverKey)
-	change := &JackBindingChange{Action: action, AccountID: "00000000000000000000000000000001", ServerID: "00000000000000000000000000000002", AccountName: "signed", Seed: seed, UserKID: base64.RawURLEncoding.EncodeToString(userSum[:]), ServerKey: serverKey, ServerKID: base64.RawURLEncoding.EncodeToString(serverSum[:]), Audience: "gateway", Port: 4555, SSHServerID: "00000000000000000000000000000003", SSHAccount: "main", Era: "legacy"}
+	change := &JackBindingChange{Action: action, AccountID: "00000000000000000000000000000001", ServerID: "00000000000000000000000000000002", AccountName: "signed", Seed: seed, UserKID: base64.RawURLEncoding.EncodeToString(userSum[:]), ServerKey: serverKey, ServerKID: base64.RawURLEncoding.EncodeToString(serverSum[:]), Audience: "gateway", Port: 4555, SSHServerID: "00000000000000000000000000000003", SSHAccount: "main", Encryption: "required", Era: "legacy"}
 	clear(private)
 	if action == "replace" {
 		change.Token = bindingTokenForTest(t)
@@ -592,7 +592,7 @@ func TestJackBindingSealedCommandRoundTrips(t *testing.T) {
 
 func TestJackBindingRejectsWrongSizesAndOversizedFields(t *testing.T) {
 	revision := uint64(1)
-	for _, mutate := range []func(*JackBindingChange){func(c *JackBindingChange) { c.Seed = make([]byte, 31) }, func(c *JackBindingChange) { c.ServerKey = make([]byte, 33) }, func(c *JackBindingChange) { c.AccountName = strings.Repeat("x", 65) }, func(c *JackBindingChange) { c.Audience = strings.Repeat("x", 257) }} {
+	for _, mutate := range []func(*JackBindingChange){func(c *JackBindingChange) { c.Seed = make([]byte, 31) }, func(c *JackBindingChange) { c.ServerKey = make([]byte, 33) }, func(c *JackBindingChange) { c.AccountName = strings.Repeat("x", 65) }, func(c *JackBindingChange) { c.Audience = strings.Repeat("x", 257) }, func(c *JackBindingChange) { c.Encryption = "optional" }} {
 		change := bindingChangeForTest(t, "add")
 		mutate(change)
 		if (Command{Operation: "jack-binding-add", Revision: &revision, JackBinding: change}).Valid() {

@@ -45,8 +45,10 @@ func (m Menu) run(ctx context.Context, r ownertui.CredentialRequest) (string, er
 		return source, PutSecret(ctx, m.Owner, Ref{Kind: Secret, Server: r.Server, Name: r.Values["Secret name"]}, value, false)
 	case "import-jack-key":
 		_, _, err := jackcmd.Import(ctx, m.Owner, r.Values["MCP server name"], r.Values["MCP account name"], map[string]string{
-			"key-file": r.Values["Key file"], "ssh-server": r.Values["SSH server"], "ssh-account": r.Values["SSH account"]}, false, true)
+			"key-file": r.Values["Key file"], "ssh-server": r.Values["SSH server"], "ssh-account": r.Values["SSH account"], "encryption": r.Values["Encryption"]}, false, true)
 		return source, err
+	case "edit-jack-encryption":
+		return "", jackcmd.SetEncryption(ctx, m.Owner, r.Server, r.Account, r.Values["Encryption"])
 	}
 	kind, known := map[string]string{"export-ssh": SSH, "export-secret": Secret, "export-jack-key": Jack, "export-mcp-credential": MCP}[r.Action]
 	if !known {

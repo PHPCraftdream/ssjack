@@ -116,7 +116,7 @@ func (m *snapshotManager) SnapshotVault() (string, error) {
 }
 
 func TestLocalJackBindingMutationsRequireRevisionAndUseManager(t *testing.T) {
-	binding := mcpdirectory.JackBinding{ServerID: "server", AccountName: "account", Seed: []byte("seed-secret"), ServerKey: []byte("server-key-secret"), UserKID: "user", ServerKID: "server-kid", Audience: "gateway", Port: 4555, SSHServerID: "ssh", SSHAccount: "main", Era: "legacy", Revision: 73, Generation: []byte("caller-generation")}
+	binding := mcpdirectory.JackBinding{ServerID: "server", AccountName: "account", Seed: []byte("seed-secret"), ServerKey: []byte("server-key-secret"), UserKID: "user", ServerKID: "server-kid", Audience: "gateway", Port: 4555, SSHServerID: "ssh", SSHAccount: "main", Encryption: "required", Era: "legacy", Revision: 73, Generation: []byte("caller-generation")}
 	originalSeed, originalKey, originalGeneration := string(binding.Seed), string(binding.ServerKey), string(binding.Generation)
 	cases := []struct {
 		name string
@@ -137,7 +137,7 @@ func TestLocalJackBindingMutationsRequireRevisionAndUseManager(t *testing.T) {
 				t.Fatal("local Jack binding did not reach its bounded, revision-pinned manager method")
 			}
 			if test.name != "remove" {
-				if string(r.binding.Seed) != originalSeed || string(r.binding.ServerKey) != originalKey || r.binding.Revision != 0 || len(r.binding.Generation) != 0 || string(binding.Seed) != originalSeed || string(binding.ServerKey) != originalKey || binding.Revision != 73 || string(binding.Generation) != originalGeneration {
+				if r.binding.Encryption != binding.Encryption || string(r.binding.Seed) != originalSeed || string(r.binding.ServerKey) != originalKey || r.binding.Revision != 0 || len(r.binding.Generation) != 0 || string(binding.Seed) != originalSeed || string(binding.ServerKey) != originalKey || binding.Revision != 73 || string(binding.Generation) != originalGeneration {
 					t.Fatal("local Jack binding changed source fields or passed manager-owned fields/buffers")
 				}
 			}

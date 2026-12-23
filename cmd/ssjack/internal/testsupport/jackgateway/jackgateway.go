@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -36,11 +37,43 @@ type Gateway struct {
 	ServerKey ed25519.PublicKey
 	State     *jackserver.MemoryState
 	// Lose drops the answers of this many further requests after they took effect.
+	// Neither counter includes the opening of encrypted sessions.
 	Lose     atomic.Int32
 	Requests atomic.Int32
+	Opened   atomic.Int32           // attempts to open an encrypted session
 	Received func(arguments string) // sees what "echo" got
+
+	key     ed25519.PrivateKey
+	handler atomic.Pointer[http.Handler]
+	mu      sync.Mutex
+	wire    bytes.Buffer
 }
 
+// Restart replaces the server by one with the given encryption mode; its users
+// stay, its encrypted sessions are lost.
+func (g *Gateway) Restart(t testing.TB, mode jackserver.Encryption) {
+	t.Helper()
+	verifier, err := jackserver.NewVerifier(jackserver.Config{Aud: Audience, State: g.State, Nonces: jackserver.NewNonceStore(),
+		Native: jackserver.NewNativeTools(jackserver.NativeOptions{}), Audit: jackserver.NewMemoryAuditSink()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := jackserver.NewHandler(jackserver.HandlerConfig{Verifier: verifier, ServerKey: g.key, Profile: jackserver.ProfileBoth, Encryption: mode}, http.HandlerFunc(g.application))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.handler.Store(&signed)
+}
+
+// Wire returns the bodies of all requests and answers since the last call.
+func (g *Gateway) Wire() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	defer g.wire.Reset()
+	return g.wire.String()
+}
+
+// Start runs a server that offers encryption but does not require it.
 func Start(t testing.TB) *Gateway {
 	t.Helper()
 	fatal := func(err error) {
@@ -50,20 +83,29 @@ func Start(t testing.TB) *Gateway {
 	}
 	serverKey, private, err := ed25519.GenerateKey(rand.Reader)
 	fatal(err)
-	g := &Gateway{ServerKey: serverKey, State: jackserver.NewMemoryState()}
-	verifier, err := jackserver.NewVerifier(jackserver.Config{Aud: Audience, State: g.State, Nonces: jackserver.NewNonceStore(),
-		Native: jackserver.NewNativeTools(jackserver.NativeOptions{}), Audit: jackserver.NewMemoryAuditSink()})
-	fatal(err)
-	signed, err := jackserver.NewHandler(jackserver.HandlerConfig{Verifier: verifier, ServerKey: private, Profile: jackserver.ProfileBoth}, http.HandlerFunc(g.application))
-	fatal(err)
+	g := &Gateway{ServerKey: serverKey, State: jackserver.NewMemoryState(), key: private}
+	g.Restart(t, jackserver.EncryptionOptional)
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		g.Requests.Add(1)
-		if g.Lose.Add(-1) >= 0 {
-			signed.ServeHTTP(httptest.NewRecorder(), r)
-			panic(http.ErrAbortHandler)
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		answer := httptest.NewRecorder()
+		(*g.handler.Load()).ServeHTTP(answer, r)
+		g.mu.Lock()
+		g.wire.Write(body)
+		g.wire.Write(answer.Body.Bytes())
+		g.mu.Unlock()
+		if bytes.Contains(body, []byte(`"jack.session.open"`)) {
+			g.Opened.Add(1)
+		} else {
+			g.Requests.Add(1)
+			if g.Lose.Add(-1) >= 0 {
+				panic(http.ErrAbortHandler)
+			}
+			g.Lose.Add(1)
 		}
-		g.Lose.Add(1)
-		signed.ServeHTTP(w, r)
+		maps.Copy(w.Header(), answer.Header())
+		w.WriteHeader(answer.Code)
+		_, _ = w.Write(answer.Body.Bytes())
 	}))
 	t.Cleanup(web.Close)
 	g.Port = web.Listener.Addr().(*net.TCPAddr).Port

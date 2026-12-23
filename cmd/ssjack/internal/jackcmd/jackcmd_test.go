@@ -687,6 +687,99 @@ func TestArguments(t *testing.T) {
 	}
 }
 
+func TestEncryptionModes(t *testing.T) {
+	f := newFixture(t)
+	f.enrollAdmin("root")
+	call := []string{"call", "--tool", "echo", "--args", `{"text":"marker-private"}`}
+	off, optional, required := jackserver.EncryptionOff, jackserver.EncryptionOptional, jackserver.EncryptionRequired
+	const plain, secret = "plain", "encrypted"
+	for server, clients := range map[jackserver.Encryption]map[string]string{
+		off:      {"off": plain, "optional": plain, "required": "does not offer encryption"},
+		optional: {"off": plain, "optional": secret, "required": secret},
+		required: {"off": "accepts only encrypted requests", "optional": secret, "required": secret},
+	} {
+		f.gateway.Restart(t, server)
+		for mode, want := range clients {
+			f.run("root", "encryption", "--mode", mode, "--no-check")
+			f.gateway.Wire()
+			result, _, err := f.try("root", call...)
+			visible := strings.Contains(f.gateway.Wire(), "marker-private")
+			switch want {
+			case plain, secret:
+				if err != nil || !strings.Contains(fmt.Sprint(result), "marker-private") || visible != (want == plain) {
+					t.Errorf("server %s, client %s: %v, visible %v", server, mode, err, visible)
+				}
+			default:
+				if err == nil || !strings.Contains(err.Error(), want) || mode == "required" && visible {
+					t.Errorf("server %s, client %s: %v, visible %v", server, mode, err, visible)
+				}
+			}
+		}
+	}
+}
+
+func TestChangingTheEncryptionMode(t *testing.T) {
+	f := newFixture(t)
+	kid := f.enrollAdmin("root")
+	mode := func() string { return f.owner.vault.RemoteMCP.Metadata().JackBindings[0].Encryption }
+	f.gateway.Restart(t, jackserver.EncryptionOff)
+	f.refuse("the mode was not changed: the server does not offer encryption", "root", "encryption", "--mode", "required")
+	if mode() != "" {
+		t.Errorf("a refused mode was stored: %q", mode())
+	}
+	f.gateway.Restart(t, jackserver.EncryptionRequired)
+	f.refuse("the mode was not changed: the server accepts only encrypted requests", "root", "encryption", "--mode", "off")
+	if result := f.run("root", "encryption", "--mode", "required"); result["kid"] != kid || result["encryption"] != "required" || mode() != "required" {
+		t.Errorf("result %v, stored %q", result, mode())
+	}
+	if rotated := f.run("root", "key-rotate"); rotated["previous_kid"] != kid || mode() != "required" {
+		t.Errorf("the rotation lost the mode: %v, %q", rotated, mode())
+	}
+	f.run("root", "encryption", "--mode", "optional")
+	if mode() != "" {
+		t.Errorf("stored %q", mode())
+	}
+	f.refuse("no such remote MCP server and account", "nobody", "encryption", "--mode", "off")
+
+	// Enrollment works although it cannot be encrypted.
+	invite := f.write("second", []byte(f.gateway.Invite(t)))
+	f.run("second", append([]string{"enroll", "--invite-file", invite, "--admin", "true", "--create", "--encryption", "required"}, f.route()...)...)
+	f.run("second", "whoami")
+	f.run("second", "keygen", "--public-file", f.path("next.json"), "--replace")
+	for _, binding := range f.owner.vault.RemoteMCP.JackBindings {
+		if want := map[string]string{"second": "required"}[binding.AccountName]; binding.Encryption != want {
+			t.Errorf("%s: stored %q, want %q", binding.AccountName, binding.Encryption, want)
+		}
+	}
+}
+
+// The server forgets its sessions, but not its users, when it restarts.
+func TestLongConnectionSurvivesAServerRestart(t *testing.T) {
+	f := newFixture(t)
+	f.enrollAdmin("root")
+	r, err := parse([]string{"whoami"}, "pc", "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &session{ctx: t.Context(), owner: testOwner{f.owner}, request: r}
+	server, signer, err := s.connect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer signer.Close()
+	defer server.Close()
+	f.gateway.Opened.Store(0)
+	for want := range 3 {
+		if _, err := server.RunTool(t.Context(), "echo", json.RawMessage(`{"n":1}`)); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.gateway.Opened.Load(); got != int32(want+1) {
+			t.Errorf("%d sessions, want %d", got, want+1)
+		}
+		f.gateway.Restart(t, jackserver.EncryptionRequired)
+	}
+}
+
 func TestOutputCannotControlTheTerminal(t *testing.T) {
 	if got := printable("a\x1b[2J\u009b1m\u202eя😀"); got != `a\u001b[2J\u009b1m\u202e\u044f\ud83d\ude00` {
 		t.Errorf("%q", got)

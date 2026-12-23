@@ -359,7 +359,7 @@ func TestBadSignatureAndOversizeAreFixed(t *testing.T) {
 func TestLimitedBodyExactResponseLimitBoundary(t *testing.T) {
 	wrap := func(size int) io.ReadCloser {
 		t.Helper()
-		limiter := &responseLimit{next: routeFunc(func(req *http.Request) (*http.Response, error) {
+		limiter := &responseLimit{limit: maxResponseBytes, next: routeFunc(func(req *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(strings.Repeat("x", size))), Request: req}, nil
 		})}
 		resp, err := limiter.RoundTrip(&http.Request{})

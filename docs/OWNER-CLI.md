@@ -72,7 +72,8 @@ There is no global fallback or ambiguous account inference in owner commands.
 | `export-ssh` | `--server NAME --account NAME` | `--destination` |
 | `remove-account` | `--server NAME --account NAME` | None; exact `REMOVE` entered only in the form |
 | `remove-server` | `--server NAME` | None; exact `REMOVE` entered only in the form |
-| `import-jack-key` | Database | `--mcp-server`, `--mcp-account`, `--file`, `--ssh-server`, `--ssh-account` |
+| `import-jack-key` | Database | `--mcp-server`, `--mcp-account`, `--file`, `--ssh-server`, `--ssh-account`, `--encryption` |
+| `edit-jack-encryption` | `--server NAME --account NAME` (remote MCP server/account) | `--encryption` |
 | `export-jack-key`, `export-mcp-credential` | `--server NAME --account NAME` (remote MCP server/account) | `--destination` |
 | `export` | `--scope all\|global\|server\|account\|mcp` (default `all`) | `--destination`, `--format encrypted\|plaintext`, `--mcp-accounts ID[,ID…]` |
 | `import` | Whole archive | `--file` |
@@ -131,13 +132,29 @@ export form also warns that an encrypted archive opens with the database passwor
 | `import` | Store an existing key: raw 32-byte seed, private envelope or client credential; the server must accept it first (`--no-check` skips that) |
 | `keygen` | Create a key and write its public file, for an administrator to register |
 | `public`, `whoami`, `key-rotate` | Write the public file, ask the server who this key is, replace the key on both sides |
+| `encryption` | Change the encryption mode of the stored key: `--mode off`, `optional` or `required` |
 | `tools`, `call` | List the tools of the application behind the server, or call one: `--tool NAME`, arguments as a JSON object in `--args` or `--args-file` |
 | `user-list`, `user-get`, `user-create`, `user-set-admin`, `user-revoke` | Users of the server (administrator key, remote administration enabled) |
 | `invite-create`, `invite-list`, `invite-list-used`, `invite-revoke` | Invites; a code is written only to a new private file |
 
 A key is stored with one of two routes. `--url` connects directly: `https` to any host whose certificate this computer trusts, or `http` to a literal loopback address. `--ssh-server`, `--ssh-account` and `--port` use an SSH account for agents as a tunnel to the server's loopback port. Requests and answers are signed in both cases, and the server key is pinned with `--server-public`. A credential file already contains the address, the audience and the server key. `--create` adds the remote MCP server and account entry and removes it again if no key was stored; its HTTPS endpoint is a placeholder that is never contacted. `--replace` changes the key or the route.
 
-An older ssjack cannot open a database that contains a direct connection or a remembered choice of a session without SSH.
+An older ssjack cannot open a database that contains a direct connection, a remembered choice of a session without SSH, or an encryption mode other than `optional`.
+
+### Encryption of mcp-jack
+
+Calls and answers can be encrypted between ssjack and the mcp-jack server, inside HTTPS or the SSH tunnel. Something in between, such as an HTTPS proxy in front of the server, then sees only key identifiers, sizes and times. Every key has its own mode; `--encryption` sets it when a key is stored and `ssjack jack encryption` changes it later.
+
+| Mode | Server `off` | Server `optional` | Server `required` |
+| --- | --- | --- | --- |
+| `off` | plain | plain | refused by the server |
+| `optional` (default) | plain | encrypted | encrypted |
+| `required` | refused by ssjack, nothing sent | encrypted | encrypted |
+
+- `optional` continues without encryption only after a refusal signed by the pinned server, so nobody in between can switch it off. Use `required` when a plain request must never leave this computer.
+- New session keys are made for every connection and at least once an hour. A signing key stolen later does not open recorded traffic.
+- Enrollment is not encrypted. It contains the user name and the public key, never the invite code.
+- Encryption does not replace HTTPS or SSH: `http` to another computer stays refused. The combination of standard algorithms is mcp-jack's own and has not had an independent review.
 
 No SSH account is needed for direct connections. `ssjack vault init --no-ssh` creates a database without one, and `ssjack run HARNESS` then offers only the remote MCP connections. When the database also has SSH accounts, `ssjack --no-ssh run HARNESS` starts the same kind of session: it gives the harness no SSH command, transfer or registered application.
 
@@ -191,7 +208,7 @@ ssjack cred delete secret --name DB_PASSWORD
 - `delete` changes only the database. The remote server still accepts the key until you revoke it there. The last SSH account takes its server entry with it. An SSH account that serves an mcp-jack key as its tunnel, and a server with secrets of its own, cannot be deleted before those.
 - A new mcp-jack key is made with `ssjack jack enroll` or `ssjack jack keygen`.
 
-The owner menu has the same actions: `import-secret`, `export-secret`, `export-ssh`, `remove-account`, `remove-server`, `import-jack-key`, `export-jack-key` and `export-mcp-credential`. Its single exports are always unencrypted and need `EXPORT PLAINTEXT` typed in the form.
+The owner menu has the same actions: `import-secret`, `export-secret`, `export-ssh`, `remove-account`, `remove-server`, `import-jack-key`, `export-jack-key`, `edit-jack-encryption` and `export-mcp-credential`. Its single exports are always unencrypted and need `EXPORT PLAINTEXT` typed in the form.
 
 ## Secrets and placeholders
 
@@ -236,11 +253,11 @@ Binding enrollment runs only from the trusted owner terminal. Select a remote MC
 
 | Action | Selection | Optional metadata parameters |
 | --- | --- | --- |
-| `add-jack-binding` | `--server NAME --account NAME` (remote MCP server/account) | `--ssh-server NAME`, `--ssh-account NAME` prefill the matching SSH route fields as read-only metadata |
-| `replace-jack-binding` | `--server NAME --account NAME` (remote MCP server/account) | `--ssh-server NAME`, `--ssh-account NAME` prefill the replacement SSH route fields as read-only metadata |
+| `add-jack-binding` | `--server NAME --account NAME` (remote MCP server/account) | `--ssh-server NAME`, `--ssh-account NAME` prefill the matching SSH route fields as read-only metadata; `--encryption` |
+| `replace-jack-binding` | `--server NAME --account NAME` (remote MCP server/account) | `--ssh-server NAME`, `--ssh-account NAME` prefill the replacement SSH route fields as read-only metadata; `--encryption` |
 | `remove-jack-binding` | `--server NAME --account NAME` (remote MCP server/account) | None |
 
-The `add-jack-binding`, `replace-jack-binding` and `remove-jack-binding` commands accept the remote MCP server/account selectors; add and replace additionally accept optional SSH route selectors. Invite, server-key pin, audience, gateway port, expected-admin choice and every confirmation are terminal-only, never argv/options/prefills. Replace/remove capture the current opaque binding token for confirmation; if the binding changed before Apply, the operation is refused as stale rather than applying against the newer binding. The token is metadata for stale-change detection, not a CLI input.
+The `add-jack-binding`, `replace-jack-binding` and `remove-jack-binding` commands accept the remote MCP server/account selectors; add and replace additionally accept optional SSH route selectors and the encryption mode. Invite, server-key pin, audience, gateway port, expected-admin choice and every confirmation are terminal-only, never argv/options/prefills. Replace/remove capture the current opaque binding token for confirmation; if the binding changed before Apply, the operation is refused as stale rather than applying against the newer binding. The token is metadata for stale-change detection, not a CLI input.
 
 ## Keeper-backed owner key rotation
 

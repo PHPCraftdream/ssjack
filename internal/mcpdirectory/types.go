@@ -106,6 +106,7 @@ type JackBindingMetadata struct {
 	Audience    string
 	Port        int
 	URL         string `json:",omitempty"` // direct route; then there is no SSH account and port
+	Encryption  string `json:",omitempty"` // see ParseEncryption
 	Era         string
 	UserKID     string
 	ServerKID   string
@@ -146,7 +147,7 @@ func (d *Directory) Metadata() Metadata {
 		result.JackBindings = append(result.JackBindings, JackBindingMetadata{
 			AccountID: accountID, ServerID: binding.ServerID, SSHServerID: binding.SSHServerID,
 			SSHAccount: binding.SSHAccount, Audience: binding.Audience, Port: binding.Port, URL: binding.URL,
-			Era: binding.Era, UserKID: binding.UserKID, ServerKID: binding.ServerKID,
+			Encryption: binding.Encryption, Era: binding.Era, UserKID: binding.UserKID, ServerKID: binding.ServerKID,
 			Revision: binding.Revision, Token: token.Encode(),
 		})
 	}

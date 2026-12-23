@@ -90,7 +90,7 @@ func decoded[In any](request wire.Request, run func(context.Context, In) (creden
 
 func (i *Importer) jack(ctx context.Context, input credentialimport.JackInput) (credentialimport.Output, error) {
 	options := map[string]string{"key-file": input.KeyFile, "url": input.URL, "ssh-server": input.SSHServer, "ssh-account": input.SSHAccount,
-		"audience": input.Audience, "server-public": input.ServerPublicFile}
+		"audience": input.Audience, "server-public": input.ServerPublicFile, "encryption": input.Encryption}
 	if input.Port != 0 {
 		options["port"] = strconv.Itoa(input.Port)
 	}

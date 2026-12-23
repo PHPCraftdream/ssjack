@@ -161,7 +161,7 @@ func navigation(at location, metadata vault.DirectoryMetadata) []item {
 				}
 			}
 			if hasBinding {
-				result = append(result, item{label: "[Export MCP-JACK key to a file]", action: "export-jack-key"}, item{label: "[Replace MCP-JACK binding]", action: "replace-jack-binding"}, item{label: "[Remove MCP-JACK binding]", action: "remove-jack-binding"})
+				result = append(result, item{label: "[Export MCP-JACK key to a file]", action: "export-jack-key"}, item{label: "[Change MCP-JACK encryption]", action: "edit-jack-encryption"}, item{label: "[Replace MCP-JACK binding]", action: "replace-jack-binding"}, item{label: "[Remove MCP-JACK binding]", action: "remove-jack-binding"})
 			} else {
 				result = append(result, item{label: "[Enroll MCP-JACK binding]", action: "add-jack-binding"}, item{label: "[Export MCP credential to a file]", action: "export-mcp-credential"})
 			}

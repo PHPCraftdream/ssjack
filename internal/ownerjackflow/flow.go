@@ -51,6 +51,7 @@ type Config struct {
 	AccountID, AccountName, ServerID, SSHServerID, SSHAccount string
 	URL                                                       string // direct address instead of the SSH account and the port
 	Audience                                                  string
+	Encryption                                                string // stored form, see mcpdirectory.ParseEncryption
 	Port                                                      int
 	ExpectedAdmin                                             bool
 	Token                                                     mcpdirectory.BindingToken
@@ -141,7 +142,7 @@ func Enroll(ctx context.Context, provider ownerjack.SSHProvider, e Enroller, cfg
 	if result.Admin != cfg.ExpectedAdmin {
 		return nil, diagnosticError{kid: kid, identity: ErrAdminMismatch}
 	}
-	binding := mcpdirectory.JackBinding{ServerID: cfg.ServerID, AccountName: cfg.AccountName, Seed: append([]byte(nil), seed...), UserKID: kid, ServerKey: append([]byte(nil), key...), ServerKID: ownerjack.BindingFingerprint(key), Audience: cfg.Audience, Port: cfg.Port, SSHServerID: cfg.SSHServerID, SSHAccount: cfg.SSHAccount, URL: cfg.URL, Era: "legacy", Revision: 0, Generation: make([]byte, 16)}
+	binding := mcpdirectory.JackBinding{ServerID: cfg.ServerID, AccountName: cfg.AccountName, Seed: append([]byte(nil), seed...), UserKID: kid, ServerKey: append([]byte(nil), key...), ServerKID: ownerjack.BindingFingerprint(key), Audience: cfg.Audience, Port: cfg.Port, SSHServerID: cfg.SSHServerID, SSHAccount: cfg.SSHAccount, URL: cfg.URL, Encryption: cfg.Encryption, Era: "legacy", Revision: 0, Generation: make([]byte, 16)}
 	if _, err = rand.Read(binding.Generation); err != nil {
 		binding.Clear()
 		return nil, ErrDefinite

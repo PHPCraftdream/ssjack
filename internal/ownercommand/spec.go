@@ -27,7 +27,8 @@ func Specs() []Spec {
 		{"export-ssh", "account", destination},
 		{"import-secret", "secrets", map[string]string{"name": "Secret name", "file": "Value file"}},
 		{"export-secret", "secret", destination},
-		{"import-jack-key", "mcp-directory", map[string]string{"mcp-server": "MCP server name", "mcp-account": "MCP account name", "file": "Key file", "ssh-server": "SSH server", "ssh-account": "SSH account"}},
+		{"import-jack-key", "mcp-directory", map[string]string{"mcp-server": "MCP server name", "mcp-account": "MCP account name", "file": "Key file", "ssh-server": "SSH server", "ssh-account": "SSH account", "encryption": "Encryption"}},
+		{"edit-jack-encryption", "mcp-account", map[string]string{"encryption": "Encryption"}},
 		{"export-jack-key", "mcp-account", destination},
 		{"export-mcp-credential", "mcp-account", destination},
 		{"add-secret", "secrets", map[string]string{"name": "Secret name"}},
@@ -44,8 +45,8 @@ func Specs() []Spec {
 		{"rename-mcp-account", "mcp-account", map[string]string{"name": "MCP account name"}},
 		{"remove-mcp-account", "mcp-account", nil},
 		{"edit-mcp-header", "mcp-account", map[string]string{"header": "Header name", "header-action": "Header action"}},
-		{"add-jack-binding", "mcp-account", map[string]string{"ssh-server": "SSH server", "ssh-account": "SSH account"}},
-		{"replace-jack-binding", "mcp-account", map[string]string{"ssh-server": "SSH server", "ssh-account": "SSH account"}},
+		{"add-jack-binding", "mcp-account", map[string]string{"ssh-server": "SSH server", "ssh-account": "SSH account", "encryption": "Encryption"}},
+		{"replace-jack-binding", "mcp-account", map[string]string{"ssh-server": "SSH server", "ssh-account": "SSH account", "encryption": "Encryption"}},
 		{"remove-jack-binding", "mcp-account", nil},
 	}
 }

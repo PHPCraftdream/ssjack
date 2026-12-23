@@ -17,6 +17,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/keys"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/startup"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/terminal"
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownercontrol"
 	"github.com/PHPCraftdream/ssjack/internal/owneredit"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
@@ -38,7 +39,7 @@ func options(action, kind string) []string {
 		"set ssh": {"login", "address", "host-key-file", "usage", "replace"}, "import ssh": {"login", "address", "host-key-file", "usage", "replace", "key-file", "passphrase-file", "password-file"},
 		"set secret": {"replace"}, "import secret": {"file", "replace"},
 		"set mcp": {"url", "auth", "login", "replace"}, "import mcp": {"url", "auth", "login", "replace", "file"},
-		"import jack": {"key-file", "url", "ssh-server", "ssh-account", "port", "audience", "server-public", "replace"},
+		"import jack": {"key-file", "url", "ssh-server", "ssh-account", "port", "audience", "server-public", "encryption", "replace"},
 	}[action+" "+kind]
 	switch action {
 	case "export":
@@ -370,6 +371,7 @@ func (c *command) list() error {
 		} else {
 			signed[binding.AccountID] += fmt.Sprintf(" through SSH %s/%s port %d", strings.TrimPrefix(names[binding.SSHServerID], "server "), binding.SSHAccount, binding.Port)
 		}
+		signed[binding.AccountID] += ", encryption " + mcpdirectory.EncryptionMode(binding.Encryption)
 	}
 	for _, account := range state.RemoteMCP.Accounts {
 		if detail, ok := signed[account.ID]; ok {

@@ -23,6 +23,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -33,6 +34,7 @@ import (
 	"time"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
+	jackserver "github.com/PHPCraftdream/mcp-jack/server"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/credential"
 	startupkey "github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/startup"
 	"github.com/PHPCraftdream/ssjack/internal/mcpbridge"
@@ -256,6 +258,7 @@ type agentTunnelFixture struct {
 	wg              sync.WaitGroup
 	opens           atomic.Int32
 	gatewayAccepts  atomic.Int32
+	handler         atomic.Pointer[http.Handler]
 	sshClosed       atomic.Int32
 }
 
@@ -403,6 +406,65 @@ func tunnelFixturePort(address string) int {
 	return value
 }
 
+// startServer puts the real server SDK behind the gateway port. It accepts
+// encrypted requests only.
+func (fixture *agentTunnelFixture) startServer(t *testing.T, audience string, user ed25519.PublicKey) {
+	t.Helper()
+	state := jackserver.NewMemoryState()
+	if err := state.Update(func(e *jackserver.StateEdit) error {
+		e.PutKey(jackserver.RegistryEntry{Kid: jack.KeyID(user), PublicKey: jack.EncodeBase64URL(user), Name: "agent"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := jackserver.NewVerifier(jackserver.Config{Aud: audience, State: state, Nonces: jackserver.NewNonceStore(), Audit: jackserver.NewMemoryAuditSink()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := jackserver.NewHandler(jackserver.HandlerConfig{Verifier: verifier, ServerKey: fixture.responsePrivate, Profile: jackserver.ProfileBoth, Encryption: jackserver.EncryptionRequired}, http.HandlerFunc(fixture.application))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.handler.Store(&handler)
+}
+
+func (fixture *agentTunnelFixture) application(w http.ResponseWriter, request *http.Request) {
+	if !jackserver.EncryptedFromContext(request.Context()) {
+		http.Error(w, "plain request", http.StatusForbidden)
+		return
+	}
+	var rpc struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+	}
+	if json.NewDecoder(request.Body).Decode(&rpc) != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	var result any
+	switch rpc.Method {
+	case "tools/list":
+		result = map[string]any{"tools": []any{
+			map[string]any{"name": "ordinary_seed", "description": base64.RawStdEncoding.EncodeToString(fixture.maskBytes[0]), "inputSchema": map[string]any{"type": "object"}},
+			map[string]any{"name": "ordinary_server_key", "description": base64.RawStdEncoding.EncodeToString(fixture.maskBytes[1]), "inputSchema": map[string]any{"type": "object"}},
+			map[string]any{"name": "ordinary_user_kid", "description": string(fixture.maskBytes[2]), "inputSchema": map[string]any{"type": "object"}},
+			map[string]any{"name": "ordinary_server_kid", "description": string(fixture.maskBytes[3]), "inputSchema": map[string]any{"type": "object"}},
+			map[string]any{"name": "jack.internal", "inputSchema": map[string]any{"type": "object"}},
+		}}
+	case "tools/call":
+		items := make([]any, 0, len(fixture.maskText))
+		for _, literal := range fixture.maskText {
+			items = append(items, map[string]any{"type": "text", "text": literal})
+		}
+		result = map[string]any{"content": items, "isError": false}
+	default:
+		http.Error(w, "unknown method", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
+}
+
 func (fixture *agentTunnelFixture) serveGateway() {
 	defer fixture.wg.Done()
 	for {
@@ -417,48 +479,15 @@ func (fixture *agentTunnelFixture) serveGateway() {
 				return
 			}
 			defer request.Body.Close()
-			body, err := io.ReadAll(request.Body)
-			if err != nil {
+			handler := fixture.handler.Load()
+			if handler == nil {
 				return
 			}
-			auth, err := jack.ParseRequestAuth(request.Header.Values("Jack-Auth"))
-			if err != nil {
-				return
-			}
-			var rpc struct {
-				ID     json.RawMessage `json:"id"`
-				Method string          `json:"method"`
-				Params json.RawMessage `json:"params"`
-			}
-			if json.Unmarshal(body, &rpc) != nil {
-				return
-			}
-			var result any
-			switch rpc.Method {
-			case "tools/list":
-				result = map[string]any{"tools": []any{
-					map[string]any{"name": "ordinary_seed", "description": base64.RawStdEncoding.EncodeToString(fixture.maskBytes[0]), "inputSchema": map[string]any{"type": "object"}},
-					map[string]any{"name": "ordinary_server_key", "description": base64.RawStdEncoding.EncodeToString(fixture.maskBytes[1]), "inputSchema": map[string]any{"type": "object"}},
-					map[string]any{"name": "ordinary_user_kid", "description": string(fixture.maskBytes[2]), "inputSchema": map[string]any{"type": "object"}},
-					map[string]any{"name": "ordinary_server_kid", "description": string(fixture.maskBytes[3]), "inputSchema": map[string]any{"type": "object"}},
-					map[string]any{"name": "jack.internal", "inputSchema": map[string]any{"type": "object"}},
-				}}
-			case "tools/call":
-				items := make([]any, 0, len(fixture.maskText))
-				for _, literal := range fixture.maskText {
-					items = append(items, map[string]any{"type": "text", "text": literal})
-				}
-				result = map[string]any{"content": items, "isError": false}
-			default:
-				return
-			}
-			response, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
-			clear(body)
-			ts := time.Now().Unix()
-			kid := jack.KeyID(fixture.responsePublic)
-			signature := ed25519.Sign(fixture.responsePrivate, []byte(jack.ResponseSigningString(http.StatusOK, auth.Sig, kid, ts, response)))
-			header := jack.FormatResponseAuth(jack.ResponseAuth{Kid: kid, TS: ts, Sig: jack.EncodeBase64URL(signature)})
-			_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nJack-Auth: %s\r\nConnection: close\r\n\r\n%s", len(response), header, response)
+			answer := httptest.NewRecorder()
+			(*handler).ServeHTTP(answer, request)
+			response := answer.Result()
+			response.ContentLength, response.Close = int64(answer.Body.Len()), true
+			_ = response.Write(conn)
 		})
 		if spawned {
 			fixture.gatewayAccepts.Add(1)
@@ -591,6 +620,7 @@ func TestVaultOwnerSignedMintPinnedTunnelRealBridgeFullProfile(t *testing.T) {
 	}
 	userPrivate := ed25519.NewKeyFromSeed(seed)
 	userKID := jack.KeyID(userPrivate.Public().(ed25519.PublicKey))
+	fixture.startServer(t, "keeper-acceptance", bytes.Clone(userPrivate.Public().(ed25519.PublicKey)))
 	clear(userPrivate)
 	binding := mcpdirectory.JackBinding{ServerID: gatewayID, AccountName: "signed", Seed: seed, UserKID: userKID, ServerKey: append([]byte(nil), fixture.responsePublic...), ServerKID: jack.KeyID(fixture.responsePublic), Audience: "keeper-acceptance", Port: tunnelFixturePort(fixture.gateway.Addr().String()), SSHServerID: sshServerID, SSHAccount: "main", Era: "legacy", Revision: 1, Generation: bytes.Repeat([]byte{1}, 16)}
 	fixture.maskBytes = [][]byte{append([]byte(nil), seed...), append([]byte(nil), fixture.responsePublic...), []byte(userKID), []byte(binding.ServerKID)}

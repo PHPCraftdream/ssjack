@@ -818,3 +818,31 @@ func TestErrorResponsesKeepMCPClientSessionAlive(t *testing.T) {
 		t.Fatalf("call after ListTools failure: %v", err)
 	}
 }
+
+type mismatchedAdapter struct{}
+
+func (mismatchedAdapter) Invoke(context.Context, string, any, any) error {
+	return mcpjack.ErrEncryption
+}
+func (mismatchedAdapter) ListTools(context.Context) ([]json.RawMessage, error) {
+	return nil, mcpjack.ErrEncryption
+}
+
+func TestEncryptionMismatchTellsTheOwnerWhatToChange(t *testing.T) {
+	handle, err := NewHandle(mismatchedAdapter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport, err := handle.TakeTransport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(t.Context(), transport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if _, err := session.ListTools(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "ssjack jack encryption") {
+		t.Errorf("tools/list: %v", err)
+	}
+}
