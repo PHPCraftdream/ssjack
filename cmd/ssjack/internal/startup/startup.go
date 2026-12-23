@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/PHPCraftdream/ssjack/internal/debugmode"
 	"github.com/PHPCraftdream/ssjack/internal/startupsecret"
 )
 
@@ -39,6 +40,9 @@ func Supplied(ctx context.Context) bool {
 func ReadVaultPassword(ctx context.Context, prompt string, fallback func(string) ([]byte, error)) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if value, ok := debugmode.Password(); ok {
+		return value, nil
 	}
 	input, ok := ctx.Value(contextKey{}).(*startupsecret.Input)
 	if !ok {

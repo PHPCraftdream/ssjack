@@ -6,13 +6,19 @@ import (
 	"io"
 	"os"
 
+	"github.com/PHPCraftdream/ssjack/internal/debugmode"
 	"golang.org/x/term"
 )
 
 func VisibleInput(prompt string, allowEmpty bool) ([]byte, error) {
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) && !debugmode.Scripted() {
 		return nil, errors.New("an interactive terminal is required for confirmation")
 	}
+	return scriptedInput(prompt, allowEmpty)
+}
+
+// scriptedInput reads one line; secrets reach it from a pipe only in debug mode.
+func scriptedInput(prompt string, allowEmpty bool) ([]byte, error) {
 	if _, err := fmt.Fprint(os.Stderr, prompt); err != nil {
 		return nil, err
 	}

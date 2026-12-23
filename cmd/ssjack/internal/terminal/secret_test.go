@@ -3,9 +3,12 @@ package terminal
 import (
 	"bytes"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/PHPCraftdream/ssjack/internal/debugmode"
 )
 
 type recorder func(string)
@@ -100,5 +103,50 @@ func TestVisibleInputBoundsAndDefaults(t *testing.T) {
 		if (err == nil) != tc.valid {
 			t.Fatalf("visible input length %d allowEmpty=%t: %v", len(tc.text), tc.allowEmpty, err)
 		}
+	}
+}
+
+func TestScriptedModeAnswersPromptsWithoutATerminal(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stdin
+	os.Stdin = reader
+	t.Cleanup(func() {
+		os.Stdin = previous
+		reader.Close()
+		_, _ = debugmode.Consume(nil)
+	})
+	if _, err := writer.WriteString("synthetic-host\r\nsynthetic-answer\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TerminalInput("Address: ", false); err == nil {
+		t.Fatal("a piped secret prompt was answered without the debug option")
+	}
+	if _, err := VisibleInput("Confirm: ", false); err == nil {
+		t.Fatal("a piped confirmation was accepted without the debug option")
+	}
+	if _, err := debugmode.Consume([]string{debugmode.Option + "=synthetic-debug-value"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		read func() ([]byte, error)
+		want string
+	}{
+		// A new secret takes the password itself and leaves stdin untouched.
+		{func() ([]byte, error) { return ConfirmedSecretFor("database secret") }, "synthetic-debug-value"},
+		{func() ([]byte, error) { return TerminalInput("Address: ", false) }, "synthetic-host"},
+		{func() ([]byte, error) { return VisibleInput("Confirm: ", false) }, "synthetic-answer"},
+	} {
+		if got, err := step.read(); err != nil || string(got) != step.want {
+			t.Fatalf("scripted prompt returned %v", err)
+		}
+	}
+	if _, err := TerminalInput("Address: ", true); err == nil {
+		t.Fatal("exhausted input was accepted as an empty answer")
 	}
 }

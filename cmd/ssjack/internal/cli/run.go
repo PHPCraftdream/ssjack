@@ -25,6 +25,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/transfercmd"
 	"github.com/PHPCraftdream/ssjack/internal/broker"
 	"github.com/PHPCraftdream/ssjack/internal/buildinfo"
+	"github.com/PHPCraftdream/ssjack/internal/debugmode"
 	"github.com/PHPCraftdream/ssjack/internal/hooks"
 	"github.com/PHPCraftdream/ssjack/internal/launch"
 	"github.com/PHPCraftdream/ssjack/internal/startupsecret"
@@ -40,6 +41,10 @@ var cliLaunchRun = launch.Run
 // Run unlocks the startup password channel (removing the environment copy
 // first) and executes the command line under it.
 func Run(ctx context.Context, args []string) (int, error) {
+	args, err := debugmode.Consume(args)
+	if err != nil {
+		return 1, err
+	}
 	value, present := os.LookupEnv(startupsecret.Environment)
 	if present {
 		if err := launchguard.HideStartupEnvironment(); err != nil {

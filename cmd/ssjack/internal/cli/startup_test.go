@@ -15,6 +15,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/agent"
 	"github.com/PHPCraftdream/ssjack/internal/application"
+	"github.com/PHPCraftdream/ssjack/internal/debugmode"
 	"github.com/PHPCraftdream/ssjack/internal/launch"
 	"github.com/PHPCraftdream/ssjack/internal/startupsecret"
 )
@@ -550,4 +551,74 @@ func realTempDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+const debugValue = "synthetic-debug-value"
+const debugOption = debugmode.Option + "=" + debugValue
+
+func TestDebugPasswordReachesEveryUnlockButNotTheHarness(t *testing.T) {
+	setStartupPasswordEnvironment(t, "", false)
+	oldLoad, oldLaunch := cliLoadAgentCredentials, cliLaunchRun
+	t.Cleanup(func() {
+		cliLoadAgentCredentials, cliLaunchRun = oldLoad, oldLaunch
+		_, _ = debugmode.Consume(nil)
+	})
+	loaded, launched := false, false
+	cliLoadAgentCredentials = func(ctx context.Context, _, _ string) (keeperCredentials, error) {
+		// Unlike --vault-password it serves every read and overrides that option.
+		for range 2 {
+			password, err := readVaultPassword(ctx, "unused prompt")
+			if err != nil || string(password) != debugValue {
+				t.Fatal("the debug password did not reach unlock")
+			}
+			clear(password)
+		}
+		loaded = true
+		return &stubKeeperCredentials{}, nil
+	}
+	cliLaunchRun = func(_ context.Context, options launch.Options) (int, error) {
+		launched = true
+		if !reflect.DeepEqual(options.Command, []string{"fixture-harness", "--resume"}) {
+			t.Fatal("the debug password reached the harness arguments")
+		}
+		for _, entry := range os.Environ() {
+			if strings.Contains(entry, debugValue) {
+				t.Fatal("the debug password reached the environment")
+			}
+		}
+		return 0, nil
+	}
+	code, runErr, output := captureStartupRun(t, func() (int, error) {
+		return Run(context.Background(), []string{debugOption, "--vault-password", "synthetic-other-value", "run", "fixture-harness", "--resume"})
+	})
+	if code != 0 || runErr != nil || !loaded || !launched {
+		t.Fatal("the debug password did not reach the harness boundary")
+	}
+	if !strings.Contains(output, debugmode.Warning) || strings.Contains(output, debugValue) {
+		t.Fatal("the warning was absent or the password was echoed")
+	}
+}
+
+func TestMisplacedDebugOptionStartsNothing(t *testing.T) {
+	oldLoad, oldLaunch := cliLoadAgentCredentials, cliLaunchRun
+	t.Cleanup(func() { cliLoadAgentCredentials, cliLaunchRun = oldLoad, oldLaunch })
+	cliLoadAgentCredentials = func(context.Context, string, string) (keeperCredentials, error) {
+		t.Fatal("a misplaced debug option reached unlock")
+		return nil, nil
+	}
+	cliLaunchRun = func(context.Context, launch.Options) (int, error) {
+		t.Fatal("a misplaced debug option reached launch")
+		return 1, nil
+	}
+	for _, args := range [][]string{
+		{"run", "fixture-harness", debugOption},
+		{"--vault", "unused", debugOption, "list"},
+		{"mcp", debugOption},
+		{"declarative", debugOption},
+	} {
+		code, err := Run(context.Background(), args)
+		if code != 1 || err == nil || strings.Contains(err.Error(), debugValue) {
+			t.Fatalf("misplaced option was not refused safely: %v", err)
+		}
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"unicode/utf8"
 
+	"github.com/PHPCraftdream/ssjack/internal/debugmode"
 	"golang.org/x/term"
 )
 
@@ -17,6 +18,9 @@ func Secret(prompt string) ([]byte, error) {
 
 func TerminalInput(prompt string, allowEmpty bool) ([]byte, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		if debugmode.Scripted() {
+			return scriptedInput(prompt, allowEmpty)
+		}
 		return nil, errors.New("an interactive terminal is required for this prompt; only existing vault unlock accepts --vault-password or SSJACK_VAULT_PASSWORD")
 	}
 	secret, err := secretFrom(int(os.Stdin.Fd()), prompt, os.Stderr)
@@ -64,6 +68,9 @@ func ConfirmedSecret() ([]byte, error) {
 }
 
 func ConfirmedSecretFor(label string) ([]byte, error) {
+	if value, ok := debugmode.Password(); ok {
+		return value, nil
+	}
 	secret, err := Secret("New " + label + ": ")
 	if err != nil {
 		return nil, err
