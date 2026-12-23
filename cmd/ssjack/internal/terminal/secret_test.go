@@ -130,6 +130,7 @@ func TestScriptedModeAnswersPromptsWithoutATerminal(t *testing.T) {
 	if _, err := VisibleInput("Confirm: ", false); err == nil {
 		t.Fatal("a piped confirmation was accepted without the debug option")
 	}
+	t.Setenv(debugmode.Switch, "true")
 	if _, err := debugmode.Consume([]string{debugmode.Option + "=synthetic-debug-value"}); err != nil {
 		t.Fatal(err)
 	}

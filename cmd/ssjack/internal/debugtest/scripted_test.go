@@ -35,6 +35,7 @@ func run(t *testing.T, input string, args ...string) error {
 	previous := os.Stdin
 	os.Stdin = reader
 	defer func() { os.Stdin = previous }()
+	t.Setenv(debugmode.Switch, "true")
 	code, err := cli.Run(context.Background(), args)
 	if (code == 0) != (err == nil) {
 		t.Fatalf("exit code %d does not match error %v", code, err)

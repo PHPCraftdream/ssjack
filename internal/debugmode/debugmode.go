@@ -15,6 +15,9 @@ import (
 // Option puts the real database password in argv; see docs/DEBUG-MODE.md.
 const Option = "--DANGER_ONLY_DEBUG_PASSWORD"
 
+// Switch must be "true" in the environment for the option to work.
+const Switch = "SSJACK_DEBUG"
+
 const maximum = 16384
 
 // Warning is printed on every use.
@@ -31,6 +34,8 @@ Never use this for normal work. Afterwards change the password: ssjack vault pas
 
 var errUsage = errors.New("use " + Option + "=VALUE once, as the first argument, at most 16384 bytes; nothing was started")
 
+var errDisabled = errors.New(Option + " works only with " + Switch + "=true in the environment; nothing was started")
+
 var password []byte
 
 // Consume takes the leading option and refuses it anywhere else, so it never
@@ -40,6 +45,11 @@ func Consume(args []string) ([]string, error) { return consume(args, os.Stderr) 
 func consume(args []string, warnings io.Writer) ([]string, error) {
 	clear(password)
 	password = nil
+	enabled := os.Getenv(Switch) == "true"
+	// Children must not inherit the switch.
+	if err := os.Unsetenv(Switch); err != nil {
+		return nil, errors.New("cannot remove " + Switch + " from the environment")
+	}
 	var value string
 	supplied := false
 	if len(args) > 0 {
@@ -51,6 +61,9 @@ func consume(args []string, warnings io.Writer) ([]string, error) {
 		return nil, errUsage
 	}
 	if supplied {
+		if !enabled {
+			return nil, errDisabled
+		}
 		if _, err := fmt.Fprint(warnings, Warning); err != nil {
 			return nil, errors.New("the debug password warning could not be displayed")
 		}

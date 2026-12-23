@@ -558,6 +558,7 @@ const debugOption = debugmode.Option + "=" + debugValue
 
 func TestDebugPasswordReachesEveryUnlockButNotTheHarness(t *testing.T) {
 	setStartupPasswordEnvironment(t, "", false)
+	t.Setenv(debugmode.Switch, "true")
 	oldLoad, oldLaunch := cliLoadAgentCredentials, cliLaunchRun
 	t.Cleanup(func() {
 		cliLoadAgentCredentials, cliLaunchRun = oldLoad, oldLaunch
@@ -581,6 +582,9 @@ func TestDebugPasswordReachesEveryUnlockButNotTheHarness(t *testing.T) {
 		if !reflect.DeepEqual(options.Command, []string{"fixture-harness", "--resume"}) {
 			t.Fatal("the debug password reached the harness arguments")
 		}
+		if _, inherited := os.LookupEnv(debugmode.Switch); inherited {
+			t.Fatal("the debug switch reached the harness environment")
+		}
 		for _, entry := range os.Environ() {
 			if strings.Contains(entry, debugValue) {
 				t.Fatal("the debug password reached the environment")
@@ -599,26 +603,32 @@ func TestDebugPasswordReachesEveryUnlockButNotTheHarness(t *testing.T) {
 	}
 }
 
-func TestMisplacedDebugOptionStartsNothing(t *testing.T) {
+func TestRefusedDebugOptionStartsNothing(t *testing.T) {
 	oldLoad, oldLaunch := cliLoadAgentCredentials, cliLaunchRun
 	t.Cleanup(func() { cliLoadAgentCredentials, cliLaunchRun = oldLoad, oldLaunch })
 	cliLoadAgentCredentials = func(context.Context, string, string) (keeperCredentials, error) {
-		t.Fatal("a misplaced debug option reached unlock")
+		t.Fatal("a refused debug option reached unlock")
 		return nil, nil
 	}
 	cliLaunchRun = func(context.Context, launch.Options) (int, error) {
-		t.Fatal("a misplaced debug option reached launch")
+		t.Fatal("a refused debug option reached launch")
 		return 1, nil
 	}
-	for _, args := range [][]string{
-		{"run", "fixture-harness", debugOption},
-		{"--vault", "unused", debugOption, "list"},
-		{"mcp", debugOption},
-		{"declarative", debugOption},
+	for _, tc := range []struct {
+		setting string
+		args    []string
+	}{
+		{"", []string{debugOption, "run", "fixture-harness"}},
+		{"1", []string{debugOption, "list"}},
+		{"true", []string{"run", "fixture-harness", debugOption}},
+		{"true", []string{"--vault", "unused", debugOption, "list"}},
+		{"true", []string{"mcp", debugOption}},
+		{"true", []string{"declarative", debugOption}},
 	} {
-		code, err := Run(context.Background(), args)
+		t.Setenv(debugmode.Switch, tc.setting)
+		code, err := Run(context.Background(), tc.args)
 		if code != 1 || err == nil || strings.Contains(err.Error(), debugValue) {
-			t.Fatalf("misplaced option was not refused safely: %v", err)
+			t.Fatalf("debug option was not refused safely: %v", err)
 		}
 	}
 }

@@ -21,12 +21,19 @@ may have leaked, replace the stored keys and passwords too.
 
 ## Use
 
+It works only when `SSJACK_DEBUG=true` (exactly that value) is set in the
+environment; otherwise ssjack refuses and starts nothing. ssjack removes the
+variable before starting anything else. The switch guards against accidental use
+only: any program that knows the password can set it too.
+
 The option must be the first argument, in the `=VALUE` form. A wrong password is
 refused like any other.
 
 ```sh
-ssjack --DANGER_ONLY_DEBUG_PASSWORD='your database password' list
+SSJACK_DEBUG=true ssjack --DANGER_ONLY_DEBUG_PASSWORD='your database password' list
 ```
+
+In PowerShell set `$env:SSJACK_DEBUG = 'true'` first.
 
 What it changes:
 
