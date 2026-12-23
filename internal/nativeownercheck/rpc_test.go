@@ -423,11 +423,12 @@ func (f *nativeJackGateway) serveGateway(w http.ResponseWriter, request *http.Re
 			break
 		}
 		var arguments struct {
-			Code      string `json:"code"`
-			Name      string `json:"name"`
-			PublicKey string `json:"public_key"`
+			InviteKey   string `json:"invite_key"`
+			InviteProof string `json:"invite_proof"`
+			Name        string `json:"name"`
+			PublicKey   string `json:"public_key"`
 		}
-		for key, target := range map[string]*string{"public_key": &arguments.PublicKey, "code": &arguments.Code, "name": &arguments.Name} {
+		for key, target := range map[string]*string{"public_key": &arguments.PublicKey, "invite_key": &arguments.InviteKey, "invite_proof": &arguments.InviteProof, "name": &arguments.Name} {
 			encoded, ok := envelope.Params.Arguments[key]
 			if !ok || json.Unmarshal(encoded, target) != nil {
 				f.rejectGateway(w)
@@ -440,8 +441,9 @@ func (f *nativeJackGateway) serveGateway(w http.ResponseWriter, request *http.Re
 			f.rejectGateway(w)
 			return
 		}
+		wantKey, wantProof, proofErr := jack.EnrollProof(expectedInvite, "native-owner-jack-audience", auth.Kid, arguments.Name, auth.TS)
 		f.mu.Lock()
-		if f.inviteUsed || arguments.Code != expectedInvite {
+		if f.inviteUsed || proofErr != nil || arguments.InviteKey != wantKey || arguments.InviteProof != wantProof || bytes.Contains(body, []byte(expectedInvite)) {
 			f.invalidRequests++
 			f.mu.Unlock()
 			clear(publicKey)

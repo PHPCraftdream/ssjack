@@ -457,7 +457,7 @@ func (m *Model) prepareJackConfirmation(f *form) error {
 	if cfg.Replace {
 		confirm = "REPLACE"
 	}
-	f.fields = []field{input("Confirmation", "Type "+confirm+" to send invite.", 16, false, "")}
+	f.fields = []field{input("Confirmation", "Type "+confirm+" to use the invite.", 16, false, "")}
 	f.focus = 0
 	return nil
 }
@@ -468,7 +468,7 @@ func jackMessage(err error, kid string) string {
 	case errors.Is(err, ownerjackflow.ErrDefinite):
 		return "MCP-JACK enrollment failed before it could be attempted; no binding was saved. Check route configuration and retry only after correction."
 	case errors.Is(err, ownerjackflow.ErrUncertain):
-		return "Enrollment outcome uncertain (KID " + kid + "). Do not retry. The invite may have reached an unverified listener: ask the gateway administrator to revoke it, check which key redeemed it (it may not be this KID) and remove that key."
+		return "Enrollment outcome uncertain (KID " + kid + "). Do not retry. Ask the gateway administrator to remove this KID if it was registered and to revoke the invite if it is still unused."
 	case errors.Is(err, ownerjackflow.ErrBindingChanged):
 		return "Binding changed after enrollment (KID " + kid + "); ask the gateway administrator to remove the orphan key. Do not retry enrollment."
 	case errors.Is(err, ownerjackflow.ErrAdminMismatch):

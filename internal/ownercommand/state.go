@@ -31,7 +31,7 @@ func (e SafeKIDError) Error() string {
 	if e.Cancelled {
 		return "owner command cancelled after enrollment (KID " + kid + "); no automatic retry"
 	}
-	return "owner command failed or remains incomplete (KID " + kid + "); inspect persistence and pending recovery before retrying; if enrollment was attempted, revoke the invite and check which key redeemed it"
+	return "owner command failed or remains incomplete (KID " + kid + "); inspect persistence and pending recovery before retrying; if enrollment was attempted, ask the gateway administrator to remove this KID if it was registered and to revoke the invite if it is still unused"
 }
 
 func (e SafeKIDError) Is(target error) bool {

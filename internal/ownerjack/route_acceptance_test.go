@@ -24,23 +24,25 @@ import (
 )
 
 type routeFixture struct {
-	listener                net.Listener
-	gatewayListener         net.Listener
-	gatewayPort             int
-	gatewayHits             atomic.Int32
-	gatewayHit              chan struct{}
-	gatewayDone             chan struct{}
-	host                    ssh.Signer
-	server                  ed25519.PrivateKey
-	serverPub               ed25519.PublicKey
-	mode                    string
-	mu                      sync.Mutex
-	requests, opens         int
-	destination, tool, code string
-	done                    chan struct{}
-	closed                  chan struct{}
-	tunnelClosed            chan struct{}
-	requestReceived         chan struct{}
+	listener               net.Listener
+	gatewayListener        net.Listener
+	gatewayPort            int
+	gatewayHits            atomic.Int32
+	gatewayHit             chan struct{}
+	gatewayDone            chan struct{}
+	host                   ssh.Signer
+	server                 ed25519.PrivateKey
+	serverPub              ed25519.PublicKey
+	mode                   string
+	sdk                    http.Handler
+	mu                     sync.Mutex
+	requests, opens        int
+	destination, tool      string
+	provedInvite, sentCode bool
+	done                   chan struct{}
+	closed                 chan struct{}
+	tunnelClosed           chan struct{}
+	requestReceived        chan struct{}
 }
 
 func newRouteFixture(t *testing.T, mode string) *routeFixture {
@@ -157,9 +159,23 @@ func (f *routeFixture) serve() {
 		go f.handle(channel)
 	}
 }
+
+// useSDK replaces the scripted gateway with a real handler.
+func (f *routeFixture) useSDK(handler http.Handler) {
+	f.mu.Lock()
+	f.sdk = handler
+	f.mu.Unlock()
+}
 func (f *routeFixture) handle(ch ssh.Channel) {
 	defer ch.Close()
 	defer func() { close(f.closed) }()
+	f.mu.Lock()
+	sdk := f.sdk
+	f.mu.Unlock()
+	if sdk != nil {
+		serveOnce(sdk, ch)
+		return
+	}
 	br := bufio.NewReader(ch)
 	req, err := http.ReadRequest(br)
 	if err != nil {
@@ -200,9 +216,14 @@ func (f *routeFixture) handle(ch ssh.Channel) {
 	args, _ := params["arguments"].(map[string]any)
 	pubText, _ := args["public_key"].(string)
 	toolName, _ := params["name"].(string)
-	inviteCode, _ := args["code"].(string)
+	inviteKey, _ := args["invite_key"].(string)
+	inviteProof, _ := args["invite_proof"].(string)
+	enrolledName, _ := args["name"].(string)
+	wantKey, wantProof, _ := jack.EnrollProof(routeInvite, "ownerjack-test", auth.Kid, enrolledName, auth.TS)
 	f.mu.Lock()
-	f.tool, f.code = toolName, inviteCode
+	f.tool = toolName
+	f.provedInvite = inviteKey == wantKey && inviteProof == wantProof
+	f.sentCode = bytes.Contains(body, []byte(routeInvite))
 	f.mu.Unlock()
 	newPub, err := base64.RawURLEncoding.DecodeString(pubText)
 	if err != nil {
@@ -253,10 +274,13 @@ func (p routeProvider) AgentSSH(context.Context, string, string) (*ssh.ClientCon
 	}
 	return &ssh.ClientConfig{User: "test", Auth: []ssh.AuthMethod{sshauth.Password([]byte("pass"))}}, address, []ssh.PublicKey{p.pin}, nil
 }
+
+var routeInvite = base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
+
 func runRoute(t *testing.T, f *routeFixture, provider routeProvider, ctx context.Context, suppliedPin []byte) (Result, error, []byte, []byte, []byte) {
 	t.Helper()
 	seed := bytes.Repeat([]byte{7}, ed25519.SeedSize)
-	invite := []byte(base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)))
+	invite := []byte(routeInvite)
 	serverKey := append([]byte(nil), suppliedPin...)
 	result, err := Enroll(ctx, provider, EnrollmentConfig{GatewayPort: provider.gatewayPort, Audience: "ownerjack-test", Name: "alice", Invite: invite, Seed: seed, ServerKey: serverKey, SSHServerID: "server", SSHAccount: "account", Timeout: 5 * time.Second})
 	return result, err, append([]byte(nil), seed...), append([]byte(nil), invite...), append([]byte(nil), serverKey...)
@@ -272,10 +296,10 @@ func TestEnrollmentInProcessSSHRoute(t *testing.T) {
 			result, err, seed, invite, serverKey := runRoute(t, f, provider, context.Background(), f.serverPub)
 			if tc.wantErr == nil {
 				f.mu.Lock()
-				destination, tool, code := f.destination, f.tool, f.code
+				destination, tool, proved, sentCode := f.destination, f.tool, f.provedInvite, f.sentCode
 				f.mu.Unlock()
-				if destination != net.JoinHostPort("127.0.0.1", strconv.Itoa(f.gatewayPort)) || tool != "jack.enroll" || code != base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)) || !result.Admin {
-					t.Fatal("enrollment did not reach the fixed target with the invite and the admin flag")
+				if destination != net.JoinHostPort("127.0.0.1", strconv.Itoa(f.gatewayPort)) || tool != "jack.enroll" || !proved || sentCode || !result.Admin {
+					t.Fatal("enrollment did not reach the fixed target with a proof of the invite, without its code, and the admin flag")
 				}
 				if err != nil || result.KID == "" || result.Name != "alice" {
 					t.Fatalf("result=%+v err=%v", result, err)
