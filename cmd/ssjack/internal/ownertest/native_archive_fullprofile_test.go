@@ -28,6 +28,7 @@ import (
 	"github.com/ktav-lang/golang/pure"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/credimport"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreanchorcore"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreanchorreply"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreanchorrequest"
@@ -35,6 +36,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/appstoreentry"
 	"github.com/PHPCraftdream/ssjack/internal/appstorefile"
 	"github.com/PHPCraftdream/ssjack/internal/appstoreheader"
+	"github.com/PHPCraftdream/ssjack/internal/credentialimport"
 	"github.com/PHPCraftdream/ssjack/internal/flakediag"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerarchive"
@@ -43,6 +45,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/ownerlocal"
 	"github.com/PHPCraftdream/ssjack/internal/ownerterminal"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
+	"github.com/PHPCraftdream/ssjack/internal/wire"
 )
 
 const nativeArchiveMaster = "synthetic native archive installation password"
@@ -393,6 +396,62 @@ func nativeArchiveCheckpoint(t *testing.T, trace *nativeTerminalTrace, stage, fa
 
 func nativeArchiveApply(value string) []byte {
 	return append([]byte(value), '\t', '\r')
+}
+
+// The import tools of the model work on a real database with a linked store.
+func TestVaultCredentialImportFullProfile(t *testing.T) {
+	flakediag.Begin(t)
+	if os.Getenv("SSJACK_TEST_FULL_KDF") != "1" {
+		t.Skip("production credential import acceptance is CI-only")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	store, id := nativeArchiveInstallation(t, ctx)
+	control, database, _ := nativeArchiveDatabase(t, ctx, store, id, true)
+	importer := credimport.NewFor(control)
+	const value = "synthetic imported application value"
+	const password = "synthetic imported SSH password"
+	file := func(name, text string) string {
+		path := filepath.Join(t.TempDir(), name)
+		nativeArchiveMust(t, os.WriteFile(path, []byte(text+"\n"), 0o600))
+		return path
+	}
+	run := func(operation string, input any) {
+		t.Helper()
+		data, err := wire.Encode(input)
+		nativeArchiveMust(t, err)
+		reply, handled := importer.Handle(ctx, wire.Request{Operation: operation, Data: data})
+		if !handled || !reply.OK || strings.Contains(reply.Data, "synthetic") {
+			t.Fatalf("%s: handled=%t ok=%t error=%q", operation, handled, reply.OK, reply.Error)
+		}
+	}
+	run(credentialimport.OpSSH, credentialimport.SSHInput{Server: "archive-source", Account: "imported", Login: "imported", PasswordFile: file("password", password)})
+	run(credentialimport.OpSecret, credentialimport.SecretInput{Name: "imported-value", File: file("value", value)})
+	run(credentialimport.OpSecret, credentialimport.SecretInput{Name: "imported-value", File: file("value", value), Server: "archive-source"})
+	metadata, err := control.Backend().Metadata()
+	nativeArchiveMust(t, err)
+	found := 0
+	for _, secret := range metadata.Secrets {
+		if secret.Name == "imported-value" {
+			found++
+		}
+	}
+	if status := control.Backend().Status(); found != 2 || status.Pending || status.Err != nil || status.Database.Pending || status.Database.Err != nil {
+		t.Fatalf("secrets=%d status=%+v", found, status)
+	}
+	nativeArchiveMust(t, control.Close(ctx))
+	if ciphertext := importBytes(t, database); bytes.Contains(ciphertext, []byte(value)) || bytes.Contains(ciphertext, []byte(password)) {
+		t.Fatal("an imported value is readable in the database file")
+	}
+	loaded, err := vault.Load(database, []byte(nativeArchivePassword))
+	nativeArchiveMust(t, err)
+	defer loaded.Close()
+	server, err := loaded.ServerID("archive-source")
+	nativeArchiveMust(t, err)
+	profile, err := loaded.AccountProfile(server, "imported")
+	if err != nil || string(loaded.Targets[profile].Password) != password || loaded.Targets[profile].Usage != "agent" {
+		t.Fatal("the imported SSH account was not saved")
+	}
 }
 
 func TestVaultOwnerArchiveFullProfile(t *testing.T) {

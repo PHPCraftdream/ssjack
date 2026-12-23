@@ -159,6 +159,24 @@ ssjack jack call --server pc --account agent --tool pc_process_logs --args '{"na
 
 An answer that does not arrive is reported as unknown and nothing is repeated. `key-rotate` then asks the server with both keys and keeps the one it knows. The key file given to `import` is unencrypted and is not deleted.
 
+## Import by the model
+
+`ssjack --allow-credential-import run HARNESS` lets the model add credentials to the database during that session. Without the option the tools are neither offered nor accepted.
+
+| MCP tool | Adds | Source |
+| --- | --- | --- |
+| `credential_import_jack` | A key of a remote mcp-jack server | Client credential, private envelope or raw seed file; a direct connection is checked with the server first |
+| `credential_import_ssh` | An SSH account, and its server when it is new | Private key file (with an optional passphrase file) or password file; a new server also needs its address and public host key |
+| `credential_import_secret` | A global secret or a secret of one server | Text file of at most 16 KiB; needs an application store linked to the database |
+
+- The model passes a file name. The keeper reads the file, and the answer contains only names, key ids and public fingerprints.
+- An import only adds. Stored entries are never replaced, removed, shown or used, and SSH accounts are always stored for agents only.
+- A new entry has no effect on the running session. You choose it when you start the next one. The model picked its address and host key, so compare them with a trusted source first.
+- A key for a server behind an SSH tunnel is stored without a check: the model must not use an SSH account that you did not give to the session.
+- The source file stays where it is. A harness that can read files can read it too; delete it after the import.
+
+The option also starts a session in a database that has no connection yet, so the first credential can come from the model.
+
 ## MCP-JACK binding enrollment
 
 Binding enrollment runs only from the trusted owner terminal. Select a remote MCP account, an agent-eligible SSH route, audience and gateway port, then manually pin the server's Ed25519 public key. The hidden invite is used for one enrollment attempt; the owner generates a fresh signing seed locally and verifies the returned KID, name and asserted admin status before binding data can be saved. Confirm the displayed account, audience, server-key fingerprint and trust warning before continuing. If saving fails, press R to retry the save only: it reuses the RAM-only binding, first reads the current binding back to learn whether the earlier attempt was applied, and never reruns enrollment or repeats an applied change. While a verified enrollment is unsaved, only R (retry save) and A (abandon) are accepted; abandoning, cancelling or exiting clears the secrets and reports the KID. The gateway administrator may need to remove an orphan key. Uncertain outcomes are not retried automatically. The invite code is never sent: the request carries a proof that works only for this new key, audience, name and time. After an uncertain outcome ask the gateway administrator to remove the reported KID if it was registered and to revoke the invite if it is still unused. Replacement and removal capture the binding token shown when their trusted-terminal confirmation opens, require typing REPLACE or REMOVE respectively, and refuse if the binding changed since the token was captured. These actions share the owner-menu lifecycle and are available through both menu and command; a command never supplies confirmation or binding data. Success requires a flush and a confirmed saved revision.

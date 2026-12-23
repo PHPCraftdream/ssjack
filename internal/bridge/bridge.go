@@ -50,6 +50,11 @@ func NewRegistryForDescriptorWithConfirm(client *broker.Client, descriptor broke
 	return tooltext.NewRegistryForDescriptorWithConfirm(client, descriptor, confirmMgr)
 }
 
+// AddCredentialImport registers the credential import tools.
+func AddCredentialImport(server *mcp.Server, client *broker.Client) {
+	tooltext.AddCredentialImport(server, client)
+}
+
 // ParseResult is the reference reader of the text contract: it fills out from
 // the text of a tool result; see tooltext.ParseResult.
 func ParseResult(text string, out any) error {

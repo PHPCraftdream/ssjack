@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/PHPCraftdream/ssjack/internal/broker"
+	"github.com/PHPCraftdream/ssjack/internal/credentialimport"
 	"github.com/PHPCraftdream/ssjack/internal/remote"
 	"github.com/PHPCraftdream/ssjack/internal/transfer"
 	"github.com/PHPCraftdream/ssjack/internal/wire"
@@ -307,5 +308,91 @@ func TestAbandonedWaitingCallKeepsTheKeeperSession(t *testing.T) {
 	case <-keeper.Done():
 		t.Fatal("an abandoned waiting call ended the keeper session")
 	default:
+	}
+}
+
+func TestCredentialImportToolsPassFileNames(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	auth := wire.Auth{Version: 2, Session: strings.Repeat("7", 64), Token: strings.Repeat("8", 64)}
+	var seen []wire.Request
+	keeper, err := broker.Listen(ctx, auth.Session, auth.Token, time.Minute, func(_ context.Context, request wire.Request) wire.Reply {
+		seen = append(seen, request)
+		if request.Operation == credentialimport.OpSecret {
+			return wire.Reply{Error: "refused by the keeper"}
+		}
+		return broker.Result(credentialimport.Output{Stored: request.Operation, Detail: "public"}, nil)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keeper.Close()
+	connection, err := broker.Connect(ctx, keeper.Endpoint(), keeper.Pin(), auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	for _, enabled := range []bool{false, true} {
+		server := NewServer(connection)
+		if enabled {
+			AddCredentialImport(server, connection)
+		}
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		serverSession, err := server.Connect(ctx, serverTransport, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "dev"}, nil).Connect(ctx, clientTransport, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := session.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		offered := 0
+		for _, tool := range list.Tools {
+			if strings.HasPrefix(tool.Name, "credential_import_") {
+				offered++
+			}
+		}
+		if want := map[bool]int{true: 3}[enabled]; offered != want {
+			t.Fatalf("enabled=%t: %d import tools", enabled, offered)
+		}
+		if enabled {
+			for name, arguments := range map[string]map[string]any{
+				credentialimport.OpJack:   {"server": "pc", "account": "agent", "key_file": `C:\keys\a b`},
+				credentialimport.OpSSH:    {"server": "box", "account": "a", "login": "a", "key_file": "/keys/a", "host_key": "ssh-ed25519 AAAA \n"},
+				credentialimport.OpSecret: {"name": "token", "file": "/keys/token"},
+			} {
+				result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: arguments})
+				if err != nil {
+					t.Fatal(err)
+				}
+				text, err := ResultText(result)
+				want := "Stored " + name + "\npublic"
+				if name == credentialimport.OpSecret {
+					want = "refused by the keeper"
+				}
+				if err != nil || text != want || result.IsError != (name == credentialimport.OpSecret) {
+					t.Fatalf("%s: %q, %v", name, text, err)
+				}
+			}
+			// A value has no field to go into.
+			if result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: credentialimport.OpSecret, Arguments: map[string]any{"name": "token", "file": "f", "value": "x"}}); err == nil && !result.IsError {
+				t.Fatal("a value was accepted in a call")
+			}
+		}
+		_ = session.Close()
+		_ = serverSession.Close()
+	}
+	var input credentialimport.JackInput
+	if len(seen) != 3 {
+		t.Fatalf("%d requests reached the keeper", len(seen))
+	}
+	for _, request := range seen {
+		if request.Operation == credentialimport.OpJack && (wire.Decode(request.Data, &input) != nil || input.KeyFile != `C:\keys\a b`) {
+			t.Fatalf("path changed on the way: %+v", input)
+		}
 	}
 }

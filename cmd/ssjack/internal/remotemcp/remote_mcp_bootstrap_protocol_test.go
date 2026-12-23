@@ -913,7 +913,7 @@ func resolveConfirmManagerScenario(t *testing.T, enabled, callError bool) (*brid
 		t.Fatal("could not connect synthetic keeper")
 	}
 	t.Cleanup(func() { client.Close() })
-	got := resolveConfirmManager(ctx, client, broker.Descriptor{Mode: broker.ModeFull}, nil)
+	got, _ := resolveSessionConfig(ctx, client, broker.Descriptor{Mode: broker.ModeFull}, nil)
 	operationSnapshot := func() []string {
 		operationsMu.Lock()
 		defer operationsMu.Unlock()

@@ -1,6 +1,7 @@
 package jackcmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/ownercontrol"
 	"github.com/PHPCraftdream/ssjack/internal/ownerjack"
 	"github.com/PHPCraftdream/ssjack/internal/ownertui"
+	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
 
 // owner is the part of ownercontrol.Control the commands use.
@@ -27,6 +29,51 @@ type owner interface {
 	Backend() ownertui.Backend
 	JackProvider(revision uint64) ownerjack.SSHProvider
 	JackSignerAt(ctx context.Context, revision uint64, accountID string) (*mcpdirectory.JackSigner, error)
+}
+
+// Owner is an open owner database.
+type Owner = owner
+
+// State reads one saved revision of the owner's metadata.
+func State(ctx context.Context, o Owner) (vault.DirectoryMetadata, uint64, error) {
+	state, err := (&session{ctx: ctx, owner: o}).read()
+	return state.DirectoryMetadata, state.revision, err
+}
+
+// Import stores an existing key for a new account, like "jack import --create".
+// Empty options are left out. A key that goes through SSH is not checked with
+// the server, because the caller may not be allowed to use that SSH account.
+func Import(ctx context.Context, o Owner, server, account string, options map[string]string) (kid string, checked bool, err error) {
+	args := []string{"import", "--create"}
+	for name, value := range options {
+		if value != "" {
+			args = append(args, "--"+name, value)
+		}
+	}
+	r, err := parse(args, server, account)
+	if err != nil {
+		return "", false, errors.New("the names or options are invalid")
+	}
+	if checked = !r.has("ssh-server"); !checked {
+		r.values["no-check"] = "true"
+	}
+	var out bytes.Buffer
+	s := &session{ctx: ctx, owner: o, request: r, out: &out, notes: io.Discard}
+	state, err := s.read()
+	if err != nil {
+		return "", false, err
+	}
+	if _, err := state.account(server, account); err == nil {
+		return "", false, errors.New("this account exists already; it is never changed")
+	}
+	if err := s.store(); err != nil {
+		return "", false, err
+	}
+	var result struct {
+		KID string `json:"kid"`
+	}
+	err = json.Unmarshal(out.Bytes(), &result)
+	return result.KID, checked, err
 }
 
 // Run executes one command. It asks for the database password; results are

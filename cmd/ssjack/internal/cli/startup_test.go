@@ -410,6 +410,11 @@ func captureStartupRun(t *testing.T, call func() (int, error)) (int, error, stri
 	}
 }
 
+// withAccount is a real session that has one SSH account.
+type withAccount struct{ *agent.Credentials }
+
+func (withAccount) Targets() []string { return []string{"main"} }
+
 type ownerCloseFunc func(context.Context) error
 
 func (f ownerCloseFunc) Close(ctx context.Context) error { return f(ctx) }
@@ -437,7 +442,7 @@ func TestKeeperClosesRetainedOwnerAfterHarnessAndReportsFailure(t *testing.T) {
 			})
 			cliLoadAgentCredentials = func(context.Context, string, string) (keeperCredentials, error) {
 				events = append(events, "load")
-				return agent.NewOwnerCredentials(owner), nil
+				return withAccount{agent.NewOwnerCredentials(owner)}, nil
 			}
 			cliLaunchRun = func(context.Context, launch.Options) (int, error) {
 				events = append(events, "harness-return")

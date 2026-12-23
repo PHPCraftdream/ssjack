@@ -139,6 +139,7 @@ func runWithStartupPassword(ctx context.Context, args []string) (code int, resul
 	flags.Var(&appRouteFlags, "app-route-for", "Owner-supplied per-app route override APP=incus:CONTAINER:USER for this invocation (repeatable, full mode)")
 	appRoute := flags.String("app-route", "", "Fixed Incus route incus:CONTAINER:USER for registered applications")
 	confirmElicitation := flags.Bool("confirm-elicitation", false, "Ask a form-capable MCP client to confirm overwrite transfers and non-observational app_exec before they start (full mode)")
+	credentialImport := flags.Bool("allow-credential-import", false, "Let the harness add mcp-jack keys, SSH accounts and secrets from files to the database (full mode)")
 	var transferRootSpecs transfercmd.RootFlags
 	flags.Var(&transferRootSpecs, "transfer-root", "Register a transfer root as [NAME=]DIR (repeatable, full mode)")
 	transferMaxBytes := flags.Int64("transfer-max-bytes", transfercore.DefaultLimits().MaxBytes, "Maximum total bytes per transfer (full mode)")
@@ -217,6 +218,9 @@ func runWithStartupPassword(ctx context.Context, args []string) (code int, resul
 	}
 	if confirmElicitationSupplied && *modeFlag != string(broker.ModeFull) {
 		return 1, errors.New("--confirm-elicitation is only available in full mode")
+	}
+	if *credentialImport && (*modeFlag != string(broker.ModeFull) || len(command) < 2 || command[0] != "run") {
+		return 1, errors.New("--allow-credential-import is only available for a full-mode run HARNESS")
 	}
 	selectorProfile, named, selectionErr := startupSelection(flags, profile, *server, *account)
 	if selectionErr != nil {
@@ -329,6 +333,7 @@ func runWithStartupPassword(ctx context.Context, args []string) (code int, resul
 			transferMaxBytes:   *transferMaxBytes,
 			transferMaxEntries: *transferMaxEntries,
 			confirmElicitation: *confirmElicitation,
+			credentialImport:   *credentialImport,
 			noOutputFilter:     *noOutputFilter,
 			named:              named,
 			noSSH:              *noSSH,

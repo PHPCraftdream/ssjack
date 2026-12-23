@@ -62,7 +62,9 @@ increment the account revision even when the primary credential is kept.
 Credential header edits explicitly replace or clear one canonical header; they
 preserve unrelated headers and the primary credential. Server removal removes its
 accounts and prunes remembered bindings. Account/server removal requires `REMOVE`.
-These mutations are private owner operations, not model-accessible tools. They do
+These mutations are private owner operations, not model-accessible tools; the only
+exception is adding credentials with `--allow-credential-import`, see
+[owner commands](OWNER-CLI.md). They do
 not perform network requests or change active sessions. The **Remote MCP servers**
 owner-menu page and `owner *-mcp-*` commands use the same form descriptors and typed
 dispatcher. Server/account names in these commands select the MCP directory, never

@@ -22,6 +22,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/mcpchannel"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
+	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
 	"github.com/PHPCraftdream/ssjack/internal/remote"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 	"github.com/PHPCraftdream/ssjack/internal/wire"
@@ -258,14 +259,22 @@ func TestPrepareMCPBootstrapOutputInstallsUnionAndRejectsRepeatOrChangedKnownGua
 }
 
 type stubKeeperCredentials struct {
-	runner  remote.Runner
-	guard   remote.GuardProvider
-	targets []string
+	runner   remote.Runner
+	guard    remote.GuardProvider
+	targets  []string
+	database *ownerdb.Manager
 }
 
 func (s *stubKeeperCredentials) Guard() remote.GuardProvider { return s.guard }
 
-func (s *stubKeeperCredentials) Targets() []string { return s.targets }
+// Targets is one account unless a test sets the list; an empty list is a
+// session without SSH.
+func (s *stubKeeperCredentials) Targets() []string {
+	if s.targets == nil {
+		return []string{"main"}
+	}
+	return s.targets
+}
 
 func (s *stubKeeperCredentials) Stream() remote.StreamRunner { return nil }
 
@@ -280,6 +289,8 @@ func (s *stubKeeperCredentials) Manager(ctx context.Context, targets []string, g
 }
 
 func (s *stubKeeperCredentials) Finish(*int, *error) {}
+
+func (s *stubKeeperCredentials) OwnerDatabase() *ownerdb.Manager { return s.database }
 
 func (s *stubKeeperCredentials) ApplicationApprovals() ([]vault.Approval, error) { return nil, nil }
 
@@ -433,18 +444,20 @@ func TestSessionWithoutSSH(t *testing.T) {
 	oldLoad, oldLaunch := cliLoadAgentCredentials, cliLaunchRun
 	t.Cleanup(func() { cliLoadAgentCredentials, cliLaunchRun = oldLoad, oldLaunch })
 	refused := errors.New("synthetic stop")
-	var selection string
+	var selection, offered string
 	var targets []string
+	var database *ownerdb.Manager
 	cliLoadAgentCredentials = func(_ context.Context, _, name string) (keeperCredentials, error) {
 		selection = name
 		if targets == nil {
 			return nil, refused
 		}
-		return &stubKeeperCredentials{targets: targets}, nil
+		return &stubKeeperCredentials{targets: targets, database: database}, nil
 	}
 	launched := false
 	cliLaunchRun = func(ctx context.Context, options launch.Options) (int, error) {
 		launched = true
+		offered = options.Handler(ctx, wire.Request{Operation: "confirm_config", Data: "{}"}).Data
 		if reply := options.Handler(ctx, wire.Request{Operation: "targets", Data: "{}"}); !reply.OK || strings.Contains(reply.Data, "main") {
 			t.Fatalf("targets: %+v", reply)
 		}
@@ -481,12 +494,28 @@ func TestSessionWithoutSSH(t *testing.T) {
 		}
 	}
 	targets = []string{}
-	if code, err := Run(t.Context(), []string{"run", "synthetic"}); code != 0 || err != nil || !launched {
+	if _, err := Run(t.Context(), []string{"run", "synthetic"}); !errors.Is(err, errNothingToUse) || launched {
+		t.Fatalf("a session with nothing to use: %v", err)
+	}
+	importing := []string{"--allow-credential-import", "run", "synthetic"}
+	if _, err := Run(t.Context(), importing); err == nil || !strings.Contains(err.Error(), "directory database") || launched {
+		t.Fatalf("import without a directory database: %v", err)
+	}
+	database = &ownerdb.Manager{}
+	if code, err := Run(t.Context(), importing); code != 0 || err != nil || !launched {
 		t.Fatalf("session without SSH: code %d, error %v", code, err)
+	}
+	if !strings.Contains(offered, "credential_import: true") || offered == "" {
+		t.Fatalf("the bridge is not told about the import: %s", offered)
+	}
+	for _, args := range [][]string{{"--allow-credential-import", "ssh"}, {"--allow-credential-import", "synthetic"}, {"--allow-credential-import", "--mode", "declarative", "run", "synthetic"}} {
+		if _, err := Run(t.Context(), args); err == nil || !strings.Contains(err.Error(), "--allow-credential-import is only") {
+			t.Fatalf("%q: %v", args, err)
+		}
 	}
 	// The database decides after unlock, so these flags are refused there too.
 	launched = false
-	if _, err := Run(t.Context(), []string{"--transfer-root", t.TempDir(), "run", "synthetic"}); !errors.Is(err, errSSHOnly) || launched {
+	if _, err := Run(t.Context(), append([]string{"--transfer-root", t.TempDir()}, importing...)); !errors.Is(err, errSSHOnly) || launched {
 		t.Fatalf("transfer root without SSH: %v", err)
 	}
 }

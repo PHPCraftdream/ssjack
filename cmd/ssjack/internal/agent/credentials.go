@@ -105,6 +105,12 @@ func (credentials *Credentials) ApplicationApprovals() ([]vault.Approval, error)
 	return metadata.Approvals, nil
 }
 
+// OwnerDatabase returns the open directory database, or nil for a legacy one.
+func (credentials *Credentials) OwnerDatabase() *ownerdb.Manager {
+	manager, _ := credentials.owner.(*ownerdb.Manager)
+	return manager
+}
+
 // SetService records the started owner service for the text owner path.
 func (credentials *Credentials) SetService(service OwnerService) { credentials.service = service }
 
@@ -193,8 +199,8 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 	noSSH := name == NoSSH || name == "" && v.Version == 2 && len(v.Targets) == 0
 	selected := mcpdirectory.NoSSH
 	if noSSH {
-		if v.Version != 2 || v.RemoteMCP == nil {
-			return nil, errors.New("a session without SSH needs a remote MCP connection in the database; add one with ssjack jack or --interactive")
+		if v.Version != 2 {
+			return nil, errors.New("a session without SSH needs a directory database")
 		}
 		credentials.runner, credentials.stream = refuseSSH, refuseSSHStream
 	} else {
@@ -246,9 +252,6 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 			choice, confirmed = model.Result()
 			if !confirmed || choice.Profile != selected || choice.Revision != 0 {
 				return nil, errors.New("remote MCP selection cancelled; no database changes were made")
-			}
-			if noSSH && len(choice.Bindings) == 0 {
-				return nil, errors.New("a session without SSH needs at least one selected MCP connection; no database changes were made")
 			}
 			if len(choice.Bindings) != 0 {
 				capture, err = v.RemoteMCPCapture(ctx, path, originDigest, selected, choice.Bindings)

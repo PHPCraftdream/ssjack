@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/agent"
+	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/credimport"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/discover"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/launchguard"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/routes"
@@ -20,6 +21,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/enrollment"
 	"github.com/PHPCraftdream/ssjack/internal/launch"
 	"github.com/PHPCraftdream/ssjack/internal/mcpbridge"
+	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
 	"github.com/PHPCraftdream/ssjack/internal/remote"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 	"github.com/PHPCraftdream/ssjack/internal/wire"
@@ -36,6 +38,7 @@ type keeperCredentials interface {
 	Manager(ctx context.Context, targets []string, guard remote.GuardProvider, noOutputFilter bool) *remote.Manager
 	Finish(code *int, result *error)
 	ApplicationApprovals() ([]vault.Approval, error)
+	OwnerDatabase() *ownerdb.Manager
 }
 
 // loadKeeperCredentials adapts agent.Load to the keeper interface, normalizing
@@ -51,6 +54,8 @@ func loadKeeperCredentials(ctx context.Context, path, profile string) (keeperCre
 
 var errSSHOnly = errors.New("--app, --app-route, --app-route-for and --transfer-root need an SSH account")
 
+var errNothingToUse = errors.New("a session without SSH needs a selected remote MCP connection; add one with ssjack jack or --interactive, or start with --allow-credential-import")
+
 type fullModeOptions struct {
 	vaultPath, profile    string
 	appRoute              string
@@ -63,6 +68,7 @@ type fullModeOptions struct {
 	noSSH                 bool // start with remote MCP connections only
 	defaultProfile        bool // the owner named no SSH account
 	confirmElicitation    bool
+	credentialImport      bool // the model may add credentials from files
 	ttl                   time.Duration
 }
 
@@ -71,6 +77,7 @@ type fullModeOptions struct {
 // tool arguments and agent-writable files can never set it.
 type confirmConfigOutput struct {
 	ConfirmElicitation bool `json:"confirm_elicitation"`
+	CredentialImport   bool `json:"credential_import"`
 }
 
 type fullModeSession struct {
@@ -117,6 +124,9 @@ func startFullMode(ctx context.Context, opts fullModeOptions) (fullModeSession, 
 		return session, cleanup, errors.New("credential session is unavailable")
 	}
 	noSSH := len(credentials.Targets()) == 0
+	if noSSH && credentials.Bridge() == nil && !opts.credentialImport {
+		return session, cleanup, errNothingToUse
+	}
 	if noSSH && (applicationOptions != nil || len(opts.transferRoots) != 0) {
 		return session, cleanup, errSSHOnly
 	}
@@ -204,9 +214,21 @@ func startFullMode(ctx context.Context, opts fullModeOptions) (fullModeSession, 
 		return session, cleanup, err
 	}
 	cleanups = append(cleanups, func(*int, *error) { transferManager.Close() })
+	var importer *credimport.Importer
+	if opts.credentialImport {
+		database := credentials.OwnerDatabase()
+		if database == nil {
+			return session, cleanup, errors.New("--allow-credential-import requires a directory database")
+		}
+		importer = credimport.New(database)
+		fmt.Fprintln(os.Stderr, "The harness may add credentials from files to the database in this session. It cannot read, change or use them.")
+	}
 	session.handler = func(ctx context.Context, request wire.Request) wire.Reply {
 		if request.Operation == "confirm_config" {
-			return broker.Result(confirmConfigOutput{ConfirmElicitation: opts.confirmElicitation}, nil)
+			return broker.Result(confirmConfigOutput{ConfirmElicitation: opts.confirmElicitation, CredentialImport: importer != nil}, nil)
+		}
+		if reply, handled := importer.Handle(ctx, request); handled {
+			return reply
 		}
 		if reply, handled := applicationManager.Handle(ctx, request); handled {
 			return reply

@@ -14,6 +14,7 @@ import (
 	tasks "github.com/PHPCraftdream/ssjack/internal/bridge/internal/tasks"
 	"github.com/PHPCraftdream/ssjack/internal/broker"
 	"github.com/PHPCraftdream/ssjack/internal/buildinfo"
+	"github.com/PHPCraftdream/ssjack/internal/credentialimport"
 	"github.com/PHPCraftdream/ssjack/internal/declarativeslice"
 	"github.com/PHPCraftdream/ssjack/internal/jobwait"
 	"github.com/PHPCraftdream/ssjack/internal/remote"
@@ -328,4 +329,30 @@ func (transferTaskTools) StatusText(out transfer.StatusOutput) string {
 func (transferTaskTools) StatusLine(out transfer.StatusOutput) string { return transferStatusLine(out) }
 func (transferTaskTools) CancelledText(jobID string) string {
 	return renderTransferCancelled(jobID, true)
+}
+
+// AddCredentialImport registers the tools that add credentials to the owner
+// database. The keeper refuses them unless the owner enabled the import.
+func AddCredentialImport(server *mcp.Server, client *broker.Client) {
+	const rules = " The value stays in the file and in the encrypted database: name the file, do not read it and never put its content into a call. Nothing stored is replaced, shown or used in this session; the owner selects the new entry when starting the next one. The file is not deleted. Returns plain text: 'Stored <entry>' and a detail line."
+	addTextTool(server, &mcp.Tool{Name: credentialimport.OpJack, Description: "Store the key of a remote mcp-jack server from a file. A client credential needs only server, account and key_file. A direct connection is checked with the server before the key is stored." + rules},
+		importTool[credentialimport.JackInput](client, credentialimport.OpJack))
+	addTextTool(server, &mcp.Tool{Name: credentialimport.OpSSH, Description: "Store an SSH account for agents: a private key or a password from a file. A new server also needs address and host_key." + rules},
+		importTool[credentialimport.SSHInput](client, credentialimport.OpSSH))
+	addTextTool(server, &mcp.Tool{Name: credentialimport.OpSecret, Description: "Store one named secret from a text file. It requires an application store that the owner has linked to the database." + rules},
+		importTool[credentialimport.SecretInput](client, credentialimport.OpSecret))
+}
+
+func importTool[In any](client *broker.Client, operation string) func(context.Context, In) (string, error) {
+	return func(ctx context.Context, input In) (string, error) {
+		var out credentialimport.Output
+		if err := client.CallWait(ctx, operation, input, &out); err != nil {
+			return "", err
+		}
+		text := "Stored " + out.Stored
+		if out.Detail != "" {
+			text += "\n" + out.Detail
+		}
+		return text, nil
+	}
 }
