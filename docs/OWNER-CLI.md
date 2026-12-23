@@ -128,7 +128,7 @@ export form also warns that an encrypted archive opens with the database passwor
 | `user-list`, `user-get`, `user-create`, `user-set-admin`, `user-revoke` | Users of the server (administrator key, remote administration enabled) |
 | `invite-create`, `invite-list`, `invite-list-used`, `invite-revoke` | Invites; a code is written only to a new private file |
 
-A key is stored with one of two routes. `--url` connects directly: `https` to any host whose certificate this computer trusts, or `http` to a literal loopback address. `--ssh-server`, `--ssh-account` and `--port` use an SSH account for agents as a tunnel to the server's loopback port. Requests and answers are signed in both cases, and the server key is pinned with `--server-public`. A credential file already contains the address, the audience and the server key. `--create` adds the remote MCP server and account entry; its HTTPS endpoint is a placeholder that is never contacted. `--replace` changes the key or the route.
+A key is stored with one of two routes. `--url` connects directly: `https` to any host whose certificate this computer trusts, or `http` to a literal loopback address. `--ssh-server`, `--ssh-account` and `--port` use an SSH account for agents as a tunnel to the server's loopback port. Requests and answers are signed in both cases, and the server key is pinned with `--server-public`. A credential file already contains the address, the audience and the server key. `--create` adds the remote MCP server and account entry and removes it again if no key was stored; its HTTPS endpoint is a placeholder that is never contacted. `--replace` changes the key or the route.
 
 An older ssjack cannot open a database that contains a direct connection or a remembered choice of a session without SSH.
 
@@ -139,6 +139,14 @@ ssjack vault init --no-ssh
 ssjack jack import --server pc --account agent --create --key-file agent.credential
 ssjack jack enroll --server pc --account root --create --invite-file invite --admin true --url http://127.0.0.1:3000/mcp --audience process-compose --server-public server.public.json
 ssjack jack invite-create --server pc --account root --invite-file new.invite --admin false
+```
+
+When the server listens on the loopback address of another machine, use an SSH account of that machine as the tunnel. The account needs only port forwarding; the harness gets no shell unless you start the session with that account.
+
+```console
+ssjack -p box add
+ssjack jack import --server pc --account agent --create --key-file agent.credential --ssh-server box --ssh-account main
+ssjack --no-ssh run claude
 ```
 
 An answer that does not arrive is reported as unknown and nothing is repeated. `key-rotate` then asks the server with both keys and keeps the one it knows. The key file given to `import` is unencrypted and is not deleted.

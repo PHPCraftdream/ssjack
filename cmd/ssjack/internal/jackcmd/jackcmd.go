@@ -75,6 +75,9 @@ type session struct {
 	owner owner
 	request
 	out, notes io.Writer
+	// Entries that --create added in this call.
+	createdServer  string
+	createdAccount mcpdirectory.AccountMetadata
 }
 
 func (s *session) run() error {

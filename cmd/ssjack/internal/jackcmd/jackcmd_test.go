@@ -371,10 +371,17 @@ func TestImportIsCheckedBeforeItIsSaved(t *testing.T) {
 	if f.stored("guest") != "" {
 		t.Fatal("an unknown key was saved")
 	}
+	if remote := f.owner.vault.RemoteMCP; remote != nil && (len(remote.Servers) != 0 || len(remote.Accounts) != 0) {
+		t.Fatalf("a failed --create left entries: %+v", remote.Metadata())
+	}
 	before := f.gateway.Requests.Load()
 	f.run("guest", append(args, "--no-check")...)
 	if f.stored("guest") == "" || f.gateway.Requests.Load() != before {
 		t.Fatal("--no-check did not save without a request")
+	}
+	f.refuse("did not accept the key", "second", args...)
+	if remote := f.owner.vault.RemoteMCP; len(remote.Servers) != 1 || len(remote.Accounts) != 1 {
+		t.Fatalf("a failed --create changed other entries: %+v", remote.Metadata())
 	}
 
 	// Another server key at the same address must not pass as this server.

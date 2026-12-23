@@ -88,7 +88,12 @@ func (d directory) ssh(server, account string) (string, error) {
 
 // store saves a new key for the selected account: enrolled with an invite,
 // imported from a file, or generated for a later registration.
-func (s *session) store() error {
+func (s *session) store() (failure error) {
+	defer func() {
+		if failure != nil {
+			s.dropCreated()
+		}
+	}()
 	replace := s.has("replace")
 	var imported importedKey
 	var invite []byte
@@ -293,6 +298,7 @@ func (s *session) settings(state directory, imported importedKey) (mcpdirectory.
 // target returns the account the key is stored for; --create adds a missing
 // server or account entry.
 func (s *session) target(state directory) (mcpdirectory.AccountMetadata, directory, error) {
+	created := false
 	if s.has("create") {
 		serverID, _, err := ownermcp.Select(state.RemoteMCP, s.server, "", false)
 		if err != nil {
@@ -302,6 +308,7 @@ func (s *session) target(state directory) (mcpdirectory.AccountMetadata, directo
 			if serverID, _, err = ownermcp.Select(state.RemoteMCP, s.server, "", false); err != nil {
 				return mcpdirectory.AccountMetadata{}, state, err
 			}
+			s.createdServer = serverID
 		}
 		if _, err := state.account(s.server, s.account); err != nil {
 			change := owneredit.Change{Action: "add-mcp-account", ServerID: serverID,
@@ -309,10 +316,44 @@ func (s *session) target(state directory) (mcpdirectory.AccountMetadata, directo
 			if state, err = s.edit(state, change); err != nil {
 				return mcpdirectory.AccountMetadata{}, state, err
 			}
+			created = true
 		}
 	}
 	account, err := state.account(s.server, s.account)
+	if created {
+		s.createdAccount = account
+	}
 	return account, state, err
+}
+
+// dropCreated removes the entries of a failed --create: without a key they
+// would only be a useless choice in the connection selector. Entries that got
+// a key or another account meanwhile stay.
+func (s *session) dropCreated() {
+	if s.createdAccount.ID == "" && s.createdServer == "" {
+		return
+	}
+	state, err := s.read()
+	if err != nil {
+		return
+	}
+	confirmed := [][]byte{[]byte("REMOVE")}
+	if s.createdAccount.ID != "" {
+		if _, bound := state.binding(s.createdAccount.ID); bound {
+			return
+		}
+		if state, err = s.edit(state, owneredit.Change{Action: "remove-mcp-account", ServerID: s.createdAccount.ServerID, Account: s.createdAccount.ID, Fields: confirmed}); err != nil {
+			return
+		}
+	}
+	for _, account := range state.RemoteMCP.Accounts {
+		if account.ServerID == s.createdServer {
+			return
+		}
+	}
+	if s.createdServer != "" {
+		_, _ = s.edit(state, owneredit.Change{Action: "remove-mcp-server", ServerID: s.createdServer, Fields: confirmed})
+	}
 }
 
 func (s *session) edit(state directory, change owneredit.Change) (directory, error) {
