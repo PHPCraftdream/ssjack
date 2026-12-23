@@ -44,7 +44,7 @@ func (r *managerBindingRemote) Execute(ctx context.Context, command ownerpacket.
 	if err != nil {
 		return ownerdb.Snapshot{}, ownerpacket.ErrProtocol
 	}
-	binding := mcpdirectory.JackBinding{ServerID: change.ServerID, AccountName: change.AccountName, Seed: append([]byte(nil), change.Seed...), UserKID: change.UserKID, ServerKey: append([]byte(nil), change.ServerKey...), ServerKID: change.ServerKID, Audience: change.Audience, Port: change.Port, SSHServerID: change.SSHServerID, SSHAccount: change.SSHAccount, Era: change.Era}
+	binding := mcpdirectory.JackBinding{ServerID: change.ServerID, AccountName: change.AccountName, Seed: append([]byte(nil), change.Seed...), UserKID: change.UserKID, ServerKey: append([]byte(nil), change.ServerKey...), ServerKID: change.ServerKID, Audience: change.Audience, Port: change.Port, SSHServerID: change.SSHServerID, SSHAccount: change.SSHAccount, URL: change.URL, Encryption: change.Encryption, Era: change.Era}
 	defer binding.Clear()
 	if command.Operation != "jack-binding-replace" {
 		return ownerdb.Snapshot{}, ownerpacket.ErrProtocol
@@ -155,7 +155,7 @@ func TestVaultOwnerBackendRemoteBindingFullProfile(t *testing.T) {
 		}
 	}
 	fixture := makeBinding(0x31)
-	want := mcpdirectory.JackBindingMetadata{AccountID: accountID, ServerID: remoteServerID, SSHServerID: sshServerID, SSHAccount: "main", Audience: "gateway", Port: 12000, Era: "legacy", UserKID: fixture.UserKID, ServerKID: fixture.ServerKID, Revision: 1, Token: wireSummary.Token}
+	want := mcpdirectory.JackBindingMetadata{AccountID: accountID, ServerID: remoteServerID, SSHServerID: sshServerID, SSHAccount: "main", Audience: "gateway", Port: 12000, Encryption: "required", Era: "legacy", UserKID: fixture.UserKID, ServerKID: fixture.ServerKID, Revision: 1, Token: wireSummary.Token}
 	fixture.Clear()
 	if wireSummary != want {
 		t.Fatal("received summary differs from the fixture binding")
