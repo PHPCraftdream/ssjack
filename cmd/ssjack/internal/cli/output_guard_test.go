@@ -515,7 +515,7 @@ func TestSessionWithoutSSH(t *testing.T) {
 	}
 	// The database decides after unlock, so these flags are refused there too.
 	launched = false
-	if _, err := Run(t.Context(), append([]string{"--transfer-root", t.TempDir()}, importing...)); !errors.Is(err, errSSHOnly) || launched {
+	if _, err := Run(t.Context(), append([]string{"--transfer-root", realTempDir(t)}, importing...)); !errors.Is(err, errSSHOnly) || launched {
 		t.Fatalf("transfer root without SSH: %v", err)
 	}
 }

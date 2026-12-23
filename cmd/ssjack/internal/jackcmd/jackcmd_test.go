@@ -138,9 +138,23 @@ type fixture struct {
 	notes   bytes.Buffer
 }
 
+// privateDir suits the key commands of mcp-jack: they need a folder of the
+// owner alone and no links in its path.
+func privateDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err == nil {
+		err = os.Chmod(dir, 0o700)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{t: t, gateway: jackgateway.Start(t), dir: t.TempDir()}
+	f := &fixture{t: t, gateway: jackgateway.Start(t), dir: privateDir(t)}
 	v := vault.NewDirectory()
 	t.Cleanup(v.Close)
 	v.RemoteMCP = mcpdirectory.New()
