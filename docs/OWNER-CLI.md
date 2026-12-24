@@ -222,10 +222,11 @@ A secret is a key and a value in the encrypted database, next to the SSH and mcp
 
 - Nothing is inserted anywhere else: not in transferred files, application commands, human SSH sessions or calls to a remote MCP server without mcp-jack.
 - An unknown `{{WORD}}` stays as it is, because it may be a template of another program. Spaces inside the braces are not accepted.
+- An agent session uses only the secrets you [marked at its start](SESSION-CHOICE.md).
 - The model sees the keys through the tool `secret_keys`, never the values.
 - A value is text of 4 bytes to 16 KiB. All records of one database together have at most 64 KiB.
 
-What this does not protect against: a model that may run commands can make a command transform a value, for example encode or split it, and masking finds only the exact value. Give a session only the secrets it may use: bind a secret to its server where possible. In an SSH command the value is part of the remote command line, which other users of that machine may see while it runs; `printf %s '{{KEY}}' | command` keeps it out of the command's own arguments. A server that receives a value can store it: Process Compose, for example, writes it into its configuration file.
+What this does not protect against: a model that may run commands can make a command transform a value, for example encode or split it, and masking finds only the exact value. Mark only the secrets that a session needs, and bind a secret to its server where possible. In an SSH command the value is part of the remote command line, which other users of that machine may see while it runs; `printf %s '{{KEY}}' | command` keeps it out of the command's own arguments. A server that receives a value can store it: Process Compose, for example, writes it into its configuration file.
 
 A database of an earlier version may hold a secret without a value: the value was in the separate application store, which was removed. Such a secret is listed but not inserted. Set it again or delete it.
 
@@ -241,7 +242,7 @@ A database of an earlier version may hold a secret without a value: the value wa
 
 - The model passes a file name. The keeper reads the file, and the answer contains only names, key ids and public fingerprints.
 - An import only adds. Stored entries are never replaced, removed or shown, and SSH accounts are always stored for agents only.
-- A new secret can be used at once. A new key or SSH account has no effect on the running session: you choose it when you start the next one. The model picked its address and host key, so compare them with a trusted source first.
+- The importing session can use a new secret at once; later ones only if you mark it. A new key or SSH account has no effect on the running session: you choose it when you start the next one. The model picked its address and host key, so compare them with a trusted source first.
 - A key for a server behind an SSH tunnel is stored without a check: the model must not use an SSH account that you did not give to the session.
 - The source file stays where it is. A harness that can read files can read it too; delete it after the import.
 

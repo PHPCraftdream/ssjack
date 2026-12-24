@@ -399,11 +399,11 @@ func (v *Vault) SetSecret(id, name, serverID string, value []byte) (string, erro
 
 // UsableSecrets returns copies of the global values and of those of one server,
 // by name. A server's own secret wins over a global one with the same name.
-func (v *Vault) UsableSecrets(serverID string) map[string][]byte {
+func (v *Vault) UsableSecrets(serverID string, chosen map[string]bool) map[string][]byte {
 	result := make(map[string][]byte)
 	for _, scope := range []string{"", serverID} {
 		for id, value := range v.SecretValues {
-			if secret := v.Secrets[id]; secret.ServerID == scope {
+			if secret := v.Secrets[id]; secret.ServerID == scope && chosen[id] {
 				result[secret.Name] = bytes.Clone(value)
 			}
 		}

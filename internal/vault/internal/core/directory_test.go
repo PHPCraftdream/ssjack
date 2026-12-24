@@ -331,7 +331,7 @@ func TestDatabaseOfTheRemovedStoreStillOpens(t *testing.T) {
 	if !reflect.DeepEqual(loaded.Secrets, v.Secrets) || string(loaded.SecretValues[value]) != "a value" {
 		t.Fatal("a secret changed")
 	}
-	if usable := loaded.UsableSecrets(server); len(usable) != 1 || string(usable["stored"]) != "a value" {
+	if usable := loaded.UsableSecrets(server, allSecrets(loaded)); len(usable) != 1 || string(usable["stored"]) != "a value" {
 		t.Fatalf("usable secrets: %d", len(usable))
 	}
 	saved, err := Marshal(loaded)
@@ -737,4 +737,13 @@ func TestProxyCodecRejectsUnknownFieldsAndLegacyPayloads(t *testing.T) {
 			t.Fatalf("invalid proxy schema accepted: %s", mode)
 		}
 	}
+}
+
+// allSecrets chooses every secret, as an owner could for a session.
+func allSecrets(v *Vault) map[string]bool {
+	chosen := map[string]bool{}
+	for id := range v.Secrets {
+		chosen[id] = true
+	}
+	return chosen
 }

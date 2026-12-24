@@ -22,16 +22,19 @@ import (
 )
 
 type fixture struct {
-	t     *testing.T
-	owner *memowner.Owner
-	dir   string
-	i     *Importer
+	allowed []string // ids of secrets for the session
+	t       *testing.T
+	owner   *memowner.Owner
+	dir     string
+	i       *Importer
 }
 
 func newFixture(t *testing.T) *fixture {
 	owner := memowner.New()
 	t.Cleanup(func() { owner.Vault.Close() })
-	return &fixture{t: t, owner: owner, dir: t.TempDir(), i: NewFor(owner)}
+	f := &fixture{t: t, owner: owner, dir: t.TempDir()}
+	f.i = NewFor(owner, func(id string) { f.allowed = append(f.allowed, id) })
+	return f
 }
 
 func (f *fixture) file(name, text string) string {
@@ -208,8 +211,11 @@ func TestSecretsAreAddedFromFiles(t *testing.T) {
 	const value = "synthetic secret\nof two lines"
 	input := credentialimport.SecretInput{Name: "token", File: f.file("secret", value+"\n")}
 	output, failure := f.call(credentialimport.OpSecret, input)
-	if failure != "" || output.Stored != "global secret token" || !strings.Contains(output.Detail, "{{token}}") || string(f.owner.Vault.UsableSecrets("")["token"]) != value {
+	if failure != "" || output.Stored != "global secret token" || !strings.Contains(output.Detail, "{{token}}") || string(f.owner.GlobalSecrets()["token"]) != value {
 		t.Fatalf("%+v, %q", output, failure)
+	}
+	if len(f.allowed) != 1 || f.owner.Vault.Secrets[f.allowed[0]].Name != "token" {
+		t.Errorf("the session may not use the new secret: %v", f.allowed)
 	}
 	f.refuse("exists already", credentialimport.OpSecret, input)
 	for want, file := range map[string]string{"not a readable": f.dir, "not empty": f.file("empty", "\n"), "text file": f.file("binary", "\xff\xfe"), "too large": f.file("large", strings.Repeat("x", maxSecret+1))} {
@@ -219,7 +225,7 @@ func TestSecretsAreAddedFromFiles(t *testing.T) {
 	if _, failure := f.call(credentialimport.OpSSH, credentialimport.SSHInput{Server: "box", Account: "a", Login: "a", Address: "box.invalid:22", HostKey: hostKey(t), PasswordFile: input.File}); failure != "" {
 		t.Fatal(failure)
 	}
-	if output, failure := f.call(credentialimport.OpSecret, credentialimport.SecretInput{Name: "token", File: input.File, Server: "box"}); failure != "" || output.Stored != "secret token of server box" || len(f.owner.Vault.UsableSecrets("")) != 1 {
+	if output, failure := f.call(credentialimport.OpSecret, credentialimport.SecretInput{Name: "token", File: input.File, Server: "box"}); failure != "" || output.Stored != "secret token of server box" || len(f.owner.GlobalSecrets()) != 1 {
 		t.Fatalf("server secret: %+v, %q", output, failure)
 	}
 }

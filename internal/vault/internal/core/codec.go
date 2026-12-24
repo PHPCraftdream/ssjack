@@ -9,6 +9,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/internal/keyfile"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
+	"github.com/PHPCraftdream/ssjack/internal/sessionmemory"
 	"github.com/PHPCraftdream/ssjack/internal/sshproxy"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/approval"
 )
@@ -53,6 +54,9 @@ func Marshal(v *Vault) ([]byte, error) {
 		if len(v.Approvals) > 0 {
 			root["applications"] = approval.RecordMap(v.Approvals)
 		}
+		if v.LastSession != nil {
+			root["session"] = v.LastSession.Fields()
+		}
 	}
 	body, err := pure.EmitCanonical(root)
 	clearRemoteRecord(remoteRecord)
@@ -92,7 +96,7 @@ func Unmarshal(data []byte) (*Vault, error) {
 		return nil, errors.New("invalid vault Ktav")
 	}
 	root, ok := value.(map[string]any)
-	if !ok || (len(root) != 2 && len(root) != 4 && len(root) != 5 && len(root) != 6 && len(root) != 7 && len(root) != 8) || root["version"] == nil {
+	if !ok || (len(root) != 2 && len(root) != 4 && len(root) != 5 && len(root) != 6 && len(root) != 7 && len(root) != 8 && len(root) != 9) || root["version"] == nil {
 		return nil, errors.New("invalid vault fields")
 	}
 	if err := validateDirectoryFields(root); err != nil {
@@ -407,7 +411,7 @@ func rotationStringArrayValue(value any) bool {
 func validateDirectoryFields(root map[string]any) error {
 	for key := range root {
 		switch key {
-		case "version", "targets", "servers", "secrets", "remote_mcp", "rotation", "applications":
+		case "version", "targets", "servers", "secrets", "remote_mcp", "rotation", "applications", "session":
 		case "owner_store": // of an earlier version; it is dropped with the next save
 		default:
 			return errors.New("unknown vault field")
@@ -425,6 +429,11 @@ func validateDirectoryFields(root map[string]any) error {
 	}
 	if value, exists := root["applications"]; exists {
 		if err := approval.ValidateFields(value); err != nil {
+			return err
+		}
+	}
+	if value, exists := root["session"]; exists {
+		if err := sessionmemory.ValidateFields(value); err != nil {
 			return err
 		}
 	}

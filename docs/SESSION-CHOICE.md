@@ -1,0 +1,47 @@
+# What a session may use
+
+`ssjack run HARNESS` asks for the database password and then shows one list of everything the harness could get: SSH accounts, mcp-jack connections, other remote MCP connections and secrets. The harness gets the marked entries and nothing else.
+
+```text
+Choose what this session may use
+Space: choose   a: whole section   /: find   Enter: start   Esc: cancel
+
+ SSH  (1 of 3)
+> [x] box/deploy  deploy@box.example:22
+  [ ] nas/backup  backup@nas.example:22
+  [ ] web/deploy  deploy@web.example:22
+ MCP-JACK  (1 of 2)
+  [x] pc/agent  https://pc.example/mcp, encryption required
+  [ ] pc2/agent  (new)  through SSH box/deploy, port 3000, encryption optional
+ SECRETS  (1 of 40)
+  [x] DB_PASSWORD  global
+  [ ] DEPLOY_TOKEN  only for SSH box
+```
+
+| Key | Does |
+| --- | --- |
+| Up, Down, Tab, Page Up, Page Down, Home, End | Move |
+| Space | Mark or unmark the entry |
+| `a` | Mark all entries of the section, or unmark them |
+| `/` | Show only entries that contain the typed text; Esc shows all again |
+| Enter | Start with the marked entries |
+| Esc, `q`, Ctrl+C | Cancel; nothing is saved and nothing starts |
+
+## The choice is remembered
+
+- The database keeps one choice for all sessions. The next start shows it already marked and at the top of its section, so Enter is enough.
+- An entry that did not exist the last time is not marked and says `(new)`.
+- A changed connection has to be marked again: another address, user or host key of an SSH account, any change of a remote MCP connection. A new value or name of a secret changes nothing.
+- The first start marks only the SSH account that was always used: `main`, or the only one.
+- An older ssjack cannot open a database with a remembered choice.
+
+## Details
+
+- A session can use several SSH accounts. The harness sees them in `remote_targets` as `server/account`. Applications run on the first one: the account you name with `--server` and `--account`, else `main`, else the first by name.
+- At most 16 remote MCP connections can be marked.
+- A secret that is not marked is neither inserted nor listed by `secret_keys`. A secret of one server also needs an account of that server. A secret that the harness imports itself (`--allow-credential-import`) can be used at once.
+- A tunnel account of an mcp-jack connection is used by ssjack only. The harness can run commands on it only if it is marked under SSH too.
+- `--server NAME --account NAME` or `-p NAME` marks that SSH account instead of the remembered ones. `--no-ssh` hides the SSH section and keeps what is remembered about it.
+- There is no list when there is nothing to decide: one SSH account and neither secrets nor remote MCP connections.
+- Without a terminal the remembered choice is used; without one, only the usual SSH account and no secrets. A database with remote MCP connections needs a terminal.
+- Entries added in the owner menu during a session are for the next one.

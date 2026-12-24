@@ -31,7 +31,7 @@ key and never reads the value; unrestricted SSH output is **not** secret-safe.
 | Storage and recovery | Direct directory-schema creation, independent container upgrade, encrypted backups, verified restore, password changes, and recovery copies. |
 | Keys and trust | Derived Ed25519 generation, key import/encrypted OpenSSH export, public-key output/install instructions, explicit server-pin replacement, SSH policy and two-phase key rotation. |
 | Native SSH | Human PTY shell with terminal resize; no external SSH client or forwarded SSH agent. `check` verifies pins/authentication without a remote command. |
-| Coding-agent access | One selected credential, pinned loopback TLS, single-use bootstrap, bounded `remote_*` jobs, read/cancel, compatible project-local command/result cards. |
+| Coding-agent access | Only the SSH accounts, MCP connections and secrets you mark in a list at the start; the choice is remembered ([docs](docs/SESSION-CHOICE.md)). Pinned loopback TLS, single-use bootstrap, bounded `remote_*` jobs, read/cancel, compatible project-local command/result cards. |
 | Application operations | Opt-in registration of applications that ship an `ssjack-app.json` descriptor, and finite `app_*` jobs; optional fixed Incus route. This remains trusted shell-capable application code, not a sandbox. |
 | Secrets | A key and a value in the same encrypted database as the SSH and mcp-jack keys, global or for one server. `{{KEY}}` in an agent's SSH command or mcp-jack call becomes the value just before sending ([docs](docs/OWNER-CLI.md#secrets-and-placeholders)). |
 | Credential commands | `ssjack cred` lists, sets, imports, exports and deletes SSH accounts, mcp-jack keys, secrets and other MCP credentials ([docs](docs/OWNER-CLI.md#all-credentials-ssjack-cred)). |
@@ -137,7 +137,7 @@ it cannot be combined with `--server`. Use the menu for directory edits.
 
 Global flags precede the command. After `run HARNESS`, all arguments belong to the
 harness, including `--help`. A normal SSH or harness invocation unlocks its selected
-credentials once; the separate owner menu retains one RAM session across edits.
+credentials once and, before a harness starts, lets you [choose what it may use](docs/SESSION-CHOICE.md); the separate owner menu retains one RAM session across edits.
 
 ## Export, import, backups and maintenance
 

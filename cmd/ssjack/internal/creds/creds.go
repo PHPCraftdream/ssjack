@@ -60,6 +60,19 @@ type found struct {
 	binding  mcpdirectory.JackBindingMetadata // jack
 }
 
+// SecretID returns the id of a stored secret.
+func SecretID(ctx context.Context, o Owner, ref Ref) (string, error) {
+	state, _, err := jackcmd.State(ctx, o)
+	if err != nil {
+		return "", err
+	}
+	f, err := find(state, ref)
+	if err == nil && (ref.Kind != Secret || !f.exists) {
+		err = ErrMissing
+	}
+	return f.id.ID, err
+}
+
 func find(state vault.DirectoryMetadata, ref Ref) (found, error) {
 	f := found{id: vault.CredentialID{Kind: ref.Kind}}
 	switch ref.Kind {

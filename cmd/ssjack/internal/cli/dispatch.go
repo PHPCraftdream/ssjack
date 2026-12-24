@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"strings"
 
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/creds"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/jackcmd"
@@ -47,16 +48,11 @@ func startupSelection(flags *flag.FlagSet, profile, server, account string) (str
 	return "@" + server, true, nil
 }
 
-func bindNamedApplication(options *application.Options, targets []string) error {
-	if len(targets) != 1 {
-		return errors.New("named selection did not resolve exactly one credential")
+func bindApplications(options *application.Options, targets []string) error {
+	if len(targets) == 0 || targets[0] == "" || strings.HasPrefix(targets[0], "@") {
+		return errors.New("the applications have no SSH account")
 	}
-	if err := vault.ValidateName(targets[0]); err != nil {
-		return err
-	}
-	if options != nil {
-		options.Profile = targets[0]
-	}
+	options.Profile = targets[0]
 	return nil
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/launchguard"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/testsupport/childdiag"
 	"github.com/PHPCraftdream/ssjack/internal/broker"
+	"github.com/PHPCraftdream/ssjack/internal/credentialimport"
 	"github.com/PHPCraftdream/ssjack/internal/flakediag"
 	"github.com/PHPCraftdream/ssjack/internal/launch"
 	"github.com/PHPCraftdream/ssjack/internal/mcpbridge"
@@ -289,6 +290,12 @@ func (s *stubKeeperCredentials) Manager(ctx context.Context, targets []string, g
 }
 
 func (s *stubKeeperCredentials) Finish(*int, *error) {}
+
+func (s *stubKeeperCredentials) SecretKeys() (credentialimport.KeysOutput, error) {
+	return credentialimport.KeysOutput{Keys: []credentialimport.Key{}}, nil
+}
+
+func (s *stubKeeperCredentials) AllowSecret(string) {}
 
 func (s *stubKeeperCredentials) OwnerDatabase() *ownerdb.Manager { return s.database }
 

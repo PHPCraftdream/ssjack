@@ -13,6 +13,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/credentialimport"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
+	"github.com/PHPCraftdream/ssjack/internal/sessionmemory"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
 
@@ -383,19 +384,20 @@ func (m *Manager) ExportCredentialAt(expected uint64, selected vault.CredentialI
 	return m.db.ExportCredentialAt(expected, selected)
 }
 
-// UsableSecrets returns the values for {{KEY}} placeholders of one SSH profile.
+// UsableSecrets returns the values for {{KEY}} placeholders of one SSH profile,
+// as far as the owner chose them for the session.
 // The caller inserts them and clears them; they never go to a model.
-func (m *Manager) UsableSecrets(profile string) (map[string][]byte, error) {
+func (m *Manager) UsableSecrets(profile string, chosen map[string]bool) (map[string][]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed || m.closing || m.db == nil {
 		return nil, ErrPending
 	}
-	return m.db.UsableSecrets(profile)
+	return m.db.UsableSecrets(profile, chosen)
 }
 
 // SecretKeys lists the keys UsableSecrets would offer to these SSH profiles.
-func (m *Manager) SecretKeys(profiles []string) (credentialimport.KeysOutput, error) {
+func (m *Manager) SecretKeys(profiles []string, chosen map[string]bool) (credentialimport.KeysOutput, error) {
 	output := credentialimport.KeysOutput{Keys: []credentialimport.Key{}}
 	metadata, err := m.Metadata()
 	if err != nil {
@@ -409,8 +411,8 @@ func (m *Manager) SecretKeys(profiles []string) (credentialimport.KeysOutput, er
 			}
 		}
 	}
-	for _, secret := range metadata.Secrets {
-		if scope, usable := scopes[secret.ServerID]; usable && secret.Ref == "" {
+	for id, secret := range metadata.Secrets {
+		if scope, usable := scopes[secret.ServerID]; usable && secret.Ref == "" && chosen[id] {
 			output.Keys = append(output.Keys, credentialimport.Key{Name: secret.Name, Scope: scope})
 		}
 	}
@@ -461,8 +463,8 @@ func (m *Manager) OutputGuard(ctx context.Context) (*outputguard.Snapshot, error
 	return candidate, nil
 }
 
-// RememberRemoteMCPAt admits a preference only; it cannot authorize a bridge.
-func (m *Manager) RememberRemoteMCPAt(ctx context.Context, expected uint64, digest [32]byte, profile string, selected []mcpdirectory.Binding) error {
+// RememberSessionAt admits a preference only; it cannot authorize a bridge.
+func (m *Manager) RememberSessionAt(ctx context.Context, expected uint64, digest [32]byte, profile string, selected []mcpdirectory.Binding, record *sessionmemory.Record) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if ctx == nil || ctx.Err() != nil || m.closed || m.closing || m.busy || m.err != nil || m.db == nil || m.imp.owns() || m.rotationBlocksMutation() {
@@ -472,5 +474,5 @@ func (m *Manager) RememberRemoteMCPAt(ctx context.Context, expected uint64, dige
 	if err != nil || actual != digest {
 		return mcpdirectory.ErrChanged
 	}
-	return m.db.RememberRemoteMCPAt(ctx, expected, digest, profile, selected)
+	return m.db.RememberSessionAt(ctx, expected, digest, profile, selected, record)
 }

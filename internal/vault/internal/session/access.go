@@ -19,6 +19,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpacket"
 	"github.com/PHPCraftdream/ssjack/internal/ownerpublication"
+	"github.com/PHPCraftdream/ssjack/internal/sessionmemory"
 	"github.com/PHPCraftdream/ssjack/internal/sshproxy"
 	"github.com/PHPCraftdream/ssjack/internal/sshstatus"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/approval"
@@ -715,13 +716,14 @@ func (s *Session) RemoteMCPCaptureAt(ctx context.Context, expected uint64, diges
 	return mcpgrant.NewCapture(ctx, profile, expected, digest, records)
 }
 
-// RememberRemoteMCPAt records a private preference, never a launch grant.
+// RememberSessionAt records what the owner chose for a session, never a launch
+// grant. Without a record the remembered one stays.
 // Success queues encrypted persistence; the caller must inspect its save receipt.
-func (s *Session) RememberRemoteMCPAt(ctx context.Context, expected uint64, digest [32]byte, profile string, selected []mcpdirectory.Binding) error {
+func (s *Session) RememberSessionAt(ctx context.Context, expected uint64, digest [32]byte, profile string, selected []mcpdirectory.Binding, record *sessionmemory.Record) error {
 	if s == nil || ctx == nil || ctx.Err() != nil || digest == ([32]byte{}) || len(selected) > mcpdirectory.MaxSelections {
 		return mcpdirectory.ErrChanged
 	}
-	owned := append([]mcpdirectory.Binding{}, selected...)
+	owned, remembered := append([]mcpdirectory.Binding{}, selected...), record.Clone()
 	return s.ApplyAt(expected, func(candidate *Vault) error {
 		// Apply holds s.mu; do not call another Session method here.
 		if ctx.Err() != nil || s.saved != expected || s.saveErr != nil || s.savedCipher != digest {
@@ -729,6 +731,9 @@ func (s *Session) RememberRemoteMCPAt(ctx context.Context, expected uint64, dige
 		}
 		if !candidate.HasMCPContext(profile) {
 			return mcpdirectory.ErrChanged
+		}
+		if remembered != nil {
+			candidate.LastSession = remembered
 		}
 		if candidate.RemoteMCP == nil {
 			if len(owned) != 0 {

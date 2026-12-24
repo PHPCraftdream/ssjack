@@ -112,7 +112,7 @@ These are actual UI cards, not assistant-authored messages or a tamper-proof aud
 
 ## Tools and output
 
-- `remote_targets`: approved logical target names, not credentials or addresses.
+- `remote_targets`: approved SSH accounts as `server/account`, not credentials or addresses. There can be several.
 - `remote_exec`: noninteractive shell execution; returns `Started job <job_id>`.
 - `remote_read`: output chunks and operation state.
 - `remote_cancel`: cancellation and SSH connection closure.

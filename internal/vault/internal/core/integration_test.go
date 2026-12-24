@@ -783,7 +783,7 @@ func TestSecretsAreKeysAndValuesInTheDatabase(t *testing.T) {
 		scope string
 		want  map[string]string
 	}{{"", map[string]string{"TOKEN": values["TOKEN"]}}, {server, map[string]string{"TOKEN": "wins here", "LOCAL": values["LOCAL"]}}} {
-		got := loaded.UsableSecrets(check.scope)
+		got := loaded.UsableSecrets(check.scope, allSecrets(loaded))
 		if len(got) != len(check.want) {
 			t.Errorf("scope %q: %d secrets", check.scope, len(got))
 		}
@@ -814,10 +814,10 @@ func TestSecretsAreKeysAndValuesInTheDatabase(t *testing.T) {
 			t.Errorf("%q with %d bytes was stored", name, len(value))
 		}
 	}
-	if _, err := loaded.SetSecret(ids["TOKEN"], "RENAMED", "", []byte("new value")); err != nil || string(loaded.UsableSecrets("")["RENAMED"]) != "new value" {
+	if _, err := loaded.SetSecret(ids["TOKEN"], "RENAMED", "", []byte("new value")); err != nil || string(loaded.UsableSecrets("", allSecrets(loaded))["RENAMED"]) != "new value" {
 		t.Errorf("change: %v", err)
 	}
-	if err := loaded.RemoveSecretBinding(ids["TOKEN"]); err != nil || len(loaded.UsableSecrets("")) != 0 || len(loaded.SecretValues) != 2 {
+	if err := loaded.RemoveSecretBinding(ids["TOKEN"]); err != nil || len(loaded.UsableSecrets("", allSecrets(loaded))) != 0 || len(loaded.SecretValues) != 2 {
 		t.Errorf("removal: %v", err)
 	}
 	for name, broken := range map[string]func(*core.Vault){
@@ -869,4 +869,13 @@ func TestRemoveProfileKeepsTheDirectoryConsistent(t *testing.T) {
 	if err := v.RemoveProfile("main"); err != core.ErrNoCredential {
 		t.Errorf("an unknown profile: %v", err)
 	}
+}
+
+// allSecrets chooses every secret, as an owner could for a session.
+func allSecrets(v *core.Vault) map[string]bool {
+	chosen := map[string]bool{}
+	for id := range v.Secrets {
+		chosen[id] = true
+	}
+	return chosen
 }

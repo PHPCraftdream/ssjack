@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/flakediag"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerterminal"
+	"github.com/PHPCraftdream/ssjack/internal/sessionselect"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 	"github.com/charmbracelet/x/ansi"
 	"golang.org/x/crypto/ssh"
@@ -198,7 +198,7 @@ func remoteMCPStartupPTY(t *testing.T, parent context.Context, scenario string) 
 			t.Fatal("refused startup reached the harness")
 		}
 	}
-	for _, refusal := range []string{"remote MCP selection cancelled; no database changes were made", "remote MCP capture could not validate the selected saved state", "remote MCP launch preparation failed", mcpdirectory.ErrChanged.Error()} {
+	for _, refusal := range []string{"session choice cancelled; no database changes were made", "remote MCP capture could not validate the selected saved state", "remote MCP launch preparation failed", mcpdirectory.ErrChanged.Error()} {
 		if capture.Contains([]byte(refusal)) {
 			t.Fatal("verified refusal leaked its error text to the PTY")
 		}
@@ -219,8 +219,8 @@ func remoteMCPStartupPTY(t *testing.T, parent context.Context, scenario string) 
 	if shouldLaunch && scenario != "empty" && scenario != "no-record" && scenario != "absent-directory" && bytes.Equal(fixture.expectedCiphertext, after) {
 		t.Fatal("confirmed selection did not persist")
 	}
-	if scenario == "absent-directory" && !bytes.Equal(fixture.expectedCiphertext, after) {
-		t.Fatal("startup without an MCP directory changed ciphertext")
+	if (scenario == "absent-directory" || scenario == "no-record") && !bytes.Equal(fixture.expectedCiphertext, after) {
+		t.Fatal("startup without anything to choose changed ciphertext")
 	}
 	if scenario == "issue-refusal" {
 		if bytes.Equal(fixture.expectedCiphertext, after) {
@@ -245,7 +245,10 @@ func remoteMCPStartupPTY(t *testing.T, parent context.Context, scenario string) 
 		if !reflect.DeepEqual(loaded.RemoteMCP.Suggested(fixture.profile), fixture.selected) {
 			t.Fatal("confirmed selection did not persist exact remembered binding")
 		}
-	} else if scenario == "empty" || scenario == "no-record" {
+		if loaded.LastSession == nil || len(loaded.LastSession.Chosen) != 2 || len(loaded.LastSession.Skipped) != 0 {
+			t.Fatal("confirmed session choice was not remembered")
+		}
+	} else if scenario == "empty" {
 		loaded, err := vault.Load(fixture.path, fixture.password)
 		if err != nil {
 			t.Fatal(err)
@@ -292,12 +295,8 @@ func remoteMCPStartupDrive(t *testing.T, ctx context.Context, scenario string, f
 	if d.selector.result != "skipped" {
 		screen := newRemoteMCPStartupScreen()
 		defer screen.reset()
-		title := "Select MCP connections for SSH profile " + strconv.Quote(fixture.profile)
-		if fixture.profile == mcpdirectory.NoSSH {
-			title = "Select MCP connections for a session without SSH"
-		}
 		d.wait(t, ctx, capture, "selector", &d.selector, func(data []byte) bool {
-			screen.observe(data, title, &d.selector)
+			screen.observe(data, sessionselect.Title, &d.selector)
 			return d.selector.title && d.selector.action && d.selector.marker
 		})
 	}
@@ -321,14 +320,18 @@ func remoteMCPStartupDrive(t *testing.T, ctx context.Context, scenario string, f
 	}
 	switch scenario {
 	case "connected-basic", "connected-bypass", "connected-active-cancel", "connected-no-ssh":
-		if err := d.write(terminal, "toggle", []byte(" ")); err != nil {
+		toggle := "\t\t " // below the two SSH accounts
+		if scenario == "connected-no-ssh" {
+			toggle = " "
+		}
+		if err := d.write(terminal, "toggle", []byte(toggle)); err != nil {
 			t.Fatal("cannot toggle confirmed account")
 		}
-		if err := d.write(terminal, "confirm", []byte("\t\t\r")); err != nil {
+		if err := d.write(terminal, "confirm", []byte("\r")); err != nil {
 			t.Fatal("cannot confirm selected account")
 		}
 	case "connected-empty":
-		if err := d.write(terminal, "confirm", []byte("\t\t\r")); err != nil {
+		if err := d.write(terminal, "confirm", []byte("\r")); err != nil {
 			t.Fatal("cannot confirm empty account choice")
 		}
 	case "connected-cancel":
@@ -342,10 +345,10 @@ func remoteMCPStartupDrive(t *testing.T, ctx context.Context, scenario string, f
 	case "ctrl-c":
 		_ = d.write(terminal, "cancel-interrupt", []byte{3})
 	case "continue", "stale-ciphertext", "issue-refusal", "empty":
-		_ = d.write(terminal, "toggle-confirm", []byte(" \t\r"))
+		_ = d.write(terminal, "toggle-confirm", []byte("\t \r"))
 	case "receipt-remembered", "prepared-launch-no-output-filter":
-		_ = d.write(terminal, "confirm", []byte("\t\r"))
-	case "mcp-nonterminal-refusal", "absent-directory":
+		_ = d.write(terminal, "confirm", []byte("\r"))
+	case "mcp-nonterminal-refusal", "absent-directory", "no-record":
 	default:
 		_ = d.write(terminal, "confirm", []byte("\r"))
 	}
@@ -562,15 +565,13 @@ func (s *remoteMCPStartupScreen) observe(data []byte, title string, o *remoteMCP
 		}
 		line := strings.TrimSpace(string(row[:]))
 		o.title = o.title || line == title
-		o.action = o.action || line == "Continue" || line == "> Continue"
+		o.action = o.action || strings.HasPrefix(line, "Space: choose")
 		account := strings.TrimPrefix(line, "> ")
 		switch o.markerKind {
 		case "checked-account":
-			o.marker = o.marker || strings.HasPrefix(account, "[x] \"coordinator\" / \"main\" / ")
+			o.marker = o.marker || strings.HasPrefix(account, "[x] coordinator/main ")
 		case "unchecked-account":
-			o.marker = o.marker || strings.HasPrefix(account, "[ ] \"coordinator\" / \"main\" / ")
-		case "empty-directory":
-			o.marker = o.marker || line == "(No remote MCP accounts configured.)"
+			o.marker = o.marker || strings.HasPrefix(account, "[ ] coordinator/main ")
 		}
 	}
 }
@@ -918,15 +919,13 @@ func remoteMCPStartupStart(t *testing.T, ctx context.Context, fixture *remoteMCP
 	switch fixture.scenario {
 	case "mcp-nonterminal-refusal":
 		d.prompt.result, d.selector.result = "skipped", "skipped"
-	case "absent-directory":
+	case "absent-directory", "no-record":
 		d.selector.result = "skipped"
 	case "prepared-launch-no-output-filter":
 		d.prompt.result = "skipped"
 		d.selector.markerKind = "checked-account"
 	case "receipt-remembered", "empty":
 		d.selector.markerKind = "checked-account"
-	case "no-record":
-		d.selector.markerKind = "empty-directory"
 	}
 	flakediag.OnFailure(t, func() string {
 		return fmt.Sprintf("startup PTY: scenario=%s start=%s\nprompt: %s\nselector: %s\n%s\n%s",

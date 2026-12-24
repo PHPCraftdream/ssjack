@@ -819,7 +819,7 @@ func keeperLifetimeAcceptance(t *testing.T, directory bool) {
 		}
 		assertGuardMasks(t, currentGuard, credential)
 		assertGuardMasks(t, currentGuard, []byte("synthetic rotated keeper password"))
-		verifyKeeperMCPPreference(t, ctx, manager, credentials.targets[0])
+		verifyKeeperMCPPreference(t, ctx, manager, credentials.accounts[credentials.targets[0]].profile)
 	} else if credentials.owner != nil || credentials.service != nil {
 		t.Fatal("legacy startup silently created an unsupported directory coordinator")
 	}
@@ -901,11 +901,11 @@ func verifyKeeperMCPPreference(t *testing.T, ctx context.Context, manager *owner
 	digest, revision := snapshot.CipherDigest, snapshot.Status.Database.Revision
 	wrong := digest
 	wrong[0] ^= 128
-	if manager.RememberRemoteMCPAt(ctx, revision, wrong, profile, []mcpdirectory.Binding{binding}) == nil {
+	if manager.RememberSessionAt(ctx, revision, wrong, profile, []mcpdirectory.Binding{binding}, nil) == nil {
 		t.Fatal("changed ciphertext evidence admitted a preference")
 	}
 	selected := []mcpdirectory.Binding{binding}
-	if err := manager.RememberRemoteMCPAt(ctx, revision, digest, profile, selected); err != nil {
+	if err := manager.RememberSessionAt(ctx, revision, digest, profile, selected, nil); err != nil {
 		t.Fatal("confirmed keeper preference was refused")
 	}
 	selected[0].AccountRevision++
@@ -916,7 +916,7 @@ func verifyKeeperMCPPreference(t *testing.T, ctx context.Context, manager *owner
 	if err != nil || !reflect.DeepEqual(metadata.RemoteMCP.Last[profile], []mcpdirectory.Binding{binding}) {
 		t.Fatal("keeper preference borrowed input or lost its exact binding")
 	}
-	if manager.RememberRemoteMCPAt(ctx, revision, digest, profile, nil) == nil {
+	if manager.RememberSessionAt(ctx, revision, digest, profile, nil, nil) == nil {
 		t.Fatal("old displayed revision changed a confirmed preference")
 	}
 }

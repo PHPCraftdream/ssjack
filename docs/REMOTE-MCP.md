@@ -85,21 +85,20 @@ the selection. A fresh session still requires explicit owner confirmation.
 
 - First use has no selected MCP, even when only one account exists.
 - An explicitly confirmed empty list remains empty.
-- Different SSH accounts retain separate selections. A session without SSH
-  (`--no-ssh`, or a database without SSH accounts) has its own, and must select
-  at least one connection.
+- One choice covers SSH accounts, remote MCP connections and secrets; see
+  [SESSION-CHOICE.md](SESSION-CHOICE.md). A session without SSH must select at
+  least one connection.
 - Display-only renames retain stable identity and preselection.
 - Changing an endpoint, enabled state or account credentials invalidates the old
   suggestion. It never silently changes a running session's endpoint or identity.
 - Deleted accounts are removed from remembered lists; another account is never
   substituted. Disabling a server makes its accounts unavailable for preselection.
-- The metadata-only `internal/mcpselect` Bubble Tea model requires a separate
-  explicit Continue, including singleton and empty choices. Cancel returns no
-  choice and does not persist. It captures the SSH profile, displayed database
-  revision and exact bindings as owned metadata, never as a grant.
-- The checkbox model is wired into full-mode startup after stable SSH profile
-  selection. It requires explicit Continue even for empty or singleton choices;
-  remembered exact bindings are suggestions only. Selector cancellation and
+- The metadata-only `internal/sessionselect` list requires an explicit Enter,
+  including singleton and empty choices. Cancel returns no choice and does not
+  persist. `cmd/ssjack/internal/sessionchoice` keeps the exact bindings as owned
+  metadata, never as a grant.
+- The list is part of the full-mode startup; remembered entries are suggestions
+  only. Selector cancellation and
   capture-refusal stop before persistence, launch issuance and child launch.
   After receipt-checked persistence, a refused launch preparation leaves the
   saved preference and receipt in place with no launch, child or network
@@ -121,7 +120,7 @@ the selection. A fresh session still requires explicit owner confirmation.
   model-facing grant issuance, are permanently prohibited, not pending work.
   Internal startup issuance of a private bounded launch does not expose a
   model-facing grant API.
-- `RememberRemoteMCPAt` admission still checks the displayed revision, saved
+- `RememberSessionAt` admission still checks the displayed revision, saved
   ciphertext digest, stable SSH profile and exact enabled bindings before queuing
   encrypted preference persistence. Busy/import/pending/recovery state and changed
   ciphertext refuse. Startup flushes and inspects the save receipt before issuing;

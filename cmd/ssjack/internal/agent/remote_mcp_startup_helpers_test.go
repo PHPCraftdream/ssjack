@@ -43,6 +43,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/flakediag"
 	"github.com/PHPCraftdream/ssjack/internal/mcpchannel"
 	"github.com/PHPCraftdream/ssjack/internal/ownerlocal"
+	"github.com/PHPCraftdream/ssjack/internal/sessionselect"
 	"github.com/PHPCraftdream/ssjack/internal/startupsecret"
 )
 
@@ -262,11 +263,10 @@ func remoteMCPHarnessMCPProbe(t *testing.T) {
 }
 
 func TestRemoteMCPStartupScreenObserve(t *testing.T) {
-	const title = "Select remote MCP accounts"
+	const title = sessionselect.Title
 	for _, tc := range []struct{ kind, row string }{
-		{"checked-account", `[x] "coordinator" / "main" / fixture`},
-		{"unchecked-account", `[ ] "coordinator" / "main" / fixture`},
-		{"empty-directory", "(No remote MCP accounts configured.)"},
+		{"checked-account", `[x] coordinator/main  fixture`},
+		{"unchecked-account", `[ ] coordinator/main  fixture`},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			screen := newRemoteMCPStartupScreen()
@@ -280,9 +280,9 @@ func TestRemoteMCPStartupScreenObserve(t *testing.T) {
 					t.Fatalf("%s: got title=%t action=%t marker=%t; want title=true action=%t marker=%t", stage, observation.title, observation.action, observation.marker, action, marker)
 				}
 			}
-			check("instruction only", title+"\r\n"+tc.row+"\r\nSpace toggles; choose Continue explicitly", false, true)
+			check("instruction only", title+"\r\n"+tc.row, false, true)
 			check("partial clear sequence", "\x1b[2", false, true)
-			check("cleared viewport", "J\x1b[H"+title+"\r\n\r\n> Continue", true, false)
+			check("cleared viewport", "J\x1b[H"+title+"\r\n\r\nSpace: choose   Enter: start", true, false)
 			check("complete viewport", "\x1b[2;1H"+tc.row, true, true)
 			check("overwritten marker", "\r!", true, false)
 		})
@@ -474,7 +474,7 @@ func remoteMCPStartupVaultArg(args []string) string {
 func remoteMCPExpectedRunRefusal(scenario string) string {
 	switch scenario {
 	case "cancel", "esc", "ctrl-c":
-		return "remote MCP selection cancelled; no database changes were made"
+		return "session choice cancelled; no database changes were made"
 	case "stale-ciphertext":
 		return "remote MCP capture could not validate the selected saved state"
 	case "issue-refusal":

@@ -74,12 +74,12 @@ func TestNamedCheckReachesCredentialUnlockWithoutLegacyNameRejection(t *testing.
 
 func TestNamedApplicationBindingUsesExactlyTheResolvedCredential(t *testing.T) {
 	options := &application.Options{Profile: "@production/deploy"}
-	if err := bindNamedApplication(options, []string{"resolved-credential"}); err != nil || options.Profile != "resolved-credential" {
+	if err := bindApplications(options, []string{"resolved-credential", "second"}); err != nil || options.Profile != "resolved-credential" {
 		t.Fatal("application retained a server label instead of the authenticated credential identity")
 	}
-	for _, targets := range [][]string{nil, {"first", "second"}, {"@production/deploy"}} {
-		if err := bindNamedApplication(options, targets); err == nil {
-			t.Fatal("application accepted an ambiguous or unresolved credential scope")
+	for _, targets := range [][]string{nil, {""}, {"@production/deploy"}} {
+		if err := bindApplications(options, targets); err == nil {
+			t.Fatal("application accepted an unresolved credential scope")
 		}
 	}
 }

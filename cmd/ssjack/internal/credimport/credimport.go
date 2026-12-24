@@ -1,6 +1,6 @@
 // Package credimport adds credentials to the open owner database on request of
-// the model. It only adds: nothing is replaced, removed, shown or used in the
-// running session.
+// the model. It only adds: nothing is replaced, removed or shown. Only a secret
+// can be used in the running session.
 package credimport
 
 import (
@@ -47,12 +47,19 @@ func (o managerOwner) ExportCredentialAt(context.Context, uint64, vault.Credenti
 type Importer struct {
 	mu    sync.Mutex
 	owner creds.Owner
+	allow func(secretID string)
 }
 
-func New(manager *ownerdb.Manager) *Importer { return NewFor(managerOwner{manager}) }
+// New serves the database of the running keeper. allow gets the id of every
+// secret that was added, so the session may use it.
+func New(manager *ownerdb.Manager, allow func(secretID string)) *Importer {
+	return NewFor(managerOwner{manager}, allow)
+}
 
 // NewFor serves another kind of open database.
-func NewFor(owner creds.Owner) *Importer { return &Importer{owner: owner} }
+func NewFor(owner creds.Owner, allow func(secretID string)) *Importer {
+	return &Importer{owner: owner, allow: allow}
+}
 
 // Handle serves the import operations of the keeper.
 func (i *Importer) Handle(ctx context.Context, request wire.Request) (wire.Reply, bool) {
@@ -146,6 +153,9 @@ func (i *Importer) secret(ctx context.Context, input credentialimport.SecretInpu
 	ref := creds.Ref{Kind: creds.Secret, Server: input.Server, Name: input.Name}
 	if err := creds.PutSecret(ctx, i.owner, ref, value, false); err != nil {
 		return credentialimport.Output{}, err
+	}
+	if id, err := creds.SecretID(ctx, i.owner, ref); err == nil {
+		i.allow(id)
 	}
 	return credentialimport.Output{Stored: ref.String(), Detail: "write {{" + input.Name + "}} where the value belongs"}, nil
 }

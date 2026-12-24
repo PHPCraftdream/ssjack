@@ -40,6 +40,8 @@ type keeperCredentials interface {
 	Finish(code *int, result *error)
 	ApplicationApprovals() ([]vault.Approval, error)
 	OwnerDatabase() *ownerdb.Manager
+	SecretKeys() (credentialimport.KeysOutput, error)
+	AllowSecret(id string)
 }
 
 // loadKeeperCredentials adapts agent.Load to the keeper interface, normalizing
@@ -55,7 +57,7 @@ func loadKeeperCredentials(ctx context.Context, path, profile string) (keeperCre
 
 var errSSHOnly = errors.New("--app, --app-route, --app-route-for and --transfer-root need an SSH account")
 
-var errNothingToUse = errors.New("a session without SSH needs a selected remote MCP connection; add one with ssjack jack or --interactive, or start with --allow-credential-import")
+var errNothingToUse = errors.New("no SSH account or remote MCP connection is chosen for this session; add one with ssjack jack or --interactive, or start with --allow-credential-import")
 
 type fullModeOptions struct {
 	vaultPath, profile    string
@@ -196,9 +198,12 @@ func startFullMode(ctx context.Context, opts fullModeOptions) (fullModeSession, 
 		return session, cleanup, errors.New("remote MCP channel setup failed")
 	}
 	guard, session.prepareOutput = agent.PrepareMCPBootstrapOutput(ctx, guard, credentials.Bridge())
-	if opts.named {
-		if err := bindNamedApplication(applicationOptions, credentials.Targets()); err != nil {
+	if applicationOptions != nil {
+		if err := bindApplications(applicationOptions, credentials.Targets()); err != nil {
 			return session, cleanup, err
+		}
+		if len(credentials.Targets()) > 1 {
+			fmt.Fprintf(os.Stderr, "Applications run on SSH %s; name another account with --server and --account.\n", applicationOptions.Profile)
 		}
 	}
 	manager := credentials.Manager(ctx, credentials.Targets(), guard, opts.noOutputFilter)
@@ -222,15 +227,15 @@ func startFullMode(ctx context.Context, opts fullModeOptions) (fullModeSession, 
 		if database == nil {
 			return session, cleanup, errors.New("--allow-credential-import requires a directory database")
 		}
-		importer = credimport.New(database)
-		fmt.Fprintln(os.Stderr, "The harness may add credentials from files to the database in this session. It cannot read, change or use them.")
+		importer = credimport.New(database, credentials.AllowSecret)
+		fmt.Fprintln(os.Stderr, "The harness may add credentials from files to the database in this session. It cannot read or change stored ones, and in this session it can use only the secrets it adds.")
 	}
 	session.handler = func(ctx context.Context, request wire.Request) wire.Reply {
 		if request.Operation == "confirm_config" {
 			return broker.Result(confirmConfigOutput{ConfirmElicitation: opts.confirmElicitation, CredentialImport: importer != nil, SecretKeys: database != nil}, nil)
 		}
 		if request.Operation == credentialimport.OpKeys && database != nil {
-			return broker.Result(database.SecretKeys(credentials.Targets()))
+			return broker.Result(credentials.SecretKeys())
 		}
 		if reply, handled := importer.Handle(ctx, request); handled {
 			return reply

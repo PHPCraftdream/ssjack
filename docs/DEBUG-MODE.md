@@ -43,4 +43,4 @@ What it changes:
   file, confirmations) are answered by one line of standard input each.
 
 It does not replace a real terminal for the full-screen forms (`--interactive`,
-owner commands, remote MCP selection, key rotation, human SSH sessions).
+owner commands, the session list with remote MCP connections, key rotation, human SSH sessions).

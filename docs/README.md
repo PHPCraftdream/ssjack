@@ -14,6 +14,7 @@ opening a database; global flags precede commands.
 | Manually add/edit servers, accounts and passwords | Servers → Add server / server → Add SSH account | [Directory model](NAMED-DIRECTORY.md) |
 | Route a server through SOCKS5 / HTTP CONNECT | Servers → SERVER → Edit SSH proxy | [Proxy configuration and wire-auth limits](PROXY.md) |
 | Select a named SSH account without menus | `--server NAME --account NAME ssh`, `check`, `rotate`, `run` | [Named startup](NAMED-STARTUP.md) |
+| Choose SSH accounts, MCP connections and secrets for a harness | `run HARNESS` | [Session choice](SESSION-CHOICE.md) |
 | Use a stable credential-record ID | `-p PROFILE` / `--profile PROFILE` (default `main`) | [Credentials](VAULT.md#default-profile-selection) |
 | Import old plaintext SSH metadata | `vault migrate LEGACY_FILE` | [Legacy metadata](VAULT.md#legacy-metadata-migration-boundary) |
 | Upgrade the encrypted outer container | `vault upgrade` | [Container upgrade](VAULT.md#explicit-container-format-upgrade) |

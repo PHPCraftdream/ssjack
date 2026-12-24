@@ -255,7 +255,7 @@ func TestVaultCredentialImportFullProfile(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	control, database, _ := nativeArchiveDatabase(t, ctx, true)
-	importer := credimport.NewFor(control)
+	importer := credimport.NewFor(control, func(string) {})
 	const value = "synthetic imported application value"
 	const password = "synthetic imported SSH password"
 	file := func(name, text string) string {

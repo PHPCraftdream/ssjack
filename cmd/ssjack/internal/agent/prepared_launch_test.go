@@ -97,7 +97,7 @@ func AssertRemoteMCPPreparedLaunch(t *testing.T, ctx context.Context, path strin
 		}
 		t.Fatal("production direct loader did not retain its real authenticated MCP launch")
 	}
-	if len(credentials.targets) != 1 || credentials.targets[0] != profile {
+	if len(credentials.targets) != 1 || credentials.targets[0] != "production/main" || credentials.accounts["production/main"].profile != profile {
 		t.Fatal("startup selected a different SSH identity than the fixture")
 	}
 	if credentials.mcpBridge == nil {

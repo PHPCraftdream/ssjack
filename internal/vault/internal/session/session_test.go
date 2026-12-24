@@ -17,6 +17,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerarchive"
+	"github.com/PHPCraftdream/ssjack/internal/sessionmemory"
 	"github.com/PHPCraftdream/ssjack/internal/sshproxy"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/core"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/record"
@@ -687,7 +688,7 @@ func TestRememberMCPPreferenceOwnsExactConfirmedChoiceAndEmptyScope(t *testing.T
 	s, profile, other, binding, digest := selectionSession(t, func(context.Context, []byte) error { calls.Add(1); return nil })
 	ctx := vaulttest.Context(t)
 	selected := []mcpdirectory.Binding{binding}
-	if err := s.RememberRemoteMCPAt(ctx, 0, digest, profile, selected); err != nil {
+	if err := s.RememberSessionAt(ctx, 0, digest, profile, selected, nil); err != nil {
 		t.Fatal(err)
 	}
 	selected[0].AccountRevision++
@@ -698,7 +699,7 @@ func TestRememberMCPPreferenceOwnsExactConfirmedChoiceAndEmptyScope(t *testing.T
 	if err != nil || !reflect.DeepEqual(metadata.RemoteMCP.Last[profile], []mcpdirectory.Binding{binding}) || len(metadata.RemoteMCP.Last[other]) != 0 || calls.Load() != 1 {
 		t.Fatal("confirmed preference borrowed input, changed another profile or did not persist")
 	}
-	if err := s.RememberRemoteMCPAt(ctx, 1, digest, other, nil); err != nil {
+	if err := s.RememberSessionAt(ctx, 1, digest, other, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Flush(ctx); err != nil {
@@ -708,7 +709,7 @@ func TestRememberMCPPreferenceOwnsExactConfirmedChoiceAndEmptyScope(t *testing.T
 	if err != nil || metadata.RemoteMCP.Last[other] == nil || len(metadata.RemoteMCP.Last[other]) != 0 || len(metadata.RemoteMCP.Last[profile]) != 1 {
 		t.Fatal("explicit empty preference was lost or changed another profile")
 	}
-	if err := s.RememberRemoteMCPAt(ctx, 2, digest, mcpdirectory.NoSSH, []mcpdirectory.Binding{binding}); err != nil {
+	if err := s.RememberSessionAt(ctx, 2, digest, mcpdirectory.NoSSH, []mcpdirectory.Binding{binding}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Flush(ctx); err != nil {
@@ -748,7 +749,7 @@ func TestRememberMCPRefusesStaleCancelledUnknownAndOversizedChoicesWithoutWrites
 		{ctx, 0, digest, profile, []mcpdirectory.Binding{binding, binding}},
 		{ctx, 0, digest, profile, make([]mcpdirectory.Binding, mcpdirectory.MaxSelections+1)},
 	} {
-		if s.RememberRemoteMCPAt(test.ctx, test.revision, test.digest, test.profile, test.selected) == nil {
+		if s.RememberSessionAt(test.ctx, test.revision, test.digest, test.profile, test.selected, nil) == nil {
 			t.Fatal("invalid preference was admitted")
 		}
 	}
@@ -781,7 +782,7 @@ func TestRememberMCPRefusesPendingOrFailedPersistence(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("save worker did not reach the controlled barrier")
 		}
-		err := s.RememberRemoteMCPAt(ctx, 1, digest, profile, []mcpdirectory.Binding{binding})
+		err := s.RememberSessionAt(ctx, 1, digest, profile, []mcpdirectory.Binding{binding}, nil)
 		close(release)
 		if err == nil {
 			t.Fatal("pending save granted preference admission")
@@ -790,7 +791,7 @@ func TestRememberMCPRefusesPendingOrFailedPersistence(t *testing.T) {
 		if !failed && flush != nil {
 			t.Fatal("released save did not settle")
 		}
-		if failed && (flush == nil || s.RememberRemoteMCPAt(ctx, 1, digest, profile, nil) == nil) {
+		if failed && (flush == nil || s.RememberSessionAt(ctx, 1, digest, profile, nil, nil) == nil) {
 			t.Fatal("failed persistence granted preference admission")
 		}
 	}
@@ -946,5 +947,43 @@ func TestProxyMetadataExportImportAndCleanup(t *testing.T) {
 	s.Discard()
 	if !allZero(owned) {
 		t.Fatal("database close retained proxy credentials")
+	}
+}
+
+func TestSessionChoiceIsRememberedWithoutMCP(t *testing.T) {
+	state, _ := vaulttest.DirectoryFixture(t)
+	var saved []byte
+	s := newSession(state, func(_ context.Context, payload []byte) error { saved = bytes.Clone(payload); return nil }, func() {})
+	t.Cleanup(s.Discard)
+	digest := [32]byte{1}
+	s.mu.Lock()
+	s.savedCipher, s.saveDigest = digest, func() [32]byte { return digest }
+	s.mu.Unlock()
+	record := &sessionmemory.Record{}
+	record.Add(sessionmemory.Token("ssh", "a"), true)
+	record.Add(sessionmemory.Token("secret", "b"), false)
+	ctx := vaulttest.Context(t)
+	if err := s.RememberSessionAt(ctx, 0, digest, mcpdirectory.NoSSH, nil, record); err != nil {
+		t.Fatal(err)
+	}
+	want := record.Clone()
+	record.Chosen[0] = "changed by the caller"
+	if err := s.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := core.Unmarshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer loaded.Close()
+	if !loaded.LastSession.Equal(want) {
+		t.Fatalf("saved %+v", loaded.LastSession)
+	}
+	if s.RememberSessionAt(ctx, 1, digest, mcpdirectory.NoSSH, nil, &sessionmemory.Record{Chosen: []string{"x"}}) == nil || s.RememberSessionAt(ctx, 0, digest, mcpdirectory.NoSSH, nil, want) == nil {
+		t.Error("an invalid record or an old revision was accepted")
+	}
+	// Other edits keep it.
+	if err := s.Apply(func(v *Vault) error { _, err := v.SetSecret("", "TOKEN", "", []byte("synthetic value")); return err }); err != nil || !s.state.LastSession.Equal(want) {
+		t.Errorf("an edit lost the choice: %v", err)
 	}
 }

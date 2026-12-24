@@ -6,11 +6,13 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -20,17 +22,17 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/credential"
+	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/sessionchoice"
+	"github.com/PHPCraftdream/ssjack/internal/credentialimport"
 	"github.com/PHPCraftdream/ssjack/internal/mcpbridge"
 	"github.com/PHPCraftdream/ssjack/internal/mcpchannel"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/mcpgrant"
 	"github.com/PHPCraftdream/ssjack/internal/mcpjack"
 	"github.com/PHPCraftdream/ssjack/internal/mcpjson"
-	"github.com/PHPCraftdream/ssjack/internal/mcpselect"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
 	"github.com/PHPCraftdream/ssjack/internal/ownerservice"
@@ -81,7 +83,10 @@ type Credentials struct {
 	mcpLaunch     *mcpgrant.Launch
 	mcpLaunchUsed bool
 	channels      *mcpchannel.ChannelSet
-	ssh           *sshlive.Runtime
+	accounts      map[string]sshAccount // by the name that the session shows
+
+	secretMu sync.Mutex
+	secrets  map[string]bool // by id
 }
 
 // NewOwnerCredentials returns credentials owning exactly the given owner
@@ -125,6 +130,35 @@ func (credentials *Credentials) Targets() []string {
 	return credentials.targets
 }
 
+// SecretKeys lists the names of the secrets this session may use.
+func (credentials *Credentials) SecretKeys() (credentialimport.KeysOutput, error) {
+	database := credentials.OwnerDatabase()
+	if database == nil {
+		return credentialimport.KeysOutput{}, ownerdb.ErrPending
+	}
+	var profiles []string
+	for _, account := range credentials.accounts {
+		profiles = append(profiles, account.profile)
+	}
+	return database.SecretKeys(profiles, credentials.chosenSecrets())
+}
+
+// AllowSecret adds a secret that came into the database through this session.
+func (credentials *Credentials) AllowSecret(id string) {
+	credentials.secretMu.Lock()
+	defer credentials.secretMu.Unlock()
+	if credentials.secrets == nil {
+		credentials.secrets = map[string]bool{}
+	}
+	credentials.secrets[id] = true
+}
+
+func (credentials *Credentials) chosenSecrets() map[string]bool {
+	credentials.secretMu.Lock()
+	defer credentials.secretMu.Unlock()
+	return maps.Clone(credentials.secrets)
+}
+
 // Stream returns the stream runner used by application and transfer managers.
 func (credentials *Credentials) Stream() remote.StreamRunner {
 	return credentials.stream
@@ -161,12 +195,125 @@ const NoSSH = "@"
 
 var errNoSSH = errors.New("this session has no SSH account")
 
-func refuseSSH(context.Context, string, string, io.Writer, io.Writer) (int, error) {
-	return -1, errNoSSH
+// sshAccount is one SSH account of the session.
+type sshAccount struct {
+	profile string
+	runner  remote.Runner
+	stream  remote.StreamRunner
+	direct  bool             // without a proxy: owner edits take effect at once
+	live    *sshlive.Runtime // set for direct accounts of a directory database
 }
 
-func refuseSSHStream(context.Context, string, string, io.Reader, io.Writer, io.Writer) (int, error) {
-	return -1, errNoSSH
+// openSSH prepares the accounts; nothing connects yet.
+func (credentials *Credentials) openSSH(v *vault.Vault, accounts []sessionchoice.SSH) error {
+	credentials.accounts = make(map[string]sshAccount, len(accounts))
+	for _, chosen := range accounts {
+		target := v.Targets[chosen.Profile]
+		config, err := target.ClientConfig()
+		if err != nil {
+			return err
+		}
+		account := sshAccount{profile: chosen.Profile, direct: v.Version == 2 && target.Proxy == nil}
+		if account.runner, err = remote.NewCredentialRunner(chosen.Profile, target.Address, config); err != nil {
+			return err
+		}
+		if account.stream, err = remote.NewCredentialStreamRunner(chosen.Profile, target.Address, config); err != nil {
+			return err
+		}
+		credentials.accounts[chosen.Name] = account
+		credentials.targets = append(credentials.targets, chosen.Name)
+	}
+	credentials.runner = func(ctx context.Context, target, command string, stdout, stderr io.Writer) (int, error) {
+		account, ok := credentials.accounts[target]
+		if !ok {
+			return -1, errNoSSH
+		}
+		return account.runner(ctx, account.profile, command, stdout, stderr)
+	}
+	credentials.stream = func(ctx context.Context, target, command string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+		account, ok := credentials.accounts[target]
+		if !ok {
+			return -1, errNoSSH
+		}
+		return account.stream(ctx, account.profile, command, stdin, stdout, stderr)
+	}
+	return nil
+}
+
+// sshStatus reports one account: an unavailable one, or the one that used the
+// newest state of the database.
+func (credentials *Credentials) sshStatus() sshlive.Status {
+	var result sshlive.Status
+	for _, name := range credentials.targets {
+		live := credentials.accounts[name].live
+		if live == nil {
+			continue
+		}
+		status := live.Status()
+		if status.Unavailable {
+			return status
+		}
+		if result.Profile == "" || status.DesiredRevision > result.DesiredRevision {
+			result = status
+		}
+	}
+	return result
+}
+
+// choose asks the owner what the session may use. Without a terminal the last
+// choice holds, but remote MCP connections are never opened unasked. remember
+// tells whether the choice has to be saved.
+func choose(ctx context.Context, v *vault.Vault, path, name string) (choice sessionchoice.Choice, digest [32]byte, remember bool, err error) {
+	options := sessionchoice.Options{NoSSH: name == NoSSH || name == "" && len(v.Targets) == 0}
+	if name != "" && name != NoSSH {
+		profile, err := credential.ChooseCredential(v, name)
+		if err == nil {
+			err = v.Targets[profile].RequireUsage("agent")
+		}
+		if err != nil {
+			return choice, digest, false, err
+		}
+		options.Profile = profile
+	}
+	offer := sessionchoice.New(v, options)
+	choice = offer.Choice()
+	if offer.Decide() {
+		terminal := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+		if !terminal && offer.HasMCP() {
+			return choice, digest, false, errors.New("remote MCP selection requires a trusted input and output terminal")
+		}
+		if terminal {
+			if digest, err = credential.CredentialCipherDigest(path); err != nil {
+				return choice, digest, false, errors.New("the session choice could not verify the saved database")
+			}
+			if choice, err = ask(ctx, offer); err != nil {
+				return choice, digest, false, err
+			}
+			remember = v.RemoteMCP != nil || !choice.Record.Equal(v.LastSession)
+		}
+	}
+	if len(choice.SSH) == 0 && !options.NoSSH && !offer.Decide() {
+		_, _, _, err := credential.SSHCredential(v, name, "agent") // explains why the usual account cannot be used
+		return choice, digest, false, cmp.Or(err, errNoSSH)
+	}
+	fmt.Fprintln(os.Stderr, offer.Summary(choice))
+	return choice, digest, remember, nil
+}
+
+func ask(ctx context.Context, offer *sessionchoice.Offer) (sessionchoice.Choice, error) {
+	model, err := offer.Model()
+	if err != nil {
+		return sessionchoice.Choice{}, err
+	}
+	if _, err := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run(); err != nil {
+		return sessionchoice.Choice{}, errors.New("the session choice stopped before confirmation")
+	}
+	chosen, confirmed := model.Result()
+	choice, valid := offer.Apply(chosen)
+	if !confirmed || !valid {
+		return sessionchoice.Choice{}, errors.New("session choice cancelled; no database changes were made")
+	}
+	return choice, nil
 }
 
 // Load opens the vault credential and assembles the agent session state in
@@ -178,8 +325,7 @@ func refuseSSHStream(context.Context, string, string, io.Reader, io.Writer, io.W
 // acquired so far.
 //
 // NoSSH as the name starts a session with remote MCP connections only. An empty
-// name means that the owner named no account: it is "main", or a session
-// without SSH when the database has no SSH account at all.
+// name means that the owner named no account and chooses in the terminal.
 func Load(ctx context.Context, path, name string) (*Credentials, error) {
 	if name != "" && name != NoSSH {
 		if err := credential.ValidateCredentialSelection(name); err != nil {
@@ -197,190 +343,162 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 		}
 	}()
 	credentials := &Credentials{guard: FixedOutputGuard(nil)}
-	noSSH := name == NoSSH || name == "" && v.Version == 2 && len(v.Targets) == 0
-	selected := mcpdirectory.NoSSH
-	if noSSH {
-		if v.Version != 2 {
+	if v.Version != 2 {
+		if name == NoSSH {
 			return nil, errors.New("a session without SSH needs a directory database")
 		}
-		credentials.runner, credentials.stream = refuseSSH, refuseSSHStream
-	} else {
-		var config *ssh.ClientConfig
-		var address string
-		config, address, selected, err = credential.SSHCredential(v, name, "agent")
+		_, _, profile, err := credential.SSHCredential(v, name, "agent")
 		if err != nil {
 			return nil, err
 		}
-		if credentials.runner, err = remote.NewCredentialRunner(selected, address, config); err != nil {
+		if err := credentials.openSSH(v, []sessionchoice.SSH{{Name: profile, Profile: profile}}); err != nil {
 			return nil, err
 		}
-		if credentials.stream, err = remote.NewCredentialStreamRunner(selected, address, config); err != nil {
-			return nil, err
-		}
-		credentials.targets = []string{selected}
-	}
-	liveSSH := false
-	if v.Version == 2 {
-		selectedTarget, exists := v.Targets[selected]
-		liveSSH = exists && selectedTarget.Proxy == nil
-	}
-	if v.Version == 2 {
-		var choice mcpselect.Choice
-		var capture *mcpgrant.Capture
-		var originDigest [32]byte
-		if v.RemoteMCP != nil {
-			if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-				return nil, errors.New("remote MCP selection requires a trusted input and output terminal")
-			}
-			var readErr error
-			originDigest, readErr = credential.CredentialCipherDigest(path)
-			if readErr != nil {
-				return nil, errors.New("remote MCP selection could not verify the saved database")
-			}
-			model, modelErr := mcpselect.New(selected, 0, v.RemoteMCP.Metadata())
-			if modelErr != nil {
-				return nil, errors.New("remote MCP selection metadata is unavailable")
-			}
-			sshNames := make(map[string]string, len(v.Servers))
-			for id, server := range v.Servers {
-				sshNames[id] = server.Name
-			}
-			model.NameSSHServers(sshNames)
-			if _, runErr := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run(); runErr != nil {
-				return nil, errors.New("remote MCP selection stopped before confirmation")
-			}
-			var confirmed bool
-			choice, confirmed = model.Result()
-			if !confirmed || choice.Profile != selected || choice.Revision != 0 {
-				return nil, errors.New("remote MCP selection cancelled; no database changes were made")
-			}
-			if len(choice.Bindings) != 0 {
-				capture, err = v.RemoteMCPCapture(ctx, path, originDigest, selected, choice.Bindings)
-				if err != nil {
-					return nil, errors.New("remote MCP capture could not validate the selected saved state")
-				}
-			}
-		}
-		hasRemoteMCP := v.RemoteMCP != nil
-		credentials.capture = capture
-		owner, err := ownerdb.Adopt(ctx, path, v)
-		if err != nil {
-			return credentials, err
-		}
-		credentials.owner, adopted = owner, true
-		if capture != nil && capture.HasJackBindings() {
-			credentials.signedMint, err = installSignedMint(capture, owner)
-			if err != nil {
-				return credentials, err
-			}
-		}
-		if err := refuseJackCapture(capture != nil && capture.HasJackBindings(), credentials.signedMint); err != nil {
-			return credentials, err
-		}
-		if hasRemoteMCP {
-			if err := owner.RememberRemoteMCPAt(ctx, 0, originDigest, selected, choice.Bindings); err != nil {
-				return credentials, err
-			}
-			if err := owner.Flush(ctx); err != nil {
-				return credentials, errors.New("remote MCP preference save is pending; inspect owner database persistence")
-			}
-			metadata, databaseStatus, savedDigest, receiptErr := owner.MetadataSnapshot()
-			diskDigest, diskErr := credential.CredentialCipherDigest(path)
-			var savedPreference []mcpdirectory.Binding
-			preferenceExists := false
-			if metadata.RemoteMCP.Last != nil {
-				savedPreference, preferenceExists = metadata.RemoteMCP.Last[selected]
-			}
-			if receiptErr != nil || diskErr != nil || databaseStatus.Err != nil || databaseStatus.Pending || databaseStatus.Revision != 1 || databaseStatus.SavedRevision != 1 || savedDigest == ([32]byte{}) || diskDigest != savedDigest || !preferenceExists || !slices.Equal(savedPreference, choice.Bindings) {
-				return credentials, errors.New("remote MCP preference save receipt did not match the expected revision")
-			}
-			if capture != nil {
-				launch, issueErr := capture.Issue(ctx, selected, 0, choice.Bindings)
-				if issueErr != nil {
-					return credentials, errors.New("remote MCP launch preparation failed")
-				}
-				credentials.mcpLaunch = launch
-				launchGuard, guardErr := launch.Guard()
-				if guardErr != nil {
-					// A failed guard take consumes the launch; leave it on the
-					// credentials so finish still closes it.
-					return credentials, errors.New("remote MCP launch preparation failed")
-				}
-				upstreams := launch.Upstreams()
-				kinds := launch.Kinds()
-				if len(kinds) != len(upstreams) {
-					return credentials, errors.New("remote MCP launch preparation failed")
-				}
-				handles := make([]mcpbridge.UpstreamHandle, 0, len(upstreams))
-				for index, upstream := range upstreams {
-					mapped, mapErr := mapLaunchUpstream(kinds[index], upstream)
-					if mapErr != nil {
-						return credentials, errors.New("remote MCP launch preparation failed")
-					}
-					handles = append(handles, mapped)
-				}
-				runtime, openErr := mcpbridge.Open(ctx, handles, launchGuard, launch.Close, choice.Bindings)
-				if openErr != nil {
-					// Open is pure validation; the launch stays owned by the
-					// credentials and finish closes it.
-					return credentials, errors.New("remote MCP launch preparation failed")
-				}
-				credentials.mcpBridge = runtime
-				credentials.mcpLaunchUsed = true // ownership transferred to the bridge
-				if runtime.BindSecrets(func(context.Context) (map[string][]byte, error) { return owner.UsableSecrets("") }) != nil {
-					return credentials, errors.New("remote MCP launch preparation failed")
-				}
-				origins := remoteOrigins(metadata.RemoteMCP, choice.Bindings)
-				if runtime.ConfigureOrigins(origins) != nil {
-					return credentials, errors.New("remote MCP launch preparation failed")
-				}
-				for index, origin := range origins {
-					fmt.Fprintf(os.Stderr, "Remote MCP tool prefix %s: server %q, account %q\n", mcpbridge.ToolNamespace(choice.Bindings[index]), origin.Server, origin.Account)
-				}
-				fmt.Fprintln(os.Stderr, "Remote MCP bridge is active for this session's selected connections.")
-			}
-		}
-		baseGuard, guardErr := owner.OutputGuard(ctx)
-		if guardErr != nil || baseGuard == nil {
-			if credentials.mcpLaunch != nil {
-				return credentials, errors.New("owner output guard is unavailable")
-			}
-		} else {
-			credentials.guard = func(guardCtx context.Context) (*outputguard.Snapshot, error) {
-				ownerGuard, err := owner.OutputGuard(guardCtx)
-				if err != nil {
-					return nil, outputguard.ErrGuard
-				}
-				if credentials.mcpLaunch == nil {
-					return ownerGuard, nil
-				}
-				launchGuard, err := credentials.mcpLaunch.Guard()
-				if err != nil {
-					return nil, outputguard.ErrGuard
-				}
-				merged, err := outputguard.Union(ownerGuard, launchGuard)
-				if err != nil {
-					return nil, outputguard.ErrGuard
-				}
-				return merged, nil
-			}
-		}
-		if liveSSH {
-			credentials.ssh, err = ownerssh.Open(ctx, path, selected, owner)
-			if err != nil {
-				return credentials, ownerssh.ErrUnavailable
-			}
-			owner.SetSSHStatus(credentials.ssh.Status)
-		}
-		service, err := ownerservice.Start(ctx, owner, ownerservice.DefaultVerifier())
-		if err != nil {
-			return credentials, err
-		}
-		credentials.service = service
-	} else {
 		snapshot, _ := v.LegacyOutputGuard(ctx, path)
 		credentials.guard = FixedOutputGuard(snapshot)
+		return credentials, nil
 	}
+	choice, originDigest, remember, err := choose(ctx, v, path, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := credentials.openSSH(v, choice.SSH); err != nil {
+		return nil, err
+	}
+	credentials.secrets = choice.Secrets
+	selected := choice.Context()
+	var capture *mcpgrant.Capture
+	if len(choice.MCP) != 0 {
+		capture, err = v.RemoteMCPCapture(ctx, path, originDigest, selected, choice.MCP)
+		if err != nil {
+			return nil, errors.New("remote MCP capture could not validate the selected saved state")
+		}
+	}
+	hasRemoteMCP := v.RemoteMCP != nil
+	credentials.capture = capture
+	owner, err := ownerdb.Adopt(ctx, path, v)
+	if err != nil {
+		return credentials, err
+	}
+	credentials.owner, adopted = owner, true
+	if capture != nil && capture.HasJackBindings() {
+		credentials.signedMint, err = installSignedMint(capture, owner)
+		if err != nil {
+			return credentials, err
+		}
+	}
+	if err := refuseJackCapture(capture != nil && capture.HasJackBindings(), credentials.signedMint); err != nil {
+		return credentials, err
+	}
+	if remember {
+		if remember, err = sessionchoice.Remember(ctx, owner, originDigest, choice, hasRemoteMCP); err != nil {
+			return credentials, err
+		}
+	}
+	if remember {
+		if err := owner.Flush(ctx); err != nil {
+			return credentials, errors.New("the session choice is not saved yet; inspect owner database persistence")
+		}
+		metadata, databaseStatus, savedDigest, receiptErr := owner.MetadataSnapshot()
+		diskDigest, diskErr := credential.CredentialCipherDigest(path)
+		var savedPreference []mcpdirectory.Binding
+		preferenceExists := !hasRemoteMCP
+		if metadata.RemoteMCP.Last != nil && hasRemoteMCP {
+			savedPreference, preferenceExists = metadata.RemoteMCP.Last[selected]
+		}
+		if receiptErr != nil || diskErr != nil || databaseStatus.Err != nil || databaseStatus.Pending || databaseStatus.Revision != 1 || databaseStatus.SavedRevision != 1 || savedDigest == ([32]byte{}) || diskDigest != savedDigest || !preferenceExists || !slices.Equal(savedPreference, choice.MCP) {
+			return credentials, errors.New("the saved session choice did not match the expected revision")
+		}
+		if capture != nil {
+			launch, issueErr := capture.Issue(ctx, selected, 0, choice.MCP)
+			if issueErr != nil {
+				return credentials, errors.New("remote MCP launch preparation failed")
+			}
+			credentials.mcpLaunch = launch
+			launchGuard, guardErr := launch.Guard()
+			if guardErr != nil {
+				// A failed guard take consumes the launch; leave it on the
+				// credentials so finish still closes it.
+				return credentials, errors.New("remote MCP launch preparation failed")
+			}
+			upstreams := launch.Upstreams()
+			kinds := launch.Kinds()
+			if len(kinds) != len(upstreams) {
+				return credentials, errors.New("remote MCP launch preparation failed")
+			}
+			handles := make([]mcpbridge.UpstreamHandle, 0, len(upstreams))
+			for index, upstream := range upstreams {
+				mapped, mapErr := mapLaunchUpstream(kinds[index], upstream)
+				if mapErr != nil {
+					return credentials, errors.New("remote MCP launch preparation failed")
+				}
+				handles = append(handles, mapped)
+			}
+			runtime, openErr := mcpbridge.Open(ctx, handles, launchGuard, launch.Close, choice.MCP)
+			if openErr != nil {
+				// Open is pure validation; the launch stays owned by the
+				// credentials and finish closes it.
+				return credentials, errors.New("remote MCP launch preparation failed")
+			}
+			credentials.mcpBridge = runtime
+			credentials.mcpLaunchUsed = true // ownership transferred to the bridge
+			if runtime.BindSecrets(func(context.Context) (map[string][]byte, error) {
+				return owner.UsableSecrets("", credentials.chosenSecrets())
+			}) != nil {
+				return credentials, errors.New("remote MCP launch preparation failed")
+			}
+			origins := remoteOrigins(metadata.RemoteMCP, choice.MCP)
+			if runtime.ConfigureOrigins(origins) != nil {
+				return credentials, errors.New("remote MCP launch preparation failed")
+			}
+			for index, origin := range origins {
+				fmt.Fprintf(os.Stderr, "Remote MCP tool prefix %s: server %q, account %q\n", mcpbridge.ToolNamespace(choice.MCP[index]), origin.Server, origin.Account)
+			}
+			fmt.Fprintln(os.Stderr, "Remote MCP bridge is active for this session's selected connections.")
+		}
+	}
+	baseGuard, guardErr := owner.OutputGuard(ctx)
+	if guardErr != nil || baseGuard == nil {
+		if credentials.mcpLaunch != nil {
+			return credentials, errors.New("owner output guard is unavailable")
+		}
+	} else {
+		credentials.guard = func(guardCtx context.Context) (*outputguard.Snapshot, error) {
+			ownerGuard, err := owner.OutputGuard(guardCtx)
+			if err != nil {
+				return nil, outputguard.ErrGuard
+			}
+			if credentials.mcpLaunch == nil {
+				return ownerGuard, nil
+			}
+			launchGuard, err := credentials.mcpLaunch.Guard()
+			if err != nil {
+				return nil, outputguard.ErrGuard
+			}
+			merged, err := outputguard.Union(ownerGuard, launchGuard)
+			if err != nil {
+				return nil, outputguard.ErrGuard
+			}
+			return merged, nil
+		}
+	}
+	for name, account := range credentials.accounts {
+		if !account.direct {
+			continue
+		}
+		if account.live, err = ownerssh.Open(ctx, path, account.profile, owner); err != nil {
+			return credentials, ownerssh.ErrUnavailable
+		}
+		credentials.accounts[name] = account
+	}
+	if status := credentials.sshStatus(); status.Profile != "" {
+		owner.SetSSHStatus(credentials.sshStatus)
+	}
+	service, err := ownerservice.Start(ctx, owner, ownerservice.DefaultVerifier())
+	if err != nil {
+		return credentials, err
+	}
+	credentials.service = service
 	return credentials, nil
 }
 
@@ -756,13 +874,41 @@ func (h remoteChannelHandler) Call(ctx context.Context, tool string, raw []byte)
 // agentSSHSetup pairs the runner with an optional live SSH admission runtime
 // and the secrets that a command may name as {{KEY}}.
 type agentSSHSetup struct {
-	runner  remote.Runner
-	runtime *sshlive.Runtime
-	secrets secretjobs.Source
+	runner   remote.Runner
+	accounts map[string]sshAccount
+	secrets  secretjobs.Source
+}
+
+func (setup agentSSHSetup) live() bool {
+	for _, account := range setup.accounts {
+		if account.live != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// admit prepares one job with the current state of the account. A proxied
+// account keeps the state from the start of the session.
+func (setup agentSSHSetup) admit(ctx context.Context, target, command string) (remote.AdmittedOperation, bool, error) {
+	account, ok := setup.accounts[target]
+	if !ok {
+		return remote.AdmittedOperation{}, false, remote.ErrAdmission
+	}
+	if account.live == nil {
+		return remote.AdmittedOperation{Runner: setup.runner}, false, nil
+	}
+	operation, err := account.live.Admit(ctx, account.profile, command)
+	if run := operation.Runner; run != nil {
+		operation.Runner = func(ctx context.Context, _, command string, stdout, stderr io.Writer) (int, error) {
+			return run(ctx, account.profile, command, stdout, stderr)
+		}
+	}
+	return operation, true, err
 }
 
 func (setup agentSSHSetup) manager(ctx context.Context, targets []string, guard remote.GuardProvider, noOutputFilter bool) *remote.Manager {
-	if setup.runtime == nil {
+	if !setup.live() {
 		return remote.NewGuardedManager(ctx, targets, secretjobs.Runner(setup.runner, setup.secrets), guard)
 	}
 	return remote.NewAdmittedManager(ctx, targets, secretjobs.Admission(func(admitCtx context.Context, target, command string) (remote.AdmittedOperation, error) {
@@ -773,11 +919,11 @@ func (setup agentSSHSetup) manager(ctx context.Context, targets []string, guard 
 		if err != nil || extra == nil {
 			return remote.AdmittedOperation{}, remote.ErrAdmission
 		}
-		operation, err := setup.runtime.Admit(admitCtx, target, command)
+		operation, live, err := setup.admit(admitCtx, target, command)
 		if err != nil {
 			return remote.AdmittedOperation{}, remote.ErrAdmission
 		}
-		if noOutputFilter {
+		if noOutputFilter || !live {
 			// Keep mandatory upstream masks while bypassing known-literal filtering.
 			operation.Guard = extra
 			return operation, nil
@@ -795,9 +941,11 @@ func (setup agentSSHSetup) manager(ctx context.Context, targets []string, guard 
 // SSH admission runtime is present, an admitted manager otherwise, merging
 // or bypassing the known-literal output filter as requested.
 func (credentials *Credentials) Manager(ctx context.Context, targets []string, guard remote.GuardProvider, noOutputFilter bool) *remote.Manager {
-	setup := agentSSHSetup{runner: credentials.runner, runtime: credentials.ssh}
+	setup := agentSSHSetup{runner: credentials.runner, accounts: credentials.accounts}
 	if database := credentials.OwnerDatabase(); database != nil {
-		setup.secrets = database.UsableSecrets
+		setup.secrets = func(target string) (map[string][]byte, error) {
+			return database.UsableSecrets(credentials.accounts[target].profile, credentials.chosenSecrets())
+		}
 	}
 	return setup.manager(ctx, targets, guard, noOutputFilter)
 }

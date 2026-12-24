@@ -133,3 +133,12 @@ func (b backend) Submit(change vault.OwnerChange) error {
 		return err
 	})
 }
+
+// GlobalSecrets returns the values of all global secrets by name.
+func (o *Owner) GlobalSecrets() map[string][]byte {
+	chosen := map[string]bool{}
+	for id := range o.Vault.Secrets {
+		chosen[id] = true
+	}
+	return o.Vault.UsableSecrets("", chosen)
+}

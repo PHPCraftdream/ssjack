@@ -56,7 +56,7 @@ func TestNativeRemoteMCPConnectedStartupChild(t *testing.T) {
 	}
 	code, err := cli.Run(ctx, args)
 	if scenario == "connected-cancel" {
-		if code != 1 || err == nil || err.Error() != "remote MCP selection cancelled; no database changes were made" {
+		if code != 1 || err == nil || err.Error() != "session choice cancelled; no database changes were made" {
 			t.Fatal("connected prelaunch cancellation was not refused")
 		}
 		fmt.Fprintln(os.Stderr, "REMOTE-MCP-CONNECTED-CANCEL-VERIFIED")

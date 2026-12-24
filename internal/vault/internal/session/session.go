@@ -531,7 +531,7 @@ func jackBindingCount(v *Vault) int {
 // UsableSecrets returns copies of the values a job of this SSH profile may
 // use, by key: the global ones and those of its server. An empty profile gets
 // the global ones.
-func (s *Session) UsableSecrets(profile string) (map[string][]byte, error) {
+func (s *Session) UsableSecrets(profile string, chosen map[string]bool) (map[string][]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.closing || s.state == nil {
@@ -545,7 +545,7 @@ func (s *Session) UsableSecrets(profile string) (map[string][]byte, error) {
 			}
 		}
 	}
-	return s.state.UsableSecrets(serverID), nil
+	return s.state.UsableSecrets(serverID, chosen), nil
 }
 
 // MCPJackSignerAt returns the signing identity of one private binding from the

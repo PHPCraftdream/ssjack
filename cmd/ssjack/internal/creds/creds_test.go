@@ -126,7 +126,7 @@ func TestSecretsMakeTheRoundTrip(t *testing.T) {
 	f.refuse("add --replace", "import secret --name TOKEN --file", f.file("new", "new value\n"))
 	f.refuse("no such credential", "import secret --name OTHER --replace --file", f.path("new"))
 	f.run("import secret --name TOKEN --replace --file", f.path("new"))
-	if got := string(f.owner.Vault.UsableSecrets("")["TOKEN"]); got != "new value" {
+	if got := string(f.owner.GlobalSecrets()["TOKEN"]); got != "new value" {
 		t.Errorf("after the import: %q", got)
 	}
 	f.typed = []string{"abc"}
