@@ -119,6 +119,34 @@ sh "$root/install.sh" --install-dir "$latest"
 
 bash "$root/tests/installers-local.sh" "$root" "$fixture" "$temporary"
 
+# Without --install-dir, a system directory that is closed to the user is replaced
+# by one in the home directory, unless it already holds ssjack.
+system="$temporary/system"
+mkdir "$system" "$temporary/home"
+sed "s|^system_dir=.*|system_dir='$system'|" "$root/install.sh" > "$temporary/default.sh"
+default_install() { HOME="$temporary/home" sh "$temporary/default.sh" --version v0.0.0-test; }
+default_install
+[[ -f "$system/ssjack" && ! -e "$temporary/home/.local" ]]
+if [[ "$("$SSJACK_REAL_ID" -u)" != 0 ]]; then
+    chmod 0555 "$system"
+    if default_install; then printf 'A second copy would shadow the system-wide one.\n' >&2; exit 1; fi
+    [[ ! -e "$temporary/home/.local" ]]
+    chmod 0755 "$system"
+    rm "$system/ssjack"
+    chmod 0555 "$system"
+    default_install
+    [[ "$(hash_file "$temporary/home/.local/bin/ssjack")" == "$(hash_file "$fixture")" && ! -e "$system/ssjack" ]]
+    chmod 0755 "$system"
+    # As on a new Mac: the directory is missing and its parent belongs to root.
+    rm -r "$system" "$temporary/home/.local"
+    mkdir "$system"
+    sed "s|^system_dir=.*|system_dir='$system/bin'|" "$root/install.sh" > "$temporary/default.sh"
+    chmod 0555 "$system"
+    default_install
+    [[ -f "$temporary/home/.local/bin/ssjack" ]]
+    chmod 0755 "$system"
+fi
+
 before="$(wc -l < "$SSJACK_CURL_CALLS")"
 saved_arch="$SSJACK_FAKE_ARCH"
 export SSJACK_FAKE_ARCH='unsupported-test-cpu'

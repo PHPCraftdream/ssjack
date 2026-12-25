@@ -41,9 +41,12 @@ class ReleaseTests(unittest.TestCase):
         self.release = WORKFLOWS["release.yml"]
 
     def test_later_jobs_use_the_commit_resolved_once(self):
-        self.assertEqual(self.release.count("refs/tags/${{ inputs.tag }}"), 1)
+        validate = job(self.release, "validate")
+        self.assertIn("ref: ${{ github.sha }}", validate)
+        self.assertIn('"$GITHUB_REF" != "refs/tags/$TAG"', validate)
         self.assertIn("source_ref: ${{ needs.validate.outputs.sha }}", job(self.release, "checks"))
-        self.assertIn("ref: ${{ needs.validate.outputs.sha }}", job(self.release, "build"))
+        for name in ("build", "bundle", "install"):
+            self.assertIn("ref: ${{ needs.validate.outputs.sha }}", job(self.release, name))
         publish = job(self.release, "publish")
         self.assertLess(publish.index('[[ "$current" != "$SOURCE_SHA" ]]'), publish.index("gh release create"))
         self.assertIn("--verify-tag", publish)
@@ -55,6 +58,15 @@ class ReleaseTests(unittest.TestCase):
         for permission in ("id-token: write", "attestations: write", "contents: write"):
             self.assertEqual(self.release.count(permission), 1)
         self.assertIn("needs: [validate, bundle, attest]", job(self.release, "publish"))
+
+    def test_nothing_is_published_before_it_was_installed_everywhere(self):
+        install = job(self.release, "install")
+        for runner in ("ubuntu-24.04", "ubuntu-24.04-arm", "macos-15-intel", "macos-15", "windows-2025", "windows-11-arm"):
+            self.assertRegex(install, r"os: \[.*\b" + re.escape(runner) + r"[,\]]")
+        self.assertIn("needs: [bundle, install]", job(self.release, "attest"))
+        for name in ("attest", "publish"):
+            self.assertIn("if: ${{ inputs.publish }}", job(self.release, name))
+        self.assertIn("sha256sum install.* ssjack_*", job(self.release, "bundle"))
 
     def test_release_build_restores_no_shared_cache(self):
         self.assertIn("cache: false", job(self.release, "build"))

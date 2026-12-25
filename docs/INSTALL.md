@@ -2,6 +2,30 @@
 
 The root `build.sh` (Linux/macOS) and `build.ps1` (Windows) build this source checkout and install the result. They delegate verified publication to the existing `install.sh` / `install.ps1`; there is one replacement/rollback implementation. The installers can also consume published releases or reviewed local artifacts directly. No script stops processes, elevates itself, changes a database or creates a release.
 
+## Install a release
+
+Linux and macOS:
+
+```sh
+curl -fsSLO https://github.com/PHPCraftdream/ssjack/releases/latest/download/install.sh
+sh install.sh
+```
+
+The binary goes to `/usr/local/bin`. If you may not write there and it holds no `ssjack`, the installer uses `$HOME/.local/bin` instead and tells you when that directory is missing from PATH. `--install-dir DIRECTORY` selects another one, `--version TAG` another release.
+
+Windows, in PowerShell:
+
+```powershell
+Invoke-WebRequest -UseBasicParsing https://github.com/PHPCraftdream/ssjack/releases/latest/download/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+The binary goes to `%LOCALAPPDATA%\Programs\ssjack\bin`, which is added to your PATH; open a new terminal afterwards. `-ExecutionPolicy Bypass` applies to this one process only: Windows refuses script files by default. `-InstallDir`, `-Version` and `-NoPathUpdate` change the defaults.
+
+Running the same commands again updates ssjack. To remove it, delete the binary and, on Windows, its PATH entry; databases are never touched.
+
+The binaries are not signed with an Apple or Microsoft certificate. A binary downloaded with a browser may therefore be blocked by Gatekeeper or SmartScreen; the installers are not affected. To check who built a file, see [below](#verifying-a-downloaded-release).
+
 ## Build this checkout and install globally
 
 Requirements: a complete Git checkout, Git on PATH, the local Go toolchain required by `go.mod`, and permission to write the chosen installation directory. Linux/macOS also need `sha256sum` or `shasum`; Windows uses PowerShell. Supported native OS/CPU targets are Windows/Linux/macOS on amd64/arm64. The scripts deliberately ignore cross-compilation environment settings and use pure Go (`CGO_ENABLED=0`). They do not install or upgrade Go; module dependencies may be downloaded using Go's normal checksum verification.

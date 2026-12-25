@@ -10,7 +10,8 @@ import subprocess
 SHARED = {"go.mod", "go.sum", "go.work", "go.work.sum", ".gitattributes"}
 BUILDERS = {"build.sh", "build.ps1"}
 INSTALLERS = {"install.sh", "install.ps1", "tests/installers.sh",
-              "tests/installers.ps1", "tests/installers-local.sh"} | BUILDERS
+              "tests/installers.ps1", "tests/installers-local.sh",
+              "tests/installers-release.sh", "tests/installers-release.ps1"} | BUILDERS
 CLI_ROOT = "cmd/ssjack"
 
 

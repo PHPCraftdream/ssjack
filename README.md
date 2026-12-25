@@ -200,7 +200,27 @@ not implemented by these narrow paths. See [SECURITY.md](SECURITY.md),
 
 ## Installation, verification and support
 
-The repository root includes build-and-install entry points for all supported OSes:
+Install the latest [release](https://github.com/PHPCraftdream/ssjack/releases). Until the
+first one is published, build this checkout as shown below.
+
+Linux and macOS:
+
+```sh
+curl -fsSLO https://github.com/PHPCraftdream/ssjack/releases/latest/download/install.sh
+sh install.sh
+```
+
+Windows, in PowerShell:
+
+```powershell
+Invoke-WebRequest -UseBasicParsing https://github.com/PHPCraftdream/ssjack/releases/latest/download/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Read the script before you run it. It downloads the binary for your system, checks its
+SHA-256 and needs no administrator rights; [the details](docs/INSTALL.md#install-a-release).
+
+The repository root also includes build-and-install entry points for all supported OSes:
 
 ```sh
 sh ./build.sh                         # Linux/macOS; default /usr/local/bin

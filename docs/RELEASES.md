@@ -4,9 +4,11 @@ The intended publisher is `PHPCraftdream/ssjack`. This document defines the cont
 
 ## Asset names
 
-Each release contains these raw executables and one checksum manifest:
+Each release contains these raw executables, the two installers and one checksum manifest:
 
 ```text
+install.sh
+install.ps1
 ssjack_linux_amd64
 ssjack_linux_arm64
 ssjack_darwin_amd64
@@ -24,39 +26,22 @@ Only HTTPS is accepted. Downloaded files go into a fresh temporary staging direc
 
 ## Running the installers
 
-Save and review the installer source before running it. Do not pipe a downloaded script directly into an interpreter.
-
-Linux/macOS, with the default system-wide destination (requires existing write permission):
-
-```sh
-sh ./install.sh
-```
-
-Or install for the current user and add the directory to PATH yourself:
-
-```sh
-sh ./install.sh --install-dir "$HOME/.local/bin"
-```
-
-Windows, honoring the existing PowerShell execution policy:
-
-```powershell
-.\install.ps1
-```
+Save and review the installer source before running it. Do not pipe a downloaded script directly into an interpreter. The commands are in [INSTALL.md](INSTALL.md#install-a-release).
 
 Select an explicit existing release with `--version <tag>` on Unix or `-Version <tag>` on Windows. `-InstallDir <directory>` selects the Windows destination; `-NoPathUpdate` suppresses persistent user PATH changes. Missing releases fail without replacing an installed executable. These examples do not imply that a release has been published yet.
 
 ## Release workflow
 
-`.github/workflows/release.yml` runs only through an explicit `workflow_dispatch` action. It accepts an **existing** version tag and a `publish` boolean that defaults to `false`.
+`.github/workflows/release.yml` runs only through an explicit `workflow_dispatch` action. It accepts a version tag and a `publish` boolean that defaults to `false`. The tag must exist only for publication.
 
-1. Validate the tag and resolve it once to a commit SHA. Every later job, including the reusable CI call, checks out that SHA.
+1. Validate the tag name and resolve the dispatched ref once to a commit SHA. Every later job, including the reusable CI call, checks out that SHA.
 2. Run the reusable CI workflow against that commit: formatting, native CLI build/help, platform tests, Linux race detection, and the vulnerability scan.
 3. Cross-build all six executables in GitHub runners with `CGO_ENABLED=0` and without a restored Go cache.
-4. Verify the exact asset set and generate `SHA256SUMS`.
+4. Verify the exact asset set, add the installers and generate `SHA256SUMS`.
 5. Retain the build as GitHub Actions artifacts for seven days.
-6. Only when explicitly selected, create a GitHub artifact attestation for the binaries and `SHA256SUMS`.
-7. Confirm the tag (annotated or lightweight) still points to the resolved commit, then publish a new GitHub Release using `--verify-tag`. Existing releases are not overwritten. Hyphenated versions are marked prerelease.
+6. Install these files with the real installers on Linux, macOS and Windows, on amd64 and arm64, and compare the build identity. Only the download is replaced by a local folder.
+7. Only when explicitly selected, create a GitHub artifact attestation for all release files.
+8. Confirm the tag (annotated or lightweight) still points to the resolved commit, then publish a new GitHub Release with the text of [RELEASE-NOTES.md](../RELEASE-NOTES.md) using `--verify-tag`. Existing releases are not overwritten. Hyphenated versions are marked prerelease.
 
 Publication must be dispatched on the tag itself, so that the attestation records the released tag and commit:
 
@@ -64,7 +49,13 @@ Publication must be dispatched on the tag itself, so that the attestation record
 gh workflow run release.yml --ref v1.2.3 -f tag=v1.2.3 -f publish=true
 ```
 
-In the Actions UI, select the same tag under "Use workflow from". A publishing run dispatched from a branch fails in the first job. A dry run (`publish=false`) may be dispatched from a branch. The tag must contain this version of the workflow. The final tag check cannot be atomic with release creation; a repository ruleset that forbids moving `v*` tags closes that gap.
+In the Actions UI, select the same tag under "Use workflow from". A publishing run dispatched from a branch fails in the first job. A dry run needs no tag and publishes nothing; it builds the dispatched commit and leaves the files in the artifact `release-assets`:
+
+```sh
+gh workflow run release.yml --ref main -f tag=v1.2.3 -f publish=false
+```
+
+The tag must contain this version of the workflow. The final tag check cannot be atomic with release creation; a repository ruleset that forbids moving `v*` tags closes that gap.
 
 To verify an attestation, see [INSTALL.md](INSTALL.md#verifying-a-downloaded-release).
 
@@ -72,7 +63,7 @@ Writing the workflow does not authorize the assistant to execute publication. Ta
 
 ## Installer behavior
 
-`install.sh` handles Linux and macOS. Its default destination is `/usr/local/bin`; users must provide the appropriate write permission themselves. A custom absolute installation directory can be selected without modifying shell profiles. A custom directory may need to be added to PATH manually.
+`install.sh` handles Linux and macOS. Its default destination is `/usr/local/bin`, or `$HOME/.local/bin` when the user may not write there and it holds no `ssjack`. It never elevates itself. A custom absolute installation directory can be selected without modifying shell profiles. A custom directory may need to be added to PATH manually.
 
 `install.ps1` handles Windows. Its default destination is the current user's local application programs directory under `ssjack/bin`. It adds that directory to the user's PATH unless disabled explicitly. It does not change the machine-wide PATH, request elevation, bypass PowerShell execution policy, or stop processes. A different destination can be selected if the user has permission to write there.
 

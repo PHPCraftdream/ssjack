@@ -5,10 +5,12 @@ repository='PHPCraftdream/ssjack'
 version=''
 candidate_path=''
 local_sha256=''
-install_dir='/usr/local/bin'
+system_dir='/usr/local/bin'
+install_dir=''
 
 usage() {
     printf '%s\n' 'Usage: sh install.sh [--version <tag>] [--install-dir <absolute-directory>] [--candidate <absolute-file> --sha256 <digest>]'
+    printf '%s\n' "Default directory: $system_dir, or \$HOME/.local/bin when you may not write there."
 }
 
 fail() {
@@ -24,7 +26,7 @@ while [ "$#" -gt 0 ]; do
             shift 2
             ;;
         --install-dir)
-            [ "$#" -ge 2 ] || fail 'Missing installation directory.'
+            [ "$#" -ge 2 ] && [ -n "$2" ] || fail 'Missing installation directory.'
             install_dir=$2
             shift 2
             ;;
@@ -53,6 +55,15 @@ case "$(uname -m)" in
     aarch64|arm64) arch='arm64' ;;
     *) fail 'Unsupported CPU architecture; expected amd64 or arm64.' ;;
 esac
+if [ -z "$install_dir" ]; then
+    install_dir=$system_dir
+    writable=$system_dir
+    [ -d "$writable" ] || writable=${system_dir%/*}
+    # An existing system-wide copy is never shadowed by a second one.
+    if [ ! -w "$writable" ] && [ ! -e "$system_dir/ssjack" ] && [ -n "${HOME:-}" ]; then
+        install_dir="$HOME/.local/bin"
+    fi
+fi
 case "$install_dir" in
     /*) ;;
     *) fail 'The installation directory must be absolute.' ;;

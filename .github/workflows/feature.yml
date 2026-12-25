@@ -240,7 +240,7 @@ jobs:
           suffix=''
           if [ "$RUNNER_OS" = Windows ]; then suffix='.exe'; fi
           go build -mod=readonly -trimpath -o "$RUNNER_TEMP/ssjack-install-fixture$suffix" ./tests/fixtures/installbinary
-          bash -n install.sh build.sh tests/installers.sh tests/installers-local.sh
+          bash -n install.sh build.sh tests/installers.sh tests/installers-local.sh tests/installers-release.sh
       - name: Test changed Unix installer
         if: steps.scope.outputs.installers == 'true' && runner.os != 'Windows'
         shell: bash
