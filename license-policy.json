@@ -42,7 +42,7 @@
     "plugins/ssjack-ui/.claude-plugin/plugin.json": {"kind": "file", "sha256": "9216edf8204641e8dc97052ae25126beaf0f94e573bd1b581cd4f433e9af5956"},
     "plugins/ssjack-ui/hooks/hooks.json": {"kind": "file", "sha256": "cb00289411841ac04db5314d4b9f838a1a1527019adc3aedd9155550cf729c23"},
     "plugins/ssjack-ui/hooks/register.tsx": {"kind": "file", "sha256": "cfe4ae23aeb6e29fc5d2b856bf17a5513193a726dd56cba67a5e821afb627a57"},
-    "plugins/ssjack-ui/hooks/lifecycle.ts": {"kind": "file", "sha256": "69ed7250185cc97f0413cc3312d659622f51a5ad766c022b4a0f12ac6a277701"},
+    "plugins/ssjack-ui/hooks/lifecycle.ts": {"kind": "file", "sha256": "f301f441ec81eda9d5212b7c578df6abe0f91a44e2d6c71d42a1a527e9e2de54"},
     "plugins/ssjack-ui/hooks/format.ts": {"kind": "file", "sha256": "15758179ad0573b336b6044630b77e7449745fca2c821bd0d273cb0bfadfb529"}
   }
 }
