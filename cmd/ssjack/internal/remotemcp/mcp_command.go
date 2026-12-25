@@ -232,7 +232,8 @@ func remoteMCPTool(registration *remoteMCPRegistration, channel *remoteChannel, 
 		if !registration.beginCall() {
 			return remoteMCPFailure(), nil
 		}
-		defer registration.endCall()
+		ended := registration.endCall
+		defer func() { ended() }()
 		if request == nil || request.Params == nil {
 			return remoteMCPFailure(), nil
 		}
@@ -243,10 +244,6 @@ func remoteMCPTool(registration *remoteMCPRegistration, channel *remoteChannel, 
 		if len(raw) > mcpchannel.MaxClientInputBytes {
 			return remoteMCPFailure(), nil
 		}
-		if !channel.calling.CompareAndSwap(false, true) {
-			return remoteMCPFailure(), nil
-		}
-		defer channel.calling.Store(false)
 		callCtx, cancel := context.WithCancel(ctx)
 		stop := context.AfterFunc(registration.ctx, cancel)
 		defer func() { stop(); cancel() }()
@@ -254,9 +251,30 @@ func remoteMCPTool(registration *remoteMCPRegistration, channel *remoteChannel, 
 		if !ok {
 			return remoteMCPFailure(), nil
 		}
-		result, err := channel.client.Call(callCtx, name, raw)
-		release()
-		if err != nil {
+		// An exchange that is cut off ends the channel for the whole session. So a
+		// canceled call returns at once, but its exchange runs to the end, and the
+		// next call waits for it.
+		type reply struct {
+			result []byte
+			err    error
+		}
+		replies := make(chan reply, 1)
+		finished := ended
+		ended = func() {}
+		go func() {
+			defer finished()
+			defer release()
+			result, err := channel.client.Call(registration.ctx, name, raw)
+			replies <- reply{result, err}
+		}()
+		var result []byte
+		select {
+		case answer := <-replies:
+			if answer.err != nil {
+				return remoteMCPFailure(), nil
+			}
+			result = answer.result
+		case <-callCtx.Done():
 			return remoteMCPFailure(), nil
 		}
 		var output mcp.CallToolResult

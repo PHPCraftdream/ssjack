@@ -92,6 +92,8 @@ func TestBoundedMCPStdioMessageByteLimitAtEOF(t *testing.T) {
 }
 
 func TestBoundedMCPStdioMessageCountAndMethods(t *testing.T) {
+	defer func(limit int) { maxMCPStdioMessages = limit }(maxMCPStdioMessages)
+	maxMCPStdioMessages = 4096
 	frame := []byte(`{"method":"ping"}` + "\n")
 	var stream []byte
 	for range maxMCPStdioMessages + 1 {

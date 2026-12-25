@@ -51,7 +51,8 @@ fails before a session is stored. The captured observed connection preserves `Cl
 Initialization is bounded by an 18 s `ConnectWait` timeout on a derived init
 context, while the established connection lives on the slot context, which is
 bounded by the session — the connection outlives the init
-bound for the slot's lifetime. The runtime prefers stateless protocol
+bound for the slot's lifetime. A failed call ends the connection of an ordinary
+remote server; that of an mcp-jack server stays, as each signed call stands alone. The runtime prefers stateless protocol
 `2026-07-28` through the pinned SDK's `server/discover`, bounded to at most two
 attempts (one SDK retry). Discovery refusal falls back to initialize-era
 negotiation, offering pinned `2025-06-18`; negotiated `2025-03-26` and

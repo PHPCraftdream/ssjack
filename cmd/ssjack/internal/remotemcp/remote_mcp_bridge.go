@@ -14,13 +14,12 @@ import (
 	"regexp"
 	"sort"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
 const remoteMCPRegistrationBudget = 15 * time.Second
-const maxRemoteMCPActiveCalls = 4
-const maxRemoteMCPCalls = 4096
+const maxRemoteMCPActiveCalls = 32 // running and waiting; the keeper runs four
+const maxRemoteMCPCalls = 1 << 20
 const maxRemoteMCPTools = mcpchannel.MaxChannels * mcpbridge.MaxInventoryTools
 
 type remoteMCPRegistration struct {
@@ -45,7 +44,6 @@ type remoteChannel struct {
 	client  *mcpchannel.Client
 	ordinal int
 	gate    chan struct{} // one channel request at a time
-	calling atomic.Bool
 }
 
 type remoteInventory struct {
@@ -153,7 +151,7 @@ func (r *remoteMCPRegistration) register(ctx context.Context, descriptors []mcpc
 				results <- remoteInventory{}
 				return
 			}
-			operation, cancel := context.WithTimeout(ctx, mcpchannel.OperationBudget)
+			operation, cancel := context.WithTimeout(ctx, mcpchannel.ExchangeBudget)
 			defer cancel()
 			client, err := mcpchannel.Connect(operation, descriptor)
 			if client == nil || err != nil {
@@ -270,7 +268,7 @@ func (r *remoteMCPRegistration) refresh(ctx context.Context, channel *remoteChan
 		return nil, false
 	}
 	// Not the request context: canceling an exchange drops the connection.
-	operation, done := context.WithTimeout(r.ctx, mcpchannel.OperationBudget)
+	operation, done := context.WithTimeout(r.ctx, mcpchannel.ExchangeBudget)
 	defer done()
 	data, err := channel.client.Describe(operation)
 	if err != nil {

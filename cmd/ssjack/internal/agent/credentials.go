@@ -579,29 +579,30 @@ func ownerSignedMintFactory(owner OwnerSession) SignedMintFactory {
 	}
 }
 
-// signedRoute opens the direct route of a binding, or its pinned SSH tunnel.
-func signedRoute(ctx context.Context, manager *ownerdb.Manager, binding mcpdirectory.JackBinding) (http.RoundTripper, *sshtunnel.Tunnel, error) {
+// signedRoute opens the direct route of a binding, or its pinned SSH tunnel,
+// which is opened again with the current state of the account when it ended.
+func signedRoute(ctx context.Context, manager *ownerdb.Manager, binding mcpdirectory.JackBinding) (http.RoundTripper, *sshtunnel.Reopening, error) {
 	if binding.Direct() {
 		route, err := mcpjack.NewDirectRoute(binding.URL)
 		return route, nil, err
 	}
-	_, status, _, err := manager.MetadataSnapshot()
-	if err != nil || status.Pending || status.Err != nil {
-		return nil, nil, errUnsupportedLaunchKind
-	}
-	config, address, hostKeys, err := manager.AgentAccountSSHAt(status.Revision, binding.SSHServerID, binding.SSHAccount)
-	if err != nil || config == nil || len(hostKeys) == 0 {
-		config, hostKeys = nil, nil
-		return nil, nil, errUnsupportedLaunchKind
-	}
 	target := net.JoinHostPort("127.0.0.1", strconv.Itoa(binding.Port))
-	tunnel, err := sshtunnel.Open(ctx, sshtunnel.Config{Address: address, ClientConfig: config, HostKeys: hostKeys, Target: target, MaxOpens: 4, OpenTimeout: 10 * time.Second, CloseGrace: 3 * time.Second})
-	config = nil
-	hostKeys = nil
-	if err != nil || ctx.Err() != nil {
-		if tunnel != nil {
-			_ = tunnel.Close()
+	tunnel, err := sshtunnel.NewReopening(ctx, func(ctx context.Context) (*sshtunnel.Tunnel, error) {
+		_, status, _, err := manager.MetadataSnapshot()
+		if err != nil || status.Pending || status.Err != nil {
+			return nil, errUnsupportedLaunchKind
 		}
+		config, address, hostKeys, err := manager.AgentAccountSSHAt(status.Revision, binding.SSHServerID, binding.SSHAccount)
+		if err != nil || config == nil || len(hostKeys) == 0 {
+			return nil, errUnsupportedLaunchKind
+		}
+		return sshtunnel.Open(ctx, sshtunnel.Config{Address: address, ClientConfig: config, HostKeys: hostKeys, Target: target, MaxOpens: 4, OpenTimeout: 10 * time.Second, CloseGrace: 3 * time.Second})
+	})
+	if err != nil {
+		return nil, nil, errUnsupportedLaunchKind
+	}
+	if ctx.Err() != nil {
+		_ = tunnel.Close()
 		return nil, nil, errUnsupportedLaunchKind
 	}
 	route, err := mcpjack.NewLoopbackRoute(target, tunnel.Dial)
@@ -613,7 +614,7 @@ func signedRoute(ctx context.Context, manager *ownerdb.Manager, binding mcpdirec
 }
 
 type signedTunnelCloser struct {
-	tunnel *sshtunnel.Tunnel
+	tunnel *sshtunnel.Reopening
 	signer *mcpjack.SeedSigner
 }
 

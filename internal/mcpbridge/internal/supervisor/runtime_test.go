@@ -15,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/PHPCraftdream/ssjack/internal/mcpbridge/internal/supervisor/signedkind"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/PHPCraftdream/ssjack/internal/wire"
@@ -708,4 +709,65 @@ func TestRuntimeLivesAsLongAsTheSession(t *testing.T) {
 	}
 	cancel()
 	<-r.ctx.Done()
+}
+
+// slowSigned answers a call only when it runs out of time.
+type slowSigned struct{ slow atomic.Bool }
+
+func (a *slowSigned) Invoke(ctx context.Context, _ string, _, out any) error {
+	if a.slow.Load() {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return json.Unmarshal([]byte(`{"content":[{"type":"text","text":"done"}]}`), out)
+}
+
+func (*slowSigned) ListTools(context.Context) ([]json.RawMessage, error) {
+	return []json.RawMessage{json.RawMessage(`{"name":"echo","inputSchema":{"type":"object"}}`)}, nil
+}
+
+type signedKindHandle struct{ *signedkind.Handle }
+
+func (signedKindHandle) Signed() {}
+
+func TestSlowSignedCallKeepsTheConnection(t *testing.T) {
+	defer func(budget time.Duration) { opBudget = budget }(opBudget)
+	opBudget = 200 * time.Millisecond
+	adapter := &slowSigned{}
+	handle, err := signedkind.NewHandle(adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, err := outputguard.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := mcpdirectory.Binding{ServerID: "s", AccountID: "a", ServerRevision: 1, AccountRevision: 1}
+	r, err := Open(t.Context(), []UpstreamHandle{signedKindHandle{handle}}, guard, func(context.Context) error { return nil }, []mcpdirectory.Binding{binding})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close(context.Background()) }()
+	if _, err := r.describe(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+	call := func() string {
+		t.Helper()
+		out, err := r.call(t.Context(), CallInput{Tool: ToolNamespace(binding) + "echo"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Result
+	}
+	for range 3 {
+		adapter.slow.Store(true)
+		if answer := call(); !strings.Contains(answer, "may have taken effect") || !strings.Contains(answer, `"isError":true`) {
+			t.Errorf("slow call: %s", answer)
+		}
+		adapter.slow.Store(false)
+		time.Sleep(20 * time.Millisecond) // the SDK reports the canceled call in the background
+		if answer := call(); !strings.Contains(answer, "done") {
+			t.Errorf("next call: %s", answer)
+		}
+	}
 }

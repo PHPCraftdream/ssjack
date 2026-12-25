@@ -541,6 +541,8 @@ func TestMCPStdioModernMetadataKeepsFrameDepthAndDuplicateBounds(t *testing.T) {
 }
 
 func TestMCPStdioUnsupportedMetaRefusalsSpendMessageBound(t *testing.T) {
+	defer func(limit int) { maxMCPStdioMessages = limit }(maxMCPStdioMessages)
+	maxMCPStdioMessages = 4096
 	var stream strings.Builder
 	for id := 1; id <= maxMCPStdioMessages; id++ {
 		fmt.Fprintf(&stream, `{"jsonrpc":"2.0","id":%d,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2099-01-01"}}}`+"\n", id)

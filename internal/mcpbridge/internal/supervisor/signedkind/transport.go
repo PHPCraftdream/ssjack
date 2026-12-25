@@ -34,7 +34,7 @@ import (
 var (
 	ErrUnavailable = errors.New("signed MCP transport unavailable")
 	ErrRefused     = errors.New("signed MCP operation refused")
-	ErrUncertain   = errors.New("signed MCP operation outcome uncertain; do not replay")
+	ErrUncertain   = errors.New("signed MCP operation outcome uncertain; do not replay: it may have taken effect, check the state first")
 	ErrClosed      = errors.New("signed MCP transport closed")
 )
 
@@ -381,6 +381,11 @@ func (c *connection) write(ctx context.Context, msg jsonrpc.Message) error {
 		return ErrRefused
 	}
 	if !req.ID.IsValid() {
+		// The SDK sends this when a call runs out of time. The call has its own
+		// limit; an error here would end the session.
+		if req.Method == "notifications/cancelled" {
+			return nil
+		}
 		if req.Method != "notifications/initialized" {
 			return ErrRefused
 		}
@@ -498,6 +503,8 @@ func (c *connection) write(ctx context.Context, msg jsonrpc.Message) error {
 		message := "signed MCP operation refused"
 		if mcpjack.IsUncertain(err) {
 			message = ErrUncertain.Error()
+		} else if errors.Is(err, mcpjack.ErrRoute) {
+			message += ": the server could not be reached, the call was not sent; try again later"
 		} else if errors.Is(err, mcpjack.ErrEncryption) {
 			message += ": one side requires encryption and the other has it off; the owner can change it with ssjack jack encryption"
 		}

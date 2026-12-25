@@ -459,9 +459,13 @@ func decodeMCPFrame(frame []byte) ([]jsonrpc.Message, bool, error) {
 	return []jsonrpc.Message{message}, false, err
 }
 
+// maxMCPStdioMessages is a backstop for a runaway client; reaching it ends every
+// tool of the session. Tests lower it.
+var maxMCPStdioMessages = 1 << 20
+
 const (
 	maxMCPStdioMessage  = 256 << 10
-	maxMCPStdioMessages = 4096
+	maxMCPStdioBatch    = 4096
 	mcpProtocol20241105 = "2024-11-05"
 	mcpProtocol20250326 = "2025-03-26"
 	mcpProtocol20250618 = "2025-06-18"
@@ -614,7 +618,7 @@ func (r *boundedMCPStdioReader) copyPending(target []byte) (int, error) {
 func (r *boundedMCPStdioReader) admitFrame() error {
 	var messages []json.RawMessage
 	if json.Unmarshal(r.frame, &messages) == nil {
-		if len(messages) == 0 || len(messages) > maxMCPStdioMessages-r.messages {
+		if len(messages) == 0 || len(messages) > min(maxMCPStdioBatch, maxMCPStdioMessages-r.messages) {
 			return errMCPStdioMessageCountLimit
 		}
 		for _, message := range messages {

@@ -72,7 +72,7 @@ func (c *Client) request(ctx context.Context, operation string, input any) ([]by
 	if err != nil || len(frame) > wire.MaxFrame {
 		return nil, ErrClient
 	}
-	callCtx, cancel := context.WithTimeout(ctx, OperationBudget)
+	callCtx, cancel := context.WithTimeout(ctx, ExchangeBudget)
 	defer cancel()
 	result, err := client.CallRaw(callCtx, operation, input)
 	limit := MaxResultBytes

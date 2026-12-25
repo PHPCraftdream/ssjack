@@ -17,7 +17,8 @@ const (
 	MaxResponse = 256 << 10
 	MaxHeaders  = 16 << 10
 	MaxActive   = 4
-	MaxMessages = 4096
+	// MaxMessages is a backstop for a runaway client; a long session stays far below.
+	MaxMessages = 1 << 20
 
 	// These metadata limits are local policy, not numeric limits in the SEP.
 	metadataValueMaxBytes = 256

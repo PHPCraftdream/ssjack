@@ -3,9 +3,11 @@ package mcpbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
@@ -314,6 +316,9 @@ func (r *Runtime) call(ctx context.Context, input CallInput) (CallOutput, error)
 	}
 	result, err := session.CallTool(opCtx, &mcp.CallToolParams{Name: names[index], Arguments: args})
 	if err != nil {
+		if _, signed := s.handle.(interface{ Signed() }); signed && s.ctx.Err() == nil {
+			return signedFailure(err)
+		}
 		r.failBinding(s)
 		return CallOutput{}, errCallFailed
 	}
@@ -333,4 +338,20 @@ func (r *Runtime) call(ctx context.Context, input CallInput) (CallOutput, error)
 		return CallOutput{}, errCallFailed
 	}
 	return CallOutput{Result: string(masked)}, nil
+}
+
+// signedFailure answers a failed call of a signed server and keeps the binding:
+// every signed call stands alone, so the next one may succeed. The text is ours,
+// the transport passes none from the network.
+func signedFailure(err error) (CallOutput, error) {
+	text := "no answer arrived in time: the call may have taken effect, so check the state before you repeat it"
+	var refused *jsonrpc.Error
+	if errors.As(err, &refused) {
+		text = refused.Message
+	}
+	result, err := json.Marshal(map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": text}}})
+	if err != nil {
+		return CallOutput{}, errCallFailed
+	}
+	return CallOutput{Result: string(result)}, nil
 }

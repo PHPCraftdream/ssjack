@@ -41,7 +41,7 @@ const (
 	MaxUpstreamArguments = 56 << 10
 	MaxResultBytes       = 64 << 10
 	MaxActiveOperations  = 4
-	MaxRuntimeMessages   = 4096
+	MaxRuntimeMessages   = 1 << 20
 	OpBudget             = 20 * time.Second
 	ConnectWait          = 18 * time.Second
 	DisconnectBudget     = time.Minute

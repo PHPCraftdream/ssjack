@@ -243,8 +243,8 @@ func TestModernBoundsMessageCount(t *testing.T) {
 		lists.Add(1)
 		return responseForID(wire.ID, `{"tools":[]}`), nil
 	})
-	if maxMessages != 4096 {
-		t.Fatalf("message cap = %d, want 4096", maxMessages)
+	if maxMessages != 1<<20 {
+		t.Fatalf("message cap = %d, want 1<<20", maxMessages)
 	}
 	conn.mu.Lock()
 	if conn.messages != 1 {

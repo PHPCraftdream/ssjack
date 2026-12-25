@@ -123,3 +123,63 @@ func TestChannelConnDoesNotClaimDeadlineSupport(t *testing.T) {
 		t.Fatal("SSH channel unexpectedly accepted a deadline")
 	}
 }
+
+func TestReopeningTunnelReplacesAnEndedOne(t *testing.T) {
+	const target = "127.0.0.1:8080"
+	var fixtures []*sshFixture
+	unreachable := false
+	r, err := NewReopening(t.Context(), func(context.Context) (*Tunnel, error) {
+		if unreachable {
+			return nil, errors.New("no network")
+		}
+		f := newFixture(t, true, false, true)
+		fixtures = append(fixtures, f)
+		return f.open(t, target, 2, time.Second)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		for _, f := range fixtures {
+			f.close(t)
+		}
+	}()
+	defer func() { _ = r.Close() }()
+	dial := func(tunnels int) {
+		t.Helper()
+		conn, err := r.Dial(t.Context(), "tcp", target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.Close()
+		if len(fixtures) != tunnels {
+			t.Fatalf("%d tunnels were opened, want %d", len(fixtures), tunnels)
+		}
+	}
+	dial(1)
+	dial(1)
+
+	// The network changed while nothing was sent.
+	_ = fixtures[0].conn.Close()
+	<-r.tunnel.done
+	dial(2)
+
+	// The way is closed for a while.
+	_ = fixtures[1].conn.Close()
+	<-r.tunnel.done
+	unreachable = true
+	if _, err := r.Dial(t.Context(), "tcp", target); !errors.Is(err, errUnavailable) {
+		t.Errorf("without a network: %v", err)
+	}
+	unreachable = false
+	dial(3)
+
+	// A dead line that shows only when a channel is requested.
+	fixtures[2].blackholeServerWrites(true)
+	dial(4)
+
+	_ = r.Close()
+	if _, err := r.Dial(t.Context(), "tcp", target); !errors.Is(err, errUnavailable) || len(fixtures) != 4 {
+		t.Errorf("after closing: %v, %d tunnels", err, len(fixtures))
+	}
+}

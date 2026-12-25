@@ -3,18 +3,24 @@ package remotemcp
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
+	jack "github.com/PHPCraftdream/mcp-jack"
+	jackserver "github.com/PHPCraftdream/mcp-jack/server"
+	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/testsupport/jackgateway"
 	"github.com/PHPCraftdream/ssjack/internal/mcpbridge"
 	"github.com/PHPCraftdream/ssjack/internal/mcpchannel"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/mcpfixturetest"
+	"github.com/PHPCraftdream/ssjack/internal/mcpjack"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/PHPCraftdream/ssjack/internal/wire"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"io"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -555,8 +561,17 @@ func (h runtimeChannel) Describe(ctx context.Context) ([]byte, error) {
 	return []byte(envelope.Inventory), nil
 }
 
-func (runtimeChannel) Call(context.Context, string, []byte) ([]byte, error) {
-	return nil, mcpchannel.ErrSetup
+func (h runtimeChannel) Call(ctx context.Context, tool string, raw []byte) ([]byte, error) {
+	request, err := wire.Encode(mcpbridge.CallInput{Tool: tool, Arguments: string(raw)})
+	if err != nil {
+		return nil, err
+	}
+	reply, handled := h.runtime.Handle(ctx, wire.Request{Operation: mcpbridge.OpCall, Data: request})
+	var output mcpbridge.CallOutput
+	if !handled || !reply.OK || wire.Decode(reply.Data, &output) != nil {
+		return nil, mcpchannel.ErrSetup
+	}
+	return []byte(output.Result), nil
 }
 
 type pairHandle struct{ transport mcp.Transport }
@@ -741,4 +756,144 @@ func TestAttachedChannelOutlivesItsDescriptor(t *testing.T) {
 		late.Close()
 		t.Fatal("an expired descriptor was accepted")
 	}
+}
+
+// echoAdapter offers one tool; the listing of the test gateway has two pages.
+type echoAdapter struct{ *mcpjack.Adapter }
+
+func (echoAdapter) ListTools(context.Context) ([]json.RawMessage, error) {
+	return []json.RawMessage{json.RawMessage(`{"name":"echo","description":"x","inputSchema":{"type":"object"}}`)}, nil
+}
+
+type noCloser struct{}
+
+func (noCloser) Close(context.Context) error { return nil }
+
+// The way of a tool call from the harness to a real mcp-jack server: whatever
+// happens to one call, the next one works.
+func TestSignedConnectionSurvivesFailedCalls(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	gateway := jackgateway.Start(t)
+	seed := bytes.Repeat([]byte{7}, ed25519.SeedSize)
+	signer, err := mcpjack.NewSeedSigner(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gateway.State.Update(func(e *jackserver.StateEdit) error {
+		e.PutKey(jackserver.RegistryEntry{Kid: signer.KID(), PublicKey: jack.EncodeBase64URL(signer.PublicKey()), Name: "agent"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var down atomic.Bool
+	target := fmt.Sprintf("127.0.0.1:%d", gateway.Port)
+	route, err := mcpjack.NewLoopbackRoute(target, func(ctx context.Context, network, address string) (net.Conn, error) {
+		if down.Load() {
+			return nil, errors.New("connection refused")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter, err := mcpjack.New(mcpjack.Config{Endpoint: "http://" + target + "/mcp", Audience: jackgateway.Audience, ServerKey: gateway.ServerKey, Signer: signer, Route: route, Timeout: 30 * time.Second, Encryption: "required"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream, err := mcpbridge.NewSignedMintedUpstream(echoAdapter{adapter}, [][]byte{seed}, noCloser{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, err := outputguard.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := mcpbridge.Open(ctx, []mcpbridge.UpstreamHandle{&mcpbridge.SignedLaunchUpstream{Upstream: upstream}}, guard, upstream.Close, []mcpdirectory.Binding{{ServerID: "s", AccountID: "a", ServerRevision: 1, AccountRevision: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	channels, err := mcpchannel.Open(ctx, 1, time.Minute, func(int) mcpchannel.Handler { return runtimeChannel{runtime} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	registration := startRemoteMCPRegistration(ctx, channels.Descriptors(), mcp.NewServer(&mcp.Implementation{Name: "bridge", Version: "1"}, nil))
+	t.Cleanup(func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if registration.Close(cleanup) != nil || channels.Close(cleanup) != nil || runtime.Close(cleanup) != nil {
+			t.Error("the connection did not close")
+		}
+	})
+	<-registration.done
+	name := mcpbridge.ToolNamespace(mcpdirectory.Binding{ServerID: "s", AccountID: "a", ServerRevision: 1, AccountRevision: 1}) + "echo"
+	channel := registration.tools[name]
+	if channel == nil {
+		t.Fatal("the tool was not registered")
+	}
+	tool := remoteMCPTool(registration, channel, name)
+	call := func(ctx context.Context, text string) string {
+		t.Helper()
+		result, err := tool(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: name, Arguments: json.RawMessage(`{"text":"` + text + `"}`)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, _ := json.Marshal(result)
+		return string(encoded)
+	}
+	works := func(after string) {
+		t.Helper()
+		if answer := call(ctx, "hello"); !strings.Contains(answer, "hello") || strings.Contains(answer, `"isError":true`) {
+			t.Fatalf("after %s: %s", after, answer)
+		}
+	}
+	works("the start")
+
+	down.Store(true)
+	if answer := call(ctx, "x"); !strings.Contains(answer, "the call was not sent") {
+		t.Errorf("unreachable: %s", answer)
+	}
+	down.Store(false)
+	works("an unreachable server")
+
+	gateway.Restart(t, jackserver.EncryptionRequired)
+	works("a restart of the server")
+
+	gateway.Lose.Store(1)
+	if answer := call(ctx, "x"); !strings.Contains(answer, "it may have taken effect") {
+		t.Errorf("lost answer: %s", answer)
+	}
+	works("a lost answer")
+
+	// Canceled by the user while the server works on it.
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	gateway.Received = func(arguments string) {
+		if strings.Contains(arguments, "slow") {
+			entered <- struct{}{}
+			<-release
+		}
+	}
+	callCtx, stop := context.WithCancel(ctx)
+	returned := make(chan string, 1)
+	go func() { returned <- call(callCtx, "slow") }()
+	<-entered
+	stop()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a canceled call did not return")
+	}
+	close(release)
+	works("a canceled call")
+
+	// Calls at the same time wait for each other instead of failing.
+	var together sync.WaitGroup
+	for i := range 8 {
+		together.Go(func() {
+			if answer := call(ctx, fmt.Sprint("parallel-", i)); !strings.Contains(answer, fmt.Sprint("parallel-", i)) {
+				t.Errorf("parallel call %d: %s", i, answer)
+			}
+		})
+	}
+	together.Wait()
 }

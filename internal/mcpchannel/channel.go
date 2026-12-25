@@ -20,8 +20,11 @@ const (
 	MaxResultBytes      = 64 << 10
 	MaxClientInputBytes = 48 << 10
 	MaxToolBytes        = 64
-	MaxRuntimeMessages  = 4096
+	MaxRuntimeMessages  = 1 << 20
 	OperationBudget     = 20 * time.Second
+	// ExchangeBudget is what the bridge waits: longer than the keeper works, because
+	// an exchange that is cut off ends the channel.
+	ExchangeBudget = OperationBudget + 5*time.Second
 	// MaxBootstrapTTL limits only the time until a channel is attached.
 	MaxBootstrapTTL = 10 * time.Minute
 )

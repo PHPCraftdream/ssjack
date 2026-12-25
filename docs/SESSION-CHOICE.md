@@ -32,7 +32,9 @@ Space: choose   a: whole section   /: find   Enter: start   Esc: cancel
 The tools of a marked mcp-jack or remote MCP connection appear in the harness under names like
 `mcp__ssjack__mcp<id>_pc_status`; each description begins with the server and account it
 belongs to. So ask in plain words, such as "show the status of the processes on pc". The
-connection lasts until the session ends. The list of tools is read once: when a server gets
+connection lasts until the session ends: a call that fails, takes too long (20 seconds) or is
+canceled does not end it, nor does a restart of the server or a lost SSH tunnel. The answer then
+says whether the call was sent; one that may have taken effect is never repeated by itself. The list of tools is read once: when a server gets
 new ones, start a new session.
 
 ## The choice is remembered

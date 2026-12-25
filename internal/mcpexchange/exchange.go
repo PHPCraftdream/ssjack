@@ -11,7 +11,7 @@
 // The exchange is deliberately smaller than the full Streamable HTTP feature set:
 // POST only, initialize, notifications/initialized, tools/list, tools/call,
 // notifications/cancelled, and ping; at most four in-flight/queued results and
-// 4096 requests; 64 KiB encoded requests and 256 KiB responses. No GET listener,
+// about a million requests; 64 KiB encoded requests and 256 KiB responses. No GET listener,
 // DELETE, reconnect/resume, retries, cross-endpoint requests, or replay. The
 // first request selects the wire era: the initialize era stays unchanged, while
 // the stateless 2026-07-28 era uses server/discover then tools/list, tools/call,
