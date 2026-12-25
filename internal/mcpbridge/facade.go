@@ -31,7 +31,6 @@ const (
 	MaxArgumentsBytes    = supervisor.MaxArgumentsBytes
 	MaxUpstreamArguments = supervisor.MaxUpstreamArguments
 	MaxResultBytes       = supervisor.MaxResultBytes
-	RuntimeLease         = supervisor.RuntimeLease
 	MaxActiveOperations  = supervisor.MaxActiveOperations
 	MaxRuntimeMessages   = supervisor.MaxRuntimeMessages
 	OpBudget             = supervisor.OpBudget

@@ -694,3 +694,51 @@ func TestEveryToolListReflectsTheCurrentSnapshot(t *testing.T) {
 		t.Fatal("remote tools were listed past the request budget")
 	}
 }
+
+type fixedChannel struct{}
+
+func (fixedChannel) Describe(context.Context) ([]byte, error) {
+	return []byte(`{"ordinal":0,"tools":[{"name":"pc_status","description":"x","schema":{"type":"object"}}]}`), nil
+}
+
+func (fixedChannel) Call(context.Context, string, []byte) ([]byte, error) {
+	return []byte(`{"done":true}`), nil
+}
+
+// The expiry of a descriptor limits the first attachment, not the session.
+func TestAttachedChannelOutlivesItsDescriptor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	channels, err := mcpchannel.Open(ctx, 2, 3*time.Second, func(int) mcpchannel.Handler { return fixedChannel{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptors := channels.Descriptors()
+	registration := startRemoteMCPRegistration(ctx, descriptors[:1], mcp.NewServer(&mcp.Implementation{Name: "bridge", Version: "1"}, nil))
+	t.Cleanup(func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		_ = registration.Close(cleanup)
+		_ = channels.Close(cleanup)
+	})
+	<-registration.done
+	channel := registration.tools["pc_status"]
+	if channel == nil {
+		t.Fatal("the channel was not attached")
+	}
+	time.Sleep(time.Until(time.Unix(descriptors[0].ExpiresUnix, 0)) + 100*time.Millisecond)
+	if !registration.beginCall() {
+		t.Fatal("calls ended with the descriptor")
+	}
+	defer registration.endCall()
+	if answer, err := channel.client.Call(ctx, "pc_status", []byte(`{}`)); err != nil || !strings.Contains(string(answer), "done") {
+		t.Fatalf("answer %q: %v", answer, err)
+	}
+	if tools, ok := registration.refresh(ctx, channel); !ok || len(tools) != 1 {
+		t.Fatal("the tools cannot be listed any more")
+	}
+	if late, err := mcpchannel.Connect(ctx, descriptors[1]); err == nil {
+		late.Close()
+		t.Fatal("an expired descriptor was accepted")
+	}
+}

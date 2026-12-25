@@ -62,11 +62,12 @@ type Runtime struct {
 }
 
 // Open validates and owns immutable copies of the launch-minted capability set.
+// The runtime lives as long as parent, the session.
 func Open(parent context.Context, handles []UpstreamHandle, guard *outputguard.Snapshot, closeLaunch func(context.Context) error, bindings []mcpdirectory.Binding) (*Runtime, error) {
 	if parent == nil || parent.Err() != nil || guard == nil || closeLaunch == nil || len(handles) != len(bindings) || len(bindings) == 0 || len(bindings) > mcpdirectory.MaxSelections {
 		return nil, ErrBridge
 	}
-	rctx, cancel := context.WithTimeout(parent, RuntimeLease)
+	rctx, cancel := context.WithCancel(parent)
 	r := &Runtime{ctx: rctx, cancel: cancel, guard: guard, closeLaunch: closeLaunch, activeDone: closedSignal(), retryCleanup: make(chan chan struct{}, 1)}
 	namespaces := make(map[string]struct{}, len(bindings))
 	accounts := make(map[string]struct{}, len(bindings))

@@ -692,3 +692,20 @@ func TestOnlySignedServersGetSecrets(t *testing.T) {
 		t.Errorf("unavailable secrets: %v", err)
 	}
 }
+
+func TestRuntimeLivesAsLongAsTheSession(t *testing.T) {
+	guard, err := outputguard.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r, err := Open(ctx, []UpstreamHandle{&testHandle{}}, guard, func(context.Context) error { return nil }, []mcpdirectory.Binding{{ServerID: "s", AccountID: "a", ServerRevision: 1, AccountRevision: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, limited := r.ctx.Deadline(); limited {
+		t.Error("the runtime ends before the session")
+	}
+	cancel()
+	<-r.ctx.Done()
+}

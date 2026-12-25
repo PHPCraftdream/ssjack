@@ -261,7 +261,7 @@ func (t *transport) Connect(ctx context.Context) (mcp.Connection, error) {
 		return nil, ErrUnavailable
 	}
 	t.connected = true
-	life, cancel := context.WithTimeout(ctx, mcpflow.MaxLease)
+	life, cancel := context.WithCancel(ctx)
 	t.cancel = cancel
 	t.activeDone = closedSignal()
 	t.writesDone = closedSignal()

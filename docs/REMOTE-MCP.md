@@ -136,7 +136,7 @@ removal, failed candidates and vault close clear owned credential byte buffers.
 HTTPS endpoint and an enabled supported auth record. It does not establish owner
 approval, mint a local session grant or start networking by itself. A one-shot SDK
 transport uses explicit bounded HTTP exchange, no cookie jar, redirect refusal and
-negative `MaxRetries`. The lease is at most 10 minutes without automatic renewal;
+negative `MaxRetries`. It lives as long as the session;
 listening-stream resumption refuses rather than silently reconnecting.
 
 An upstream that carries credentials is refused with the fixed transport error
@@ -189,7 +189,7 @@ returned, so a cancelled mint never returns a usable launch. Issued launches
 carry both the capture's construction parent and the caller's issuance context
 into their exchange lifetime, and the exact capture deadline instant refuses. One explicit
 confirmed choice mints at most one bounded launch: at most 16 lazy upstream
-capabilities, each a one-shot transport with the bounded `mcpflow` lease, plus
+capabilities, each a one-shot transport that lives as long as the session, plus
 a union outputguard capability covering every transmitted authentication
 literal, including Basic's encoded component. Stale, disabled, duplicate,
 unknown and repeated issuance refuse. A failed or cancelled mint consumes the
@@ -255,11 +255,10 @@ prevent unrelated harness children from inheriting copied values. A cooperative
 attach-only handoff and trusted config-origin binding remain missing.
 
 The per-launch keeper's initial attachment deadline defaults to 2 minutes and
-is configurable up to 10 minutes. Each per-binding local channel descriptor has
-a bootstrap expiry bounded by that configured TTL and the channel runtime
-lifetime; the hard runtime lease is 10 minutes and parent-context cancellation
-shortens it. These existing bounds do not prevent environment inspection or
-inheritance.
+is configurable up to 10 minutes. Each per-binding local channel descriptor
+expires after the same time: it limits only the first attachment. An attached
+channel and its upstream connection live until the session ends. These bounds do
+not prevent environment inspection or inheritance.
 
 Sessions are lazy: no upstream network occurs before the child bridge first
 asks. On first use, the runtime prefers stateless protocol `2026-07-28` through

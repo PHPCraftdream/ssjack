@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf8"
 )
 
@@ -19,7 +18,6 @@ const (
 	MaxHeaders  = 16 << 10
 	MaxActive   = 4
 	MaxMessages = 4096
-	MaxLease    = 10 * time.Minute
 
 	// These metadata limits are local policy, not numeric limits in the SEP.
 	metadataValueMaxBytes = 256
@@ -56,13 +54,14 @@ type Transport struct {
 	get, deleted, closing, finalizing, ioFailed bool
 }
 
-// New borrows base, but owns cancellation and the bounded exchange lifetime.
+// New borrows base, but owns cancellation. The transport lives as long as parent,
+// the session; every exchange has its own limits.
 // prepare/clear are trusted local callbacks; clear must not block or reenter.
 func New(parent context.Context, base http.RoundTripper, prepare func(*http.Request) (*http.Request, error), clear func()) (*Transport, error) {
 	if parent == nil || parent.Err() != nil || base == nil || prepare == nil || clear == nil {
 		return nil, ErrExchange
 	}
-	ctx, cancel := context.WithTimeout(parent, MaxLease)
+	ctx, cancel := context.WithCancel(parent)
 	return &Transport{ctx: ctx, cancel: cancel, base: base, prepare: prepare, clear: clear, done: make(chan struct{})}, nil
 }
 

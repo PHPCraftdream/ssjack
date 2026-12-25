@@ -50,7 +50,7 @@ it wraps solely our `mcpexchange` transport and records the returned
 fails before a session is stored. The captured observed connection preserves `Close` errors and maps discovery transport refusals to a fixed local rejected error so the pinned fallback can run.
 Initialization is bounded by an 18 s `ConnectWait` timeout on a derived init
 context, while the established connection lives on the slot context, which is
-bounded by the 10-minute `RuntimeLease` — the connection outlives the init
+bounded by the session — the connection outlives the init
 bound for the slot's lifetime. The runtime prefers stateless protocol
 `2026-07-28` through the pinned SDK's `server/discover`, bounded to at most two
 attempts (one SDK retry). Discovery refusal falls back to initialize-era

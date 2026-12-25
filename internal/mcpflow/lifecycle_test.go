@@ -184,12 +184,11 @@ func TestExactBodyBoundsAndUnsupportedListeningStatus(t *testing.T) {
 	}
 }
 
-func TestLeaseAndConstructorRefusal(t *testing.T) {
+func TestTransportLivesAsLongAsTheSession(t *testing.T) {
 	var cleared atomic.Int32
 	transport := flow(t, peer(func(*http.Request) (*http.Response, error) { return reply("ok"), nil }), &cleared)
-	deadline, ok := transport.ctx.Deadline()
-	if !ok || time.Until(deadline) > MaxLease || time.Until(deadline) <= 0 {
-		t.Fatal("exchange lifetime was not bounded")
+	if _, limited := transport.ctx.Deadline(); limited {
+		t.Fatal("the transport ends before the session")
 	}
 	if result, err := New(nil, nil, nil, nil); result != nil || err != ErrExchange {
 		t.Fatal("invalid constructor granted a transport")

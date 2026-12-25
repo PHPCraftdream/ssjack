@@ -40,7 +40,6 @@ const (
 	MaxArgumentsBytes    = 48 << 10
 	MaxUpstreamArguments = 56 << 10
 	MaxResultBytes       = 64 << 10
-	RuntimeLease         = 10 * time.Minute
 	MaxActiveOperations  = 4
 	MaxRuntimeMessages   = 4096
 	OpBudget             = 20 * time.Second

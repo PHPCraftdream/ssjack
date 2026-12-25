@@ -55,14 +55,8 @@ type remoteInventory struct {
 }
 
 func startRemoteMCPRegistration(parent context.Context, descriptors []mcpchannel.Descriptor, server *mcp.Server) *remoteMCPRegistration {
-	deadline := time.Now().Add(mcpchannel.RuntimeLease)
-	for _, descriptor := range descriptors {
-		expires := time.Unix(descriptor.ExpiresUnix, 0)
-		if expires.Before(deadline) {
-			deadline = expires
-		}
-	}
-	ctx, cancel := context.WithDeadline(parent, deadline)
+	// The keeper refuses an expired descriptor; an attached one has no time limit.
+	ctx, cancel := context.WithCancel(parent)
 	registration := &remoteMCPRegistration{ctx: ctx, cancel: cancel, done: make(chan struct{}), activeDone: closedRegistrationSignal(), cleanupDone: make(chan struct{}),
 		tools: map[string]*remoteChannel{}, slots: make(chan struct{}, mcpbridge.MaxActiveOperations), messages: len(descriptors)}
 	server.AddReceivingMiddleware(registration.refreshToolList)

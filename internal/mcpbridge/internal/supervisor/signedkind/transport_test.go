@@ -846,3 +846,17 @@ func TestEncryptionMismatchTellsTheOwnerWhatToChange(t *testing.T) {
 		t.Errorf("tools/list: %v", err)
 	}
 }
+
+func TestConnectionLivesAsLongAsTheSession(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	opened, err := (&transport{}).Connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	life := opened.(*connection).ctx
+	if _, limited := life.Deadline(); limited {
+		t.Error("the connection ends before the session")
+	}
+	cancel()
+	<-life.Done()
+}

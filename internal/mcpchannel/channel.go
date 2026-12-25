@@ -22,7 +22,8 @@ const (
 	MaxToolBytes        = 64
 	MaxRuntimeMessages  = 4096
 	OperationBudget     = 20 * time.Second
-	RuntimeLease        = 10 * time.Minute
+	// MaxBootstrapTTL limits only the time until a channel is attached.
+	MaxBootstrapTTL = 10 * time.Minute
 )
 
 var (
@@ -57,17 +58,10 @@ type ChannelSet struct {
 }
 
 func Open(ctx context.Context, count int, ttl time.Duration, handlerForOrdinal HandlerForOrdinal) (*ChannelSet, error) {
-	if ctx == nil || ctx.Err() != nil || count < 1 || count > MaxChannels || ttl <= 0 || ttl > RuntimeLease || handlerForOrdinal == nil {
+	if ctx == nil || ctx.Err() != nil || count < 1 || count > MaxChannels || ttl <= 0 || ttl > MaxBootstrapTTL || handlerForOrdinal == nil {
 		return nil, ErrSetup
 	}
-	deadline := time.Now().Add(RuntimeLease)
-	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Before(deadline) {
-		deadline = parentDeadline
-	}
-	if !deadline.After(time.Now()) {
-		return nil, ErrSetup
-	}
-	ownerCtx, cancel := context.WithDeadline(ctx, deadline)
+	ownerCtx, cancel := context.WithCancel(ctx) // an attached channel lives as long as the session
 	handlers := make([]Handler, count)
 	set := &ChannelSet{cancel: cancel, done: make(chan struct{}), setupDone: make(chan struct{}), handlers: handlers}
 	for ordinal := range handlers {
@@ -97,11 +91,14 @@ func Open(ctx context.Context, count int, ttl time.Duration, handlerForOrdinal H
 			return set.fail()
 		}
 		sessions[session], tokens[token] = true, true
-		bootstrapTTL := min(ttl, time.Until(deadline))
+		started := time.Now()
+		bootstrapTTL := ttl
+		if deadline, ok := ctx.Deadline(); ok {
+			bootstrapTTL = min(ttl, deadline.Sub(started))
+		}
 		if bootstrapTTL <= 0 {
 			return set.fail()
 		}
-		started := time.Now()
 		server, err := broker.Listen(ownerCtx, session, token, bootstrapTTL, channelHandler(handler))
 		if err != nil {
 			return set.fail()
@@ -112,12 +109,6 @@ func Open(ctx context.Context, count int, ttl time.Duration, handlerForOrdinal H
 		set.mu.Unlock()
 		go set.supervise(ownerCtx, channel)
 		expires := started.Add(bootstrapTTL)
-		if deadline.Before(expires) {
-			expires = deadline
-		}
-		if ttlDeadline := started.Add(ttl); ttlDeadline.Before(expires) {
-			expires = ttlDeadline
-		}
 		expiresUnix := expires.Unix()
 		if expires.Nanosecond() != 0 {
 			expiresUnix++

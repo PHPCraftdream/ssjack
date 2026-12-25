@@ -35,7 +35,7 @@ type Descriptor struct {
 func (d Descriptor) valid(now time.Time) bool {
 	if d.Version != VersionRemoteMCP || d.Ordinal < 0 || d.Ordinal >= MaxChannels ||
 		!tokenHex(d.Session) || !tokenHex(d.Token) || !tokenHex(d.Pin) || d.ExpiresUnix <= now.Unix() ||
-		d.ExpiresUnix > now.Add(RuntimeLease).Unix()+1 || !localEndpoint(d.Endpoint) {
+		d.ExpiresUnix > now.Add(MaxBootstrapTTL).Unix()+1 || !localEndpoint(d.Endpoint) {
 		return false
 	}
 	return true
