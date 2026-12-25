@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	_ "github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/testsupport/cleanenv"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"io"

@@ -102,3 +102,24 @@ test('real log lines: the incident of a closed bridge stdio shows the keeper and
 test('a bridge exit with context=none names its stage', () => {
   expect(parseLine(bridgeLine('event=exit code=1 stage=attach-dial context=none'))).toEqual({ role: 'bridge', event: 'exit', reason: 'attach-dial' })
 })
+
+// Lines copied from a session in which the ssjack tests were run.
+test('programs started inside a session do not end it', () => {
+  const session = [
+    '2026-12-25T11:04:36.914Z pid=38300 role=keeper sid=4fb83a8b event=listen ttl_ms=120000',
+    '2026-12-25T11:04:37.790Z pid=38300 role=keeper sid=4fb83a8b event=attached',
+    '2026-12-25T11:04:37.791Z pid=22748 role=mcp sid=4fb83a8b event=attached',
+    '2026-12-25T11:04:37.797Z pid=22748 role=mcp sid=4fb83a8b event=serving',
+  ].join('\n') + '\n'
+  const foreign = [
+    '2026-12-25T11:15:43.806Z pid=54388 role=mcp sid=4fb83a8b event=start ppid=30632',
+    '2026-12-25T11:15:43.807Z pid=54388 role=mcp sid=4fb83a8b event=exit code=1 stage=bootstrap-environment context=none',
+    '2026-12-25T11:15:44.159Z pid=58232 role=mcp sid=79bd7d7f event=attached',
+    '2026-12-25T11:15:44.166Z pid=58232 role=mcp sid=79bd7d7f event=exit code=1 stage=stdio context=none',
+  ].join('\n') + '\n'
+  expect(dropFromLog(session + foreign)).toBeUndefined()
+  const padding = line('event=request id=1', '4fb83a8b') + '\n'
+  expect(dropFromLog(session + padding.repeat(Math.ceil(tailChars / padding.length) + 1) + foreign)).toBeUndefined()
+  const own = '2026-12-25T11:20:00.000Z pid=22748 role=mcp sid=4fb83a8b event=exit code=1 stage=stdio context=none\n'
+  expect(dropFromLog(session + foreign + own)).toEqual({ role: 'bridge', event: 'exit', reason: 'stdio' })
+})

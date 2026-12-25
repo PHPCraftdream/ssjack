@@ -20,6 +20,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/remotemcp"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/startup"
+	_ "github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/testsupport/cleanenv"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/testsupport/sshfixture"
 	"github.com/PHPCraftdream/ssjack/internal/broker"
 	"github.com/PHPCraftdream/ssjack/internal/flakediag"

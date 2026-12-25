@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	_ "github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/testsupport/cleanenv"
 	"github.com/PHPCraftdream/ssjack/internal/application"
 	"github.com/PHPCraftdream/ssjack/internal/broker"
 	"github.com/PHPCraftdream/ssjack/internal/enrollment"

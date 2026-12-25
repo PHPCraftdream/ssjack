@@ -62,7 +62,17 @@ export function parseLine(line: string): Drop | undefined {
   return undefined
 }
 
-// The ending drop of the current session: the session of the last valid line.
+// The process id of the bridge that attached to the session, wherever it is in the log.
+function attachedBridge(text: string, sid: string): string | undefined {
+  const at = text.lastIndexOf(` role=mcp sid=${sid} event=attached`)
+  if (at < 0) return undefined
+  const end = text.indexOf('\n', at)
+  return parseFields(text.slice(text.lastIndexOf('\n', at) + 1, end < 0 ? undefined : end))?.get('pid')
+}
+
+// The ending drop of the current session: the one whose keeper wrote last. A program
+// started inside a session inherits its log and may write there too, such as a second
+// `ssjack mcp`; only the exit of the attached bridge ends the connection.
 // Only the tail is looked at, and its first, possibly torn, line is dropped.
 export function dropFromLog(text: string): Drop | undefined {
   let tail = text
@@ -73,11 +83,17 @@ export function dropFromLog(text: string): Drop | undefined {
   const drops = new Map<string, Drop>()
   let current: string | undefined
   for (const line of tail.split('\n')) {
-    const session = parseSession(line)
-    if (!session) continue
-    current = session.sid
+    const fields = parseFields(line)
+    const sid = fields?.get('sid')
+    if (!fields || !sid) continue
+    if (fields.get('role') === 'keeper') current = sid
     const drop = parseLine(line)
-    if (drop) drops.set(session.sid, drop)
+    if (!drop) continue
+    if (drop.role === 'bridge') {
+      const attached = attachedBridge(text, sid)
+      if (attached !== undefined && attached !== fields.get('pid')) continue
+    }
+    drops.set(sid, drop)
   }
   return current ? drops.get(current) : undefined
 }
