@@ -125,7 +125,7 @@ func Enroll(ctx context.Context, provider ownerjack.SSHProvider, e Enroller, cfg
 	defer clear(enrollKey)
 	enrollInvite := append([]byte(nil), cfg.Invite...)
 	defer clear(enrollInvite)
-	result, err := e.Enroll(ctx, provider, ownerjack.EnrollmentConfig{GatewayPort: cfg.Port, Audience: cfg.Audience, Name: cfg.AccountName, Invite: enrollInvite, Seed: enrollSeed, ServerKey: enrollKey, SSHServerID: cfg.SSHServerID, SSHAccount: cfg.SSHAccount, URL: cfg.URL, Timeout: time.Minute})
+	result, err := e.Enroll(ctx, provider, ownerjack.EnrollmentConfig{GatewayPort: cfg.Port, Audience: cfg.Audience, Name: cfg.AccountName, Invite: enrollInvite, Seed: enrollSeed, ServerKey: enrollKey, SSHServerID: cfg.SSHServerID, SSHAccount: cfg.SSHAccount, URL: cfg.URL, Encryption: cfg.Encryption, Timeout: time.Minute})
 	if err != nil {
 		switch {
 		case errors.Is(err, ownerjack.ErrDefinite):

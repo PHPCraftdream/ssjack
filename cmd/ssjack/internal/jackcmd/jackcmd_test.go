@@ -565,11 +565,57 @@ func TestDirectConnectionNeedsNoSSH(t *testing.T) {
 	f.run("agent", "whoami")
 
 	f.refuse("connects directly", "x", append([]string{"keygen", "--public-file", f.path("x"), "--create", "--url", address, "--port", "5"}, server...)...)
-	for _, bad := range []string{"http://192.0.2.1/mcp", "http://localhost:1/mcp", "https://user@host/mcp", "https://host/mcp?x=1", "https://host", "ftp://host/mcp", "HTTPS://host/mcp"} {
+	for _, bad := range []string{"http://192.0.2.1", "http://user@localhost:1/mcp", "https://user@host/mcp", "https://host/mcp?x=1", "https://host", "ftp://host/mcp", "HTTPS://host/mcp"} {
 		f.refuse("--url", "x", append([]string{"keygen", "--public-file", f.path("x"), "--create", "--url", bad}, server...)...)
 	}
 	f.run("away", append([]string{"keygen", "--public-file", f.path("away"), "--create", "--url", "http://127.0.0.1:1/mcp"}, server...)...)
 	f.refuse("nothing was sent", "away", "whoami")
+}
+
+// "localhost" is no literal loopback address, so it is treated as another computer.
+func TestHTTPToAnotherComputerIsEncrypted(t *testing.T) {
+	f := newFixture(t)
+	f.gateway.Restart(t, jackserver.EncryptionRequired)
+	local, remote := fmt.Sprintf("http://127.0.0.1:%d/mcp", f.gateway.Port), fmt.Sprintf("http://localhost:%d/mcp", f.gateway.Port)
+	mode := func() string { return f.owner.vault.RemoteMCP.Metadata().JackBindings[0].Encryption }
+	enroll := []string{"enroll", "--invite-file", f.write("invite", []byte(f.gateway.Invite(t))), "--admin", "true", "--create", "--audience", jackgateway.Audience,
+		"--server-public", f.path("server.json"), "--url", remote}
+	for _, weaker := range []string{"off", "optional"} {
+		f.refuse("needs the encryption mode required", "root", append(slices.Clone(enroll), "--encryption", weaker)...)
+	}
+	f.run("root", enroll...)
+	f.gateway.Wire()
+	if result := f.run("root", "call", "--tool", "echo", "--args", `{"text":"marker-private"}`); !strings.Contains(fmt.Sprint(result), "marker-private") {
+		t.Errorf("answer: %v", result)
+	}
+	if wire := f.gateway.Wire(); wire == "" || strings.Contains(wire, "marker-private") || mode() != "required" {
+		t.Errorf("mode %q, wire %q", mode(), wire)
+	}
+	f.run("root", "key-rotate")
+	for _, weaker := range []string{"off", "optional"} {
+		f.refuse("needs the encryption mode required", "root", "encryption", "--mode", weaker, "--no-check")
+	}
+
+	// The credential of a remote server needs no option either.
+	issued, err := userkey.IssueUserKey(userkey.ExpectedIdentity{URL: remote, Aud: jackgateway.Audience, ServerPublicKey: f.gateway.ServerKey, ServerKID: jack.KeyID(f.gateway.ServerKey)}, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, _ := userkey.ExportPublicEnvelope(issued.PublicIdentity)
+	f.run("root", "user-create", "--public", f.write("public", public), "--name", "agent", "--admin", "false")
+	f.run("agent", "import", "--key-file", f.write("credential", issued.CredentialBytes()), "--create")
+	f.run("agent", "whoami")
+
+	// Moving to another address keeps or raises the mode.
+	f.run("root", "encryption", "--mode", "required")
+	f.run("root", "keygen", "--public-file", f.path("1"), "--replace", "--url", local)
+	f.run("root", "keygen", "--public-file", f.path("2"), "--replace", "--encryption", "optional")
+	f.run("root", "keygen", "--public-file", f.path("3"), "--replace", "--url", remote)
+	for _, b := range f.owner.vault.RemoteMCP.JackBindings {
+		if b.URL != remote || b.Encryption != "required" {
+			t.Errorf("%s: %s, %q", b.AccountName, b.URL, b.Encryption)
+		}
+	}
 }
 
 func TestReplaceSwitchesTheRoute(t *testing.T) {

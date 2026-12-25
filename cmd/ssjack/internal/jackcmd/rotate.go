@@ -102,6 +102,9 @@ func (s *session) encryption() error {
 	if _, err := rand.Read(next.Generation); err != nil {
 		return err
 	}
+	if mcpdirectory.NeedsEncryption(next.URL) && mode != "required" {
+		return fmt.Errorf("the mode was not changed: %w", errOpenHTTP)
+	}
 	signer, err := newSigner(&next)
 	if err != nil {
 		return err

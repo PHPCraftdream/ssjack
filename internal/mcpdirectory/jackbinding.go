@@ -90,7 +90,7 @@ func (b JackBinding) ValidFor(accountID string, accounts map[string]Account, ssh
 }
 
 func (b JackBinding) validFor(accountID string, accounts map[string]Account) bool {
-	if !validID(accountID) || !validID(b.ServerID) || b.Revision == 0 || len(b.Generation) != 16 || len(b.Seed) != ed25519.SeedSize || b.UserKID != userKID(b.Seed) || len(b.ServerKey) != ed25519.PublicKeySize || b.ServerKID != kid(b.ServerKey) || b.Era != "legacy" || !validEncryption(b.Encryption) || !validText(b.Audience, 1, 256) || !validRoute(b.URL, b.Port, b.SSHServerID, b.SSHAccount) {
+	if !validID(accountID) || !validID(b.ServerID) || b.Revision == 0 || len(b.Generation) != 16 || len(b.Seed) != ed25519.SeedSize || b.UserKID != userKID(b.Seed) || len(b.ServerKey) != ed25519.PublicKeySize || b.ServerKID != kid(b.ServerKey) || b.Era != "legacy" || !validEncryption(b.Encryption) || !validText(b.Audience, 1, 256) || !validRoute(b.URL, b.Encryption, b.Port, b.SSHServerID, b.SSHAccount) {
 		return false
 	}
 	account, ok := accounts[accountID]
@@ -183,7 +183,7 @@ func (t BindingToken) IsZero() bool { return t.revision == 0 }
 // ValidateBindingMetadata checks the redacted wire summary without requiring private key material.
 func ValidateBindingMetadata(summary JackBindingMetadata) error {
 	if !validID(summary.AccountID) || !validID(summary.ServerID) || !validText(summary.Audience, 1, 256) ||
-		!validRoute(summary.URL, summary.Port, summary.SSHServerID, summary.SSHAccount) || summary.Era != "legacy" || !validEncryption(summary.Encryption) ||
+		!validRoute(summary.URL, summary.Encryption, summary.Port, summary.SSHServerID, summary.SSHAccount) || summary.Era != "legacy" || !validEncryption(summary.Encryption) ||
 		!validKID(summary.UserKID) || !validKID(summary.ServerKID) || summary.Revision == 0 {
 		return ErrInvalid
 	}
@@ -388,7 +388,7 @@ func ValidateJackBinding(binding JackBinding) error {
 	if len(binding.Seed) != ed25519.SeedSize || len(binding.ServerKey) != ed25519.PublicKeySize || binding.UserKID != userKID(binding.Seed) || binding.ServerKID != kid(binding.ServerKey) || !validText(binding.Audience, 1, 256) || binding.Era != "legacy" || !validEncryption(binding.Encryption) {
 		return ErrInvalid
 	}
-	if binding.Direct() && !validRoute(binding.URL, binding.Port, binding.SSHServerID, binding.SSHAccount) || !binding.Direct() && (binding.Port < 1 || binding.Port > 65535) {
+	if binding.Direct() && !validRoute(binding.URL, binding.Encryption, binding.Port, binding.SSHServerID, binding.SSHAccount) || !binding.Direct() && (binding.Port < 1 || binding.Port > 65535) {
 		return ErrInvalid
 	}
 	return nil
@@ -407,15 +407,15 @@ func (b JackBinding) Endpoint() string {
 }
 
 // validRoute accepts exactly one of the two routes.
-func validRoute(address string, port int, sshServerID, sshAccount string) bool {
+func validRoute(address, encryption string, port int, sshServerID, sshAccount string) bool {
 	if address != "" {
-		return port == 0 && sshServerID == "" && sshAccount == "" && ValidJackURL(address)
+		return port == 0 && sshServerID == "" && sshAccount == "" && ValidJackURL(address) &&
+			(encryption == "required" || !NeedsEncryption(address))
 	}
 	return port >= 1 && port <= 65535 && validID(sshServerID) && namePattern.MatchString(sshAccount)
 }
 
-// ValidJackURL accepts https to any host, and http only to a literal loopback
-// address; mcp-jack demands TLS elsewhere, also for encrypted sessions.
+// ValidJackURL accepts http and https to any host; see NeedsEncryption.
 func ValidJackURL(address string) bool {
 	if !validText(address, 1, 2048) {
 		return false
@@ -429,14 +429,18 @@ func ValidJackURL(address string) bool {
 			return false
 		}
 	}
-	switch u.Scheme {
-	case "https":
-		return true
-	case "http":
-		ip := net.ParseIP(u.Hostname())
-		return ip != nil && ip.IsLoopback()
+	return u.Scheme == "https" || u.Scheme == "http"
+}
+
+// NeedsEncryption reports http to anything but a literal loopback address:
+// mcp-jack accepts it only with the mode "required".
+func NeedsEncryption(address string) bool {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "http" {
+		return false
 	}
-	return false
+	ip := net.ParseIP(u.Hostname())
+	return ip == nil || !ip.IsLoopback()
 }
 
 // JackSigner signs as the user key of one binding. The key has no getter.

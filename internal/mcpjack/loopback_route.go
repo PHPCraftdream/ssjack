@@ -180,9 +180,10 @@ func (b *connectionBody) Read(p []byte) (int, error) {
 
 const directDialTimeout = 10 * time.Second
 
-// NewDirectRoute creates a route to one address without SSH: https with a
-// verified certificate, or http on this computer. It has the rules of the
-// loopback route: no proxy, no redirect, no retry, one connection per request.
+// NewDirectRoute creates a route to one address without SSH: http, or https
+// with a verified certificate. It has the rules of the loopback route: no
+// proxy, no redirect, no retry, one connection per request. That http to
+// another computer is encrypted is checked by the binding and by mcp-jack.
 func NewDirectRoute(endpoint string) (http.RoundTripper, error) {
 	return newDirectRoute(endpoint, nil)
 }

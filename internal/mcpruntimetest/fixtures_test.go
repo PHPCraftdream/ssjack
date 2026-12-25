@@ -165,7 +165,7 @@ func newFixtureWithServer(t *testing.T, ctx context.Context, server *mcp.Server,
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		closeCtx, cancel := context.WithTimeout(context.Background(), failAfter)
 		defer cancel()
 		if err := f.runtime.Close(closeCtx); err != nil {
 			f.closeCallerCtx = diagnosticContext(closeCtx)
@@ -271,6 +271,10 @@ func namedTool(t *testing.T, f *fixture, ctx context.Context, suffix string) str
 	t.Fatalf("tool suffix %q missing", suffix)
 	return ""
 }
+
+// failAfter only bounds a hanging test: a busy computer may need seconds, and a
+// close that ran out of time goes on in the background.
+const failAfter = 10 * time.Second
 
 func (f *fixture) closeWithin(timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

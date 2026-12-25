@@ -334,7 +334,8 @@ func ValidateFields(raw any) error {
 			}
 			binding, ok := object(raw, keys...)
 			address, _ := binding["url"].(string)
-			if mode, _ := binding["encryption"].(string); !ok || !validID(id) || !validEncryption(mode) {
+			mode, _ := binding["encryption"].(string)
+			if !ok || !validID(id) || !validEncryption(mode) {
 				return ErrInvalid
 			}
 			for _, key := range []string{"server_id", "account_name", "user_kid", "server_kid", "audience", "ssh_server_id", "ssh_account", "era"} {
@@ -373,7 +374,7 @@ func ValidateFields(raw any) error {
 				}
 			}
 			port, ok := integerInt(binding["port"])
-			if !ok || !validRoute(address, port, binding["ssh_server_id"].(string), binding["ssh_account"].(string)) {
+			if !ok || !validRoute(address, mode, port, binding["ssh_server_id"].(string), binding["ssh_account"].(string)) {
 				return ErrInvalid
 			}
 			revision, ok := integerUint(binding["revision"])

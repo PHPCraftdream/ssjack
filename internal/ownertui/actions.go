@@ -193,7 +193,7 @@ func (m *Model) openForm(action string) {
 			input("Key file", "Client credential file. The server must accept the key before it is saved.", 4096, false, ""),
 			input("SSH server", "Optional: reach the server through this stored SSH server.", 64, false, ""),
 			input("SSH account", "Account of that SSH server; it must allow agent usage.", 64, false, ""),
-			encryptionInput("optional"),
+			input("Encryption", "off, optional or required. Empty: required for http to another computer, otherwise optional.", 8, false, ""),
 		}
 	case "pending":
 		f.fields = []field{input("Action", "retry-db, resume-import or abort-import; no automatic replay.", 32, false, "")}

@@ -648,7 +648,7 @@ func TestDirectRouteVerifiesTheCertificateAndFollowsNothing(t *testing.T) {
 			t.Errorf("%s: %v", target, err)
 		}
 	}
-	for _, bad := range []string{"", "http://192.0.2.1/mcp", "https:///mcp", "https://host/mcp#x"} {
+	for _, bad := range []string{"", "http://192.0.2.1", "ftp://192.0.2.1/mcp", "https:///mcp", "https://host/mcp#x"} {
 		if _, err := NewDirectRoute(bad); err != errLoopbackInvalid {
 			t.Errorf("%q: %v", bad, err)
 		}

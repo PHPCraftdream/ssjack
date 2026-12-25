@@ -193,3 +193,27 @@ func TestMenuShowsTheReasonAndStaysOpen(t *testing.T) {
 		t.Errorf("no reason on the screen:\n%s", screen)
 	}
 }
+
+// "localhost" is no literal loopback address, so it is treated as another computer.
+func TestMenuEncryptsHTTPToAnotherComputer(t *testing.T) {
+	f := newFixture(t)
+	gateway := jackgateway.Start(t)
+	issued, err := userkey.IssueUserKey(userkey.ExpectedIdentity{URL: fmt.Sprintf("http://localhost:%d/mcp", gateway.Port), Aud: jackgateway.Audience, ServerPublicKey: gateway.ServerKey, ServerKID: jack.KeyID(gateway.ServerKey)}, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gateway.State.Update(func(e *jackserver.StateEdit) error {
+		e.PutKey(jackserver.RegistryEntry{Kid: issued.PublicIdentity.KID(), PublicKey: jack.EncodeBase64URL(issued.PublicIdentity.PublicKey()), Name: "agent"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.file("credential", string(issued.CredentialBytes()))
+	line := []string{"import-jack-key", "--mcp-server", "pc", "--mcp-account", "agent", "--file", f.path("credential")}
+	f.menuRefuses("needs the encryption mode required", "", append(line, "--encryption", "optional")...)
+	f.menu("", line...)
+	if mode := f.owner.Vault.RemoteMCP.Metadata().JackBindings[0].Encryption; mode != "required" {
+		t.Errorf("the menu stored %q", mode)
+	}
+	f.menuRefuses("needs the encryption mode required", "", "edit-jack-encryption", "--server", "pc", "--account", "agent", "--encryption", "off")
+}

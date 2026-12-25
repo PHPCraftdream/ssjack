@@ -98,7 +98,7 @@ func TestCallFailurePoisonsBindingWithoutReplay(t *testing.T) {
 	}()
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(failAfter):
 		cancel()
 		t.Fatal("call handler did not reach its barrier")
 	}
@@ -108,14 +108,14 @@ func TestCallFailurePoisonsBindingWithoutReplay(t *testing.T) {
 		if first.OK || first.Error != "remote MCP tool call failed" || calls.Load() != 1 {
 			t.Fatalf("first call did not produce one fixed failure: %+v calls=%d", first, calls.Load())
 		}
-	case <-time.After(time.Second):
+	case <-time.After(failAfter):
 		t.Fatal("canceled call did not return")
 	}
 	second := reply(t, f, ctx, mcpbridge.OpCall, mcpbridge.CallInput{Ordinal: 0, Tool: tool})
 	if second.OK || second.Error != "remote MCP inventory is unavailable" || calls.Load() != 1 {
 		t.Fatalf("poisoned binding was not refused without replay: %+v calls=%d", second, calls.Load())
 	}
-	if err := f.closeWithin(time.Second); err != nil {
+	if err := f.closeWithin(failAfter); err != nil {
 		t.Fatalf("cleanup retry: %v", err)
 	}
 	if !channelClosed(f.serverWait) {
@@ -140,7 +140,7 @@ func TestCloseJoinsBlockedOperationBeforeRetryingCleanup(t *testing.T) {
 	go func() { result <- reply(t, f, ctx, mcpbridge.OpCall, mcpbridge.CallInput{Ordinal: 0, Tool: tool}) }()
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(failAfter):
 		t.Fatal("blocked tool handler did not start")
 	}
 	if err := f.closeWithin(20 * time.Millisecond); err == nil {
@@ -152,10 +152,10 @@ func TestCloseJoinsBlockedOperationBeforeRetryingCleanup(t *testing.T) {
 		if first.OK {
 			t.Fatalf("operation succeeded after shutdown began: %+v", first)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(failAfter):
 		t.Fatal("blocked operation did not return")
 	}
-	if err := f.closeWithin(time.Second); err != nil {
+	if err := f.closeWithin(failAfter); err != nil {
 		t.Fatalf("cleanup retry: %v", err)
 	}
 	if !channelClosed(f.serverWait) {
@@ -191,13 +191,13 @@ func TestCloseWaitsForActualSDKServerSessionAndIsIdempotent(t *testing.T) {
 	ctx := testContext(t)
 	f := newFixture(t, ctx, 0, false, false)
 	_ = inventory(t, f, ctx)
-	if err := f.closeWithin(time.Second); err != nil {
+	if err := f.closeWithin(failAfter); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	if !channelClosed(f.serverWait) || !f.joined.Load() || f.closeCount.Load() != 1 {
 		t.Fatalf("launch close did not follow SDK server completion: joined=%v count=%d", f.joined.Load(), f.closeCount.Load())
 	}
-	if err := f.closeWithin(time.Second); err != nil || f.closeCount.Load() != 1 {
+	if err := f.closeWithin(failAfter); err != nil || f.closeCount.Load() != 1 {
 		t.Fatalf("repeated close: err=%v count=%d", err, f.closeCount.Load())
 	}
 }
@@ -207,11 +207,11 @@ func TestCloseFailureCanBeRetried(t *testing.T) {
 	f := newFixture(t, ctx, 0, false, false)
 	_ = inventory(t, f, ctx)
 	f.closeFailure.Store(true)
-	if err := f.closeWithin(time.Second); err == nil {
+	if err := f.closeWithin(failAfter); err == nil {
 		t.Fatal("launch close failure was hidden")
 	}
 	f.closeFailure.Store(false)
-	if err := f.closeWithin(time.Second); err != nil || f.closeCount.Load() != 2 {
+	if err := f.closeWithin(failAfter); err != nil || f.closeCount.Load() != 2 {
 		t.Fatalf("cleanup retry failed: err=%v count=%d", err, f.closeCount.Load())
 	}
 }
@@ -240,7 +240,7 @@ func TestDisconnectSupervisionRequiresExplicitLifetimeBinding(t *testing.T) {
 	cancel()
 	select {
 	case <-f.launchClosed:
-	case <-time.After(2 * time.Second):
+	case <-time.After(failAfter):
 		t.Fatal("bound lifetime cancellation did not finish cleanup")
 	}
 	if !f.joined.Load() {

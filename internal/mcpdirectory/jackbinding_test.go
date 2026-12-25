@@ -393,11 +393,13 @@ func TestDirectBindingIsStoredWithoutSSH(t *testing.T) {
 		t.Error("the route does not change the token")
 	}
 	for name, change := range map[string]func(*JackBinding){
-		"both routes": func(b *JackBinding) { b.Port = 1 },
-		"SSH account": func(b *JackBinding) { b.SSHAccount = "main" },
-		"plain http":  func(b *JackBinding) { b.URL = "http://pc.example/mcp" },
-		"no route":    func(b *JackBinding) { b.URL = "" },
-		"mode":        func(b *JackBinding) { b.Encryption = "optional" }, // stored as nothing
+		"both routes":  func(b *JackBinding) { b.Port = 1 },
+		"SSH account":  func(b *JackBinding) { b.SSHAccount = "main" },
+		"plain http":   func(b *JackBinding) { b.URL = "http://pc.example/mcp" },
+		"weak http":    func(b *JackBinding) { b.URL, b.Encryption = "http://192.0.2.1:3000/mcp", "off" },
+		"other scheme": func(b *JackBinding) { b.URL, b.Encryption = "ftp://pc.example/mcp", "required" },
+		"no route":     func(b *JackBinding) { b.URL = "" },
+		"mode":         func(b *JackBinding) { b.Encryption = "optional" }, // stored as nothing
 	} {
 		bad := ownJackBinding(binding)
 		change(&bad)
@@ -468,6 +470,15 @@ func TestDirectBindingIsStoredWithoutSSH(t *testing.T) {
 	for name, value := range map[string]any{"empty": "", "optional": "optional", "unknown": "on", "type": true} {
 		if decode(func(b map[string]any) { b["encryption"] = value }) == nil {
 			t.Errorf("encryption %s was accepted", name)
+		}
+	}
+	// http to another computer is stored with this mode only.
+	for name, address := range map[string]string{"name": "http://pc.example/mcp", "address": "http://192.0.2.1:3000/mcp"} {
+		if err := decode(func(b map[string]any) { b["url"] = address }); err != nil {
+			t.Errorf("encrypted http to a %s is refused: %v", name, err)
+		}
+		if decode(func(b map[string]any) { b["url"] = address; delete(b, "encryption") }) == nil {
+			t.Errorf("open http to a %s was accepted", name)
 		}
 	}
 	weaker := d.JackBindings[id]

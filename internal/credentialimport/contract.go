@@ -20,7 +20,7 @@ type JackInput struct {
 	Port             int    `json:"port,omitempty" jsonschema:"loopback port of the server behind ssh_server; a client credential already contains it"`
 	Audience         string `json:"audience,omitempty" jsonschema:"audience of the server; a client credential already contains it"`
 	ServerPublicFile string `json:"server_public_file,omitempty" jsonschema:"public file of the server key; a client credential already contains it"`
-	Encryption       string `json:"encryption,omitempty" jsonschema:"off, optional (default) or required: end-to-end encryption of calls and answers"`
+	Encryption       string `json:"encryption,omitempty" jsonschema:"off, optional or required: end-to-end encryption of calls and answers; leave it out for the default, which is required for http to another computer and otherwise optional"`
 }
 
 type SSHInput struct {

@@ -137,24 +137,25 @@ export form also warns that an encrypted archive opens with the database passwor
 | `user-list`, `user-get`, `user-create`, `user-set-admin`, `user-revoke` | Users of the server (administrator key, remote administration enabled) |
 | `invite-create`, `invite-list`, `invite-list-used`, `invite-revoke` | Invites; a code is written only to a new private file |
 
-A key is stored with one of two routes. `--url` connects directly: `https` to any host whose certificate this computer trusts, or `http` to a literal loopback address. `--ssh-server`, `--ssh-account` and `--port` use an SSH account for agents as a tunnel to the server's loopback port. Requests and answers are signed in both cases, and the server key is pinned with `--server-public`. A credential file already contains the address, the audience and the server key. `--create` adds the remote MCP server and account entry and removes it again if no key was stored; its HTTPS endpoint is a placeholder that is never contacted. `--replace` changes the key or the route.
+A key is stored with one of two routes. `--url` connects directly, to this computer or to another one: `http`, or `https` to a host whose certificate this computer trusts. `http` to another computer is always encrypted by mcp-jack, see [below](#encryption-of-mcp-jack). `--ssh-server`, `--ssh-account` and `--port` use an SSH account for agents as a tunnel to the server's loopback port. Requests and answers are signed in both cases, and the server key is pinned with `--server-public`. A credential file already contains the address, the audience and the server key. `--create` adds the remote MCP server and account entry and removes it again if no key was stored; its HTTPS endpoint is a placeholder that is never contacted. `--replace` changes the key or the route.
 
 An older ssjack cannot open a database that contains a direct connection, a remembered choice of a session without SSH, or an encryption mode other than `optional`.
 
 ### Encryption of mcp-jack
 
-Calls and answers can be encrypted between ssjack and the mcp-jack server, inside HTTPS or the SSH tunnel. Something in between, such as an HTTPS proxy in front of the server, then sees only key identifiers, sizes and times. Every key has its own mode; `--encryption` sets it when a key is stored and `ssjack jack encryption` changes it later.
+Calls and answers can be encrypted between ssjack and the mcp-jack server, inside HTTPS or the SSH tunnel or over plain `http`. Something in between, such as an HTTPS proxy in front of the server, then sees only key identifiers, sizes and times. Every key has its own mode; `--encryption` sets it when a key is stored and `ssjack jack encryption` changes it later.
 
 | Mode | Server `off` | Server `optional` | Server `required` |
 | --- | --- | --- | --- |
 | `off` | plain | plain | refused by the server |
-| `optional` (default) | plain | encrypted | encrypted |
+| `optional` | plain | encrypted | encrypted |
 | `required` | refused by ssjack, nothing sent | encrypted | encrypted |
 
+- The default is `required` for `http` to any address but a literal loopback one such as `127.0.0.1`, and `optional` everywhere else. ssjack refuses a weaker mode for such an address, so a remote server differs from a local one only by its address. No certificate is needed: both sides prove their Ed25519 keys, and the server key is pinned.
 - `optional` continues without encryption only after a refusal signed by the pinned server, so nobody in between can switch it off. Use `required` when a plain request must never leave this computer.
 - New session keys are made for every connection and at least once an hour. A signing key stolen later does not open recorded traffic.
 - Enrollment is not encrypted. It contains the user name and the public key, never the invite code.
-- Encryption does not replace HTTPS or SSH: `http` to another computer stays refused. The combination of standard algorithms is mcp-jack's own and has not had an independent review.
+- Without HTTPS or SSH an observer of the network still sees addresses, key identifiers, sizes and times, and the name in an enrollment. The combination of standard algorithms is mcp-jack's own and has not had an independent review.
 
 No SSH account is needed for direct connections. `ssjack vault init --no-ssh` creates a database without one, and `ssjack run HARNESS` then offers only the remote MCP connections. When the database also has SSH accounts, `ssjack --no-ssh run HARNESS` starts the same kind of session: it gives the harness no SSH command, transfer or registered application.
 

@@ -34,6 +34,7 @@ type EnrollmentConfig struct {
 	Invite, Seed, ServerKey []byte
 	SSHServerID, SSHAccount string
 	URL                     string // direct address instead of the SSH account and the port
+	Encryption              string // stored form, see mcpdirectory.ParseEncryption
 	Timeout                 time.Duration
 }
 type Result struct {
@@ -167,7 +168,9 @@ func Enroll(ctx context.Context, provider SSHProvider, cfg EnrollmentConfig) (Re
 	state := &routeState{next: route}
 	serverKey := append([]byte(nil), cfg.ServerKey...)
 	defer clear(serverKey)
-	c, err := client.NewClient(client.Config{BaseURL: connection.Endpoint(), Aud: cfg.Audience, ServerKey: serverKey, Signer: signer, HTTP: &http.Client{Transport: state}, Era: client.EraLegacy})
+	// An enrollment is never encrypted; the mode decides whether http is allowed.
+	c, err := client.NewClient(client.Config{BaseURL: connection.Endpoint(), Aud: cfg.Audience, ServerKey: serverKey, Signer: signer, HTTP: &http.Client{Transport: state}, Era: client.EraLegacy,
+		Encryption: client.Encryption(mcpdirectory.EncryptionMode(cfg.Encryption))})
 	if err != nil {
 		return Result{}, ErrDefinite
 	}

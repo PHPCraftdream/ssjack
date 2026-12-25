@@ -22,6 +22,8 @@ import (
 // signed binding never uses it, and .invalid never resolves.
 const placeholderURL = "https://mcp-jack.invalid/"
 
+var errOpenHTTP = errors.New("http to another computer needs the encryption mode required; with https any mode works")
+
 // directory is one saved revision of the owner's metadata.
 type directory struct {
 	vault.DirectoryMetadata
@@ -260,7 +262,7 @@ func (s *session) settings(state directory, imported importedKey) (mcpdirectory.
 	if direct {
 		b.URL, b.Port, b.SSHServerID, b.SSHAccount = s.values["url"], 0, "", ""
 		if !mcpdirectory.ValidJackURL(b.URL) {
-			return b, errors.New("--url: want https://HOST[:PORT]/PATH, or http:// with a literal loopback address such as 127.0.0.1")
+			return b, errors.New("--url: want http://HOST[:PORT]/PATH or https://HOST[:PORT]/PATH")
 		}
 	} else if tunneled {
 		b.URL = ""
@@ -284,6 +286,12 @@ func (s *session) settings(state directory, imported importedKey) (mcpdirectory.
 			return b, ErrArguments
 		}
 		b.Encryption = mode
+	}
+	if mcpdirectory.NeedsEncryption(b.URL) {
+		if s.has("encryption") && b.Encryption != "required" {
+			return b, errOpenHTTP
+		}
+		b.Encryption = "required"
 	}
 	if s.has("ssh-server") != s.has("ssh-account") {
 		return b, errors.New("--ssh-server and --ssh-account belong together")
