@@ -124,6 +124,11 @@ export form also warns that an encrypted archive opens with the database passwor
 
 ## Remote mcp-jack servers: `ssjack jack`
 
+[mcp-jack](https://github.com/PHPCraftdream/mcp-jack) is a protocol around MCP: every request
+is signed with the user's Ed25519 key, every answer with the server's, both sides can encrypt
+them end to end, and the server decides who may call it. A short walk-through is in
+[the README](../README.md#remote-mcp-servers-through-mcp-jack).
+
 `ssjack jack COMMAND --server NAME --account NAME` keeps keys of remote mcp-jack servers in the encrypted database and manages users and invites on those servers. It asks for the database password and prints one line of public JSON. The model and the MCP bridge cannot use it: `jack.*` tools stay refused there. `ssjack help jack COMMAND` lists the options.
 
 | Command | Effect |
@@ -162,7 +167,9 @@ No SSH account is needed for direct connections. `ssjack vault init --no-ssh` cr
 ```console
 ssjack vault init --no-ssh
 ssjack jack import --server pc --account agent --create --key-file agent.credential
+# a server on this computer, then one on another computer (encrypted by itself)
 ssjack jack enroll --server pc --account root --create --invite-file invite --admin true --url http://127.0.0.1:3000/mcp --audience process-compose --server-public server.public.json
+ssjack jack enroll --server nas --account root --create --invite-file nas.invite --admin true --url http://192.0.2.10:3000/mcp --audience process-compose --server-public nas.public.json
 ssjack jack invite-create --server pc --account root --invite-file new.invite --admin false
 ```
 
@@ -178,8 +185,15 @@ ssjack --no-ssh run claude
 
 ```console
 ssjack jack tools --server pc --account agent
+ssjack jack call --server pc --account agent --tool pc_status
 ssjack jack call --server pc --account agent --tool pc_process_logs --args '{"name":"web","tail":20}'
+ssjack jack call --server pc --account agent --tool pc_process_restart --args '{"name":"web"}'
+ssjack jack call --server pc --account agent --tool pc_process_add --args-file worker.json
 ```
+
+The last one needs `access: configure` on Process Compose; `worker.json` is
+`{"name":"worker","config":{"command":"./worker.sh"}}`. Windows PowerShell 5.1 drops the
+quotes inside `--args`, so use `--args-file` there.
 
 An answer that does not arrive is reported as unknown and nothing is repeated. `key-rotate` then asks the server with both keys and keeps the one it knows. The key file given to `import` is unencrypted and is not deleted.
 

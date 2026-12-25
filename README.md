@@ -42,6 +42,71 @@ The database-password holder owns its contents. Multiple SSH accounts do **not**
 create a multi-owner RBAC system. Credentials and secret values are stored only in
 the encrypted database.
 
+## Remote MCP servers through mcp-jack
+
+[MCP](https://modelcontextprotocol.io) is the protocol by which coding agents call tools.
+[mcp-jack](https://github.com/PHPCraftdream/mcp-jack) is a protocol and SDKs (Go, Rust,
+TypeScript) around it:
+
+- every request is signed with the Ed25519 key of its user, every answer with the key of the server;
+- the server keeps the list of users, and an unknown key gets nothing;
+- both sides can encrypt calls and answers end to end, so plain `http` works between
+  computers without a certificate or a tunnel.
+
+Its combination of standard algorithms has had no independent review. A server has mcp-jack
+built in through one of its SDKs, or stands behind the `jack gateway` command (Linux, macOS).
+
+ssjack keeps your key in its encrypted database and signs the calls itself. The agent uses the
+server's tools and never sees the key.
+
+### Connect to a server
+
+First create a database: `ssjack vault init`, or `ssjack vault init --no-ssh` without SSH
+accounts. The administrator of the server gives you its address, its audience, its public key
+file (`server.public.json`) and one of three things:
+
+```sh
+# 1. An invite file: the key is created here, only its public part leaves your computer.
+ssjack jack enroll --server pc --account agent --create --invite-file invite --admin false \
+  --url http://192.0.2.10:3000/mcp --audience process-compose --server-public server.public.json
+
+# 2. A credential file: it already holds the address, the audience and the server key.
+ssjack jack import --server pc --account agent --create --key-file agent.credential
+
+# 3. Nothing: create a key and send agent.public.json to the administrator.
+ssjack jack keygen --server pc --account agent --create --public-file agent.public.json \
+  --url http://192.0.2.10:3000/mcp --audience process-compose --server-public server.public.json
+```
+
+In PowerShell write each command on one line. Delete an invite or credential file
+afterwards: it is not encrypted.
+
+### Use it
+
+```sh
+ssjack jack whoami --server pc --account agent   # who am I for the server?
+ssjack jack tools --server pc --account agent    # what may I call?
+ssjack jack call --server pc --account agent --tool pc_status
+ssjack run claude                                # mark pc/agent in the list
+```
+
+In the session the agent has the server's tools; ask in plain words, such as "Which processes
+on pc are not ready, and why?" or "Restart web and show its last log lines." The tools whose
+names start with `pc_` belong to a Process Compose server; `jack tools` shows what yours
+offers. All commands: [docs/OWNER-CLI.md](docs/OWNER-CLI.md#remote-mcp-jack-servers-ssjack-jack).
+
+## Secrets the agent does not see
+
+```sh
+ssjack cred set secret --name DB_PASSWORD   # typed at a hidden prompt
+ssjack run claude                           # mark DB_PASSWORD in the list
+```
+
+The agent writes the name in braces, for example in an SSH command
+`PGPASSWORD={{DB_PASSWORD}} psql -h db -c 'select 1'`, and ssjack puts the value in just
+before sending. A command that prints the value in another form still shows it. See
+[secrets and placeholders](docs/OWNER-CLI.md#secrets-and-placeholders).
+
 ## Start with the terminal menu
 
 Run from the application working directory. The default database is
@@ -244,10 +309,9 @@ revision; `@latest` is not a stability promise.
 Tests, builds and application acceptance run in public GitHub CI; local formatting
 alone does not prove behavior. The matrix includes Linux/macOS/Windows, race tests,
 real production-KDF fixtures, real Bubble Tea terminals and synthetic SSH peers.
-[Full CI 41796602948](https://github.com/PHPCraftdream/ssjack/actions/runs/41796602948)
-accepted source `0576409` with all nine jobs, including owner import/recovery and
-the external-consumer v1/v2 paths. This is a source-specific receipt, not a promise
-that every installed or future revision behaves identically.
+The results for every revision are on the
+[Actions page](https://github.com/PHPCraftdream/ssjack/actions). A green run speaks for its
+own source revision only.
 
 ```sh
 ssjack help

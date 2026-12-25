@@ -10,6 +10,16 @@ The first public release of ssjack: an SSH client and credential manager that le
 - **Remote MCP servers through [mcp-jack](https://github.com/PHPCraftdream/mcp-jack)**, with signed and end-to-end encrypted requests. A server on another computer needs only `http`, without a certificate or a tunnel.
 - **For you:** a terminal menu, SSH sessions, key rotation, encrypted export and import, backups.
 
+## Connect to an mcp-jack server
+
+```sh
+ssjack vault init --no-ssh
+ssjack jack import --server pc --account agent --create --key-file agent.credential
+ssjack run claude
+```
+
+More in [the README](https://github.com/PHPCraftdream/ssjack#remote-mcp-servers-through-mcp-jack).
+
 ## Install
 
 Linux and macOS:

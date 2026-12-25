@@ -10,6 +10,7 @@ opening a database; global flags precede commands.
 | Goal | Entry point | Guide |
 | --- | --- | --- |
 | Run one owner action with parameters | `owner ACTION [OPTIONS]` | [Owner CLI and shared forms](OWNER-CLI.md) |
+| Let an agent use the tools of a remote server | `jack enroll\|import\|keygen`, then `run HARNESS` | [mcp-jack in the README](../README.md#remote-mcp-servers-through-mcp-jack) |
 | Choose a human SSH connection, even a single one | `ssjack --interactive` | [Owner menu](OWNER-MENU.md) |
 | Manually add/edit servers, accounts and passwords | Servers → Add server / server → Add SSH account | [Directory model](NAMED-DIRECTORY.md) |
 | Route a server through SOCKS5 / HTTP CONNECT | Servers → SERVER → Edit SSH proxy | [Proxy configuration and wire-auth limits](PROXY.md) |
@@ -65,6 +66,9 @@ project-local UI plugin when supported. [UI source and compatibility](../plugins
 
 ## Protocol and design references
 
+[mcp-jack](https://github.com/PHPCraftdream/mcp-jack) signs every MCP request and answer
+and can encrypt them end to end. How to use it: [the README](../README.md#remote-mcp-servers-through-mcp-jack)
+and [all commands](OWNER-CLI.md#remote-mcp-jack-servers-ssjack-jack).
 [mcp-jack client design](MCP-JACK-CLIENT.md)
 
 [Declarative specifications](declarative/README.md) describe a broader proposed
@@ -83,9 +87,6 @@ continuous synchronization, server hardening or discovery of unknown secrets is 
 [CI policy](CI.md) separates ordinary scoped checks from the full sprint gate.
 Tests/builds/application smoke belong in GitHub CI, not an implicit local command.
 [Code layout rules](LAYOUT.md) (file and folder size limits) are reported by CI.
-The accepted feature baseline is source `0576409`,
-[full run 41796602948](https://github.com/PHPCraftdream/ssjack/actions/runs/41796602948),
-all nine jobs successful. Production owner acceptance includes actual tmux import,
-empty-database and partial-recovery paths; the external consumer source was
-`053655da09086986a23f66efe42dd5e8a2907f70`. This does not publish a release or migrate
-an operator's data. [Install](INSTALL.md), [release trust](RELEASES.md), [security reporting](../SECURITY.md).
+The results for every revision are on the
+[Actions page](https://github.com/PHPCraftdream/ssjack/actions). A green run does not
+publish a release or migrate an operator's data. [Install](INSTALL.md), [release trust](RELEASES.md), [security reporting](../SECURITY.md).

@@ -27,6 +27,14 @@ Space: choose   a: whole section   /: find   Enter: start   Esc: cancel
 | Enter | Start with the marked entries |
 | Esc, `q`, Ctrl+C | Cancel; nothing is saved and nothing starts |
 
+## In the session
+
+The tools of a marked mcp-jack or remote MCP connection appear in the harness under names like
+`mcp__ssjack__mcp<id>_pc_status`; each description begins with the server and account it
+belongs to. So ask in plain words, such as "show the status of the processes on pc". The
+connection lasts until the session ends. The list of tools is read once: when a server gets
+new ones, start a new session.
+
 ## The choice is remembered
 
 - The database keeps one choice for all sessions. The next start shows it already marked and at the top of its section, so Enter is enough.

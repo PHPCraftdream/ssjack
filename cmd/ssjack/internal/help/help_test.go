@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/PHPCraftdream/ssjack/internal/ownercommand"
 )
 
 func TestEveryCommandHasDetailedHelpAndExamples(t *testing.T) {
@@ -117,6 +119,23 @@ func TestEveryOwnerHelpEntryIsRegistered(t *testing.T) {
 	for _, entry := range ownerHelpEntries() {
 		if findHelp(entry.Name) == nil {
 			t.Fatalf("unregistered owner help: %s", entry.Name)
+		}
+	}
+}
+
+func TestOwnerExamplesAreAccepted(t *testing.T) {
+	for _, spec := range ownercommand.Specs() {
+		entry := findHelp("owner " + spec.Action)
+		if entry == nil || len(entry.Examples) == 0 {
+			t.Fatalf("%s has no example", spec.Action)
+		}
+		for _, example := range entry.Examples {
+			args := strings.Fields(example)
+			if len(args) < 3 || args[1] != "owner" || args[2] != spec.Action {
+				t.Errorf("%s: %q", spec.Action, example)
+			} else if _, err := ownercommand.Parse(args[2:], "", ""); err != nil {
+				t.Errorf("%q: %v", example, err)
+			}
 		}
 	}
 }

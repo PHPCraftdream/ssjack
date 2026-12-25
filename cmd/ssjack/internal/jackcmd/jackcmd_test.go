@@ -21,6 +21,7 @@ import (
 	"github.com/PHPCraftdream/mcp-jack/userkey"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/help"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/testsupport/jackgateway"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
@@ -829,5 +830,34 @@ func TestLongConnectionSurvivesAServerRestart(t *testing.T) {
 func TestOutputCannotControlTheTerminal(t *testing.T) {
 	if got := printable("a\x1b[2J\u009b1m\u202eя😀"); got != `a\u001b[2J\u009b1m\u202e\u044f\ud83d\ude00` {
 		t.Errorf("%q", got)
+	}
+}
+
+// Every "ssjack jack" example of the built-in help must be accepted.
+func TestHelpExamplesAreAccepted(t *testing.T) {
+	checked, topics := 0, []string{""}
+	for _, topic := range append(topics, Names()...) {
+		var text bytes.Buffer
+		// Some commands share the topic of another one.
+		if _, err := help.Handle(append([]string{"help", "jack"}, strings.Fields(topic)...), &text); err != nil {
+			continue
+		}
+		_, examples, _ := strings.Cut(text.String(), "Examples:\n")
+		for _, line := range strings.Split(examples, "\n") {
+			args := strings.Fields(line)
+			if len(args) < 3 || args[1] != "jack" {
+				continue
+			}
+			for i := range args {
+				args[i] = strings.Trim(args[i], "'")
+			}
+			if _, err := parse(args[2:], "", ""); err != nil {
+				t.Errorf("%q: %v", line, err)
+			}
+			checked++
+		}
+	}
+	if checked < 15 {
+		t.Errorf("only %d examples were found", checked)
 	}
 }
