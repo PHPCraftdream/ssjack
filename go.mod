@@ -14,7 +14,7 @@ require (
 require go.etcd.io/bbolt v1.5.0 // indirect
 
 require (
-	github.com/PHPCraftdream/mcp-jack v0.0.0-20261225083422-db5af3a0d803
+	github.com/PHPCraftdream/mcp-jack v0.1.0
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	golang.org/x/oauth2 v0.35.0 // indirect

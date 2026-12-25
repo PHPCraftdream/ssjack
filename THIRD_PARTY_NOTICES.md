@@ -4,7 +4,7 @@ The project-owned material is offered under the alternative license expression M
 
 ## mcp-jack (MIT)
 
-`github.com/PHPCraftdream/mcp-jack v0.0.0-20261225083422-db5af3a0d803` (source commit `db5af3a0d803d0cad6a9e45e766461282165ab1a`)
+`github.com/PHPCraftdream/mcp-jack v0.1.0` (source commit `db5af3a0d803d0cad6a9e45e766461282165ab1a`)
 
 Source: https://github.com/PHPCraftdream/mcp-jack/blob/db5af3a0d803d0cad6a9e45e766461282165ab1a/LICENSE-MIT
 
@@ -65,7 +65,7 @@ SOFTWARE.
 
 ## mcp-jack (Apache-2.0)
 
-`github.com/PHPCraftdream/mcp-jack v0.0.0-20261225083422-db5af3a0d803` (source commit `db5af3a0d803d0cad6a9e45e766461282165ab1a`)
+`github.com/PHPCraftdream/mcp-jack v0.1.0` (source commit `db5af3a0d803d0cad6a9e45e766461282165ab1a`)
 
 Source: https://github.com/PHPCraftdream/mcp-jack/blob/db5af3a0d803d0cad6a9e45e766461282165ab1a/LICENSE-APACHE
 
