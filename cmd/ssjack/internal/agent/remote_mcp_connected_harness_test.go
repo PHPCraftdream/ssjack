@@ -173,7 +173,7 @@ func TestNativeRemoteMCPConnectedHarness(t *testing.T) {
 	} else {
 		remote := make([]string, 0, 3)
 		for _, tool := range listing {
-			if tool != nil && strings.HasPrefix(tool.Name, "mcp") {
+			if remoteMCPConnectedRemote(tool) {
 				remote = append(remote, tool.Name)
 			}
 		}
@@ -332,7 +332,7 @@ func remoteMCPConnectedList(ctx context.Context, t *testing.T, session *mcp.Clie
 		if len(listing.Tools) <= 72 {
 			remote := 0
 			for _, tool := range listing.Tools {
-				if tool != nil && strings.HasPrefix(tool.Name, "mcp") {
+				if remoteMCPConnectedRemote(tool) {
 					remote++
 				}
 			}
@@ -351,6 +351,11 @@ func remoteMCPConnectedList(ctx context.Context, t *testing.T, session *mcp.Clie
 		t.Fatal("bounded tool listing did not reach the expected registration state")
 	}
 	return tools
+}
+
+// remoteMCPConnectedRemote tells the tools of a connection from the base ones.
+func remoteMCPConnectedRemote(tool *mcp.Tool) bool {
+	return tool != nil && strings.HasPrefix(tool.Description, "[ssjack: remote tool of server ")
 }
 
 func remoteMCPConnectedTool(names []string, suffix string) string {

@@ -42,6 +42,9 @@ type Connections struct {
 	generation uint64
 	changed    chan struct{} // closed and replaced on every change
 	closed     bool
+
+	stopRetry context.CancelFunc
+	retried   chan struct{} // closed once the retries ended
 }
 
 func NewConnections(ctx context.Context, profile string, manager *ownerdb.Manager, bridge *mcpbridge.Runtime, started []mcpdirectory.Binding) *Connections {
@@ -81,17 +84,31 @@ func (live *Connections) Attach(ctx context.Context, accountID string) error {
 	if used, open := live.usable(accountID); used != nil || !open || ctx.Err() != nil {
 		return ownerdb.ErrConnection
 	}
+	return live.attach(ctx, accountID)
+}
+
+// mint issues the capability of an account as the database records it now.
+func (live *Connections) mint(accountID string) (mcpdirectory.Binding, mcpbridge.Origin, *mcpgrant.Launch, error) {
 	metadata, status, digest, err := live.manager.MetadataSnapshot()
 	if err != nil || status.Err != nil || status.Pending || status.Revision != status.SavedRevision {
-		return ownerdb.ErrPending
+		return mcpdirectory.Binding{}, mcpbridge.Origin{}, nil, ownerdb.ErrPending
 	}
 	binding, origin, ok := sessionBinding(metadata.RemoteMCP, accountID)
 	if !ok {
-		return ownerdb.ErrConnection
+		return mcpdirectory.Binding{}, mcpbridge.Origin{}, nil, ownerdb.ErrConnection
 	}
 	launch, err := live.issue(status.Revision, digest, binding)
 	if err != nil {
-		return ownerdb.ErrConnection
+		return mcpdirectory.Binding{}, mcpbridge.Origin{}, nil, ownerdb.ErrConnection
+	}
+	return binding, origin, launch, nil
+}
+
+// attach adds the account to the bridge and publishes it; change is held.
+func (live *Connections) attach(ctx context.Context, accountID string) error {
+	binding, origin, launch, err := live.mint(accountID)
+	if err != nil {
+		return err
 	}
 	ordinal, err := live.admit(launch, binding, origin)
 	if err != nil {
@@ -142,19 +159,25 @@ func (live *Connections) issue(revision uint64, digest [32]byte, binding mcpdire
 
 // admit adds the capability to the bridge, which then owns its closing.
 func (live *Connections) admit(launch *mcpgrant.Launch, binding mcpdirectory.Binding, origin mcpbridge.Origin) (int, error) {
-	upstreams, kinds := launch.Upstreams(), launch.Kinds()
-	if len(upstreams) != 1 || len(kinds) != 1 {
-		return 0, ownerdb.ErrConnection
-	}
-	handle, err := MapLaunchUpstream(kinds[0], upstreams[0])
-	if err != nil {
-		return 0, err
-	}
-	guard, err := launch.Guard()
+	handle, guard, err := capability(launch)
 	if err != nil {
 		return 0, err
 	}
 	return live.bridge.Attach(handle, binding, origin, guard, launch.Close)
+}
+
+// capability is what a bridge takes of the launch of one binding.
+func capability(launch *mcpgrant.Launch) (mcpbridge.UpstreamHandle, *outputguard.Snapshot, error) {
+	upstreams, kinds := launch.Upstreams(), launch.Kinds()
+	if len(upstreams) != 1 || len(kinds) != 1 {
+		return nil, nil, ownerdb.ErrConnection
+	}
+	handle, err := MapLaunchUpstream(kinds[0], upstreams[0])
+	if err != nil {
+		return nil, nil, err
+	}
+	guard, err := launch.Guard()
+	return handle, guard, err
 }
 
 // Detach disconnects one account for the rest of the session or until it is
@@ -166,7 +189,14 @@ func (live *Connections) Detach(ctx context.Context, accountID string) error {
 	if used == nil || !open {
 		return ownerdb.ErrConnection
 	}
-	// Retired first: no later call reaches the server, whatever closing says.
+	err := live.retire(ctx, used)
+	live.publish(func() { delete(live.used, accountID) })
+	return err
+}
+
+// retire closes a connection; change is held.
+func (live *Connections) retire(ctx context.Context, used *connection) error {
+	// The bridge first: no later call reaches the server, whatever closing says.
 	err := live.bridge.Detach(ctx, used.ordinal)
 	if used.channel != nil && used.channel.Close(ctx) != nil {
 		err = ownerdb.ErrConnection
@@ -174,7 +204,6 @@ func (live *Connections) Detach(ctx context.Context, accountID string) error {
 	if used.launch != nil && used.launch.Close(ctx) != nil {
 		err = ownerdb.ErrConnection
 	}
-	live.publish(func() { delete(live.used, accountID) })
 	if err != nil {
 		return ownerdb.ErrConnection
 	}
@@ -249,6 +278,10 @@ func (live *Connections) Guard(snapshot *outputguard.Snapshot) (*outputguard.Sna
 // bridge closes the launches.
 func (live *Connections) Close(ctx context.Context) error {
 	live.manager.SetSessionControl(nil)
+	if live.stopRetry != nil {
+		live.stopRetry()
+		<-live.retried
+	}
 	live.change.Lock()
 	defer live.change.Unlock()
 	live.mu.Lock()
@@ -280,6 +313,11 @@ func (live *Connections) OpenControl(ctx context.Context, ttl time.Duration) (*m
 		live.mu.Lock()
 		live.control = control
 		live.mu.Unlock()
+		// Only the bridge, which follows this channel, can show what comes back.
+		var retrying context.Context
+		retrying, live.stopRetry = context.WithCancel(live.ctx)
+		live.retried = make(chan struct{})
+		go live.retry(retrying)
 	}
 	return control, err
 }

@@ -41,6 +41,10 @@ canceled does not end it, nor does a restart of the server or a lost SSH tunnel.
 says whether the call was sent; one that may have taken effect is never repeated by itself. The list of tools is read once: when a server gets
 new ones, detach and attach the connection again, or start a new session.
 
+A server that does not answer when the session starts is not given up: ssjack asks it again, after
+5 seconds and then less and less often, up to once a minute. Its tools appear in the harness as soon
+as it answers.
+
 ## Change the connections without a restart
 
 While a session runs, open another terminal:

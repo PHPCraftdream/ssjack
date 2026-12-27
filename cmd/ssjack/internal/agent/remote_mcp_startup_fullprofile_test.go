@@ -503,7 +503,7 @@ func newRemoteMCPStartupFixture(t *testing.T, ctx context.Context, scenario stri
 	environment = append(environment, "SSJACK_REMOTE_MCP_STARTUP_CHILD=1", "SSJACK_REMOTE_MCP_STARTUP_SCENARIO="+scenario)
 	if remoteMCPConnectedScenario(scenario) {
 		if scenario != "connected-cancel" {
-			environment = append(environment, remoteMCPConnectedScenarioEnv+"="+scenario, "SSJACK_REMOTE_MCP_EXPECTED_NAMESPACE="+remoteMCPConnectedNamespace(selected[0]))
+			environment = append(environment, remoteMCPConnectedScenarioEnv+"="+scenario, "SSJACK_REMOTE_MCP_EXPECTED_NAMESPACE=coordinator_") // the fixture server
 		} else {
 			environment = append(environment, remoteMCPConnectedScenarioEnv+"=connected-cancel")
 		}

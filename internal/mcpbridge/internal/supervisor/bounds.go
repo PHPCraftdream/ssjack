@@ -155,6 +155,7 @@ type slot struct {
 	cancel         context.CancelFunc
 	mu             sync.Mutex
 	failed         bool
+	unreached      bool // the server gave no tools when first asked
 	detached       bool // guarded by Runtime.mu
 	initStarted    bool
 	initDone       chan struct{}

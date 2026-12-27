@@ -33,7 +33,8 @@ const (
 type Gateway struct {
 	// OnePage lists the tools in one answer, as the bridge of a session takes them.
 	OnePage   bool
-	Address   string // of the SSH server
+	Down      atomic.Bool // answers nothing but an error, as a server still starting
+	Address   string      // of the SSH server
 	HostKey   ssh.PublicKey
 	Port      int // of the mcp-jack server
 	ServerKey ed25519.PublicKey
@@ -88,6 +89,10 @@ func Start(t testing.TB) *Gateway {
 	g := &Gateway{ServerKey: serverKey, State: jackserver.NewMemoryState(), key: private}
 	g.Restart(t, jackserver.EncryptionOptional)
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if g.Down.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		answer := httptest.NewRecorder()

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -30,7 +29,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/term"
 
@@ -222,7 +220,7 @@ func remoteMCPHarnessMCPProbe(t *testing.T) {
 		done, _, lastErr := flakediag.WaitForDesc(t, "harness MCP probe remote registration", childdiag.DeadlineOf(ctx), func() (string, bool, error) {
 			remote := false
 			for _, tool := range listing.Tools {
-				remote = remote || strings.HasPrefix(tool.Name, "mcp")
+				remote = remote || remoteMCPConnectedRemote(tool)
 			}
 			if remote || strings.Contains(stderr.String(), "Some remote MCP connections are unavailable for this session.") {
 				return "", true, nil
@@ -440,7 +438,7 @@ func remoteMCPConnectedCapabilityNegativeControl(t *testing.T, ctx context.Conte
 		remote := 0
 		if listing != nil {
 			for _, tool := range listing.Tools {
-				if tool != nil && strings.HasPrefix(tool.Name, "mcp") {
+				if remoteMCPConnectedRemote(tool) {
 					remote++
 				}
 			}
@@ -835,10 +833,4 @@ func remoteMCPDeterministicSSHKeyPEM(private ed25519.PrivateKey, comment string)
 
 func remoteMCPConnectedScenario(scenario string) bool {
 	return scenario == "connected-basic" || scenario == "connected-bypass" || scenario == "connected-active-cancel" || scenario == "connected-cancel" || scenario == "connected-empty" || scenario == "connected-no-ssh"
-}
-
-func remoteMCPConnectedNamespace(binding mcpdirectory.Binding) string {
-	identity := fmt.Sprintf("%d:%s|%d:%s|%d|%d", len(binding.ServerID), binding.ServerID, len(binding.AccountID), binding.AccountID, binding.ServerRevision, binding.AccountRevision)
-	digest := sha256.Sum256([]byte(identity))
-	return "mcp" + hex.EncodeToString(digest[:6]) + "_"
 }

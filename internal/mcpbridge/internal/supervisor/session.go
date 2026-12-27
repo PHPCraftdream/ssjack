@@ -107,6 +107,7 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 		return InventoryOutput{}, errInventory
 	}
 	if err := r.ensureSession(opCtx, s); err != nil {
+		s.markUnreached()
 		return InventoryOutput{}, errInventory
 	}
 	if !r.acquireIO(opCtx, s) {
@@ -126,6 +127,7 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 	}
 	listing, err := session.ListTools(opCtx, nil)
 	if err != nil {
+		s.markUnreached()
 		r.failBinding(s)
 		return InventoryOutput{}, errInventory
 	}
@@ -398,6 +400,24 @@ func (r *Runtime) Attach(handle UpstreamHandle, binding mcpdirectory.Binding, or
 	r.slots = append(r.slots, added)
 	r.closers = append(r.closers, closeLaunch)
 	return len(r.slots) - 1, nil
+}
+
+func (s *slot) markUnreached() {
+	s.mu.Lock()
+	s.unreached = true
+	s.mu.Unlock()
+}
+
+// Unreached reports a binding whose server did not answer for its tools; it
+// gives none until it is attached again.
+func (r *Runtime) Unreached(ordinal int) bool {
+	s, ok := r.slotAt(ordinal)
+	if !ok {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unreached
 }
 
 // Detach closes a binding for the rest of the session.
