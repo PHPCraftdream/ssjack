@@ -7,16 +7,54 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 
 	jack "github.com/PHPCraftdream/mcp-jack"
 	"github.com/PHPCraftdream/mcp-jack/userkey"
+	ktav "github.com/ktav-lang/golang/pure"
 
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/keys"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 )
 
 const maxFile = 64 << 10
+
+// Public files may be JSON, as the mcp-jack SDK writes them, or Ktav, as this
+// program and compose-jack write them when the name ends so.
+
+// asJSON keeps a JSON object and converts a Ktav document; anything else is
+// returned as it is and refused by its reader.
+func asJSON(data []byte) []byte {
+	if trimmed := bytes.TrimSpace(data); len(trimmed) == 0 || trimmed[0] == '{' {
+		return trimmed
+	}
+	if value, err := ktav.Loads(string(data)); err == nil {
+		if object, ok := value.(map[string]any); ok {
+			if converted, err := json.Marshal(object); err == nil {
+				return converted
+			}
+		}
+	}
+	return bytes.TrimSpace(data)
+}
+
+// asKtav renders a flat JSON object of the SDK.
+func asKtav(data []byte) ([]byte, error) {
+	var object map[string]any
+	if err := json.Unmarshal(data, &object); err != nil {
+		return nil, err
+	}
+	for name, value := range object {
+		// The only number of these files is a small version.
+		if number, ok := value.(float64); ok {
+			object[name] = int64(number)
+		}
+	}
+	text, err := ktav.Dumps(object)
+	return []byte(text), err
+}
 
 func readFile(option, path string) ([]byte, error) {
 	info, err := os.Stat(path)
@@ -46,7 +84,7 @@ func serverPublic(path string) ([]byte, error) {
 		Key string `json:"server_public_key"`
 		KID string `json:"server_kid"`
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder := json.NewDecoder(bytes.NewReader(asJSON(data)))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&public) != nil || decoder.More() {
 		return nil, invalid
@@ -64,7 +102,7 @@ func userPublic(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	identity, err := userkey.ImportClientPublicEnvelope(bytes.TrimSpace(data))
+	identity, err := userkey.ImportClientPublicEnvelope(asJSON(data))
 	if err != nil {
 		return "", errors.New("--public: not a public file of an mcp-jack user key")
 	}
@@ -176,6 +214,12 @@ func createFile(option, path string) (*newFile, error) {
 
 func (f *newFile) finish(data []byte) error {
 	f.done = true
+	var err error
+	if strings.EqualFold(filepath.Ext(f.file.Name()), ".ktav") {
+		if data, err = asKtav(data); err != nil {
+			return errors.Join(err, f.file.Close())
+		}
+	}
 	n, err := f.file.Write(data)
 	if err == nil && n == len(data) {
 		err = f.file.Sync()

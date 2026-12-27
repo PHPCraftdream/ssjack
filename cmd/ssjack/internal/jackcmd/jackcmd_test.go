@@ -290,18 +290,21 @@ func TestEnrolledAdministratorManagesUsersAndInvites(t *testing.T) {
 func TestGeneratedKeyWorksOnceTheServerKnowsIt(t *testing.T) {
 	f := newFixture(t)
 	f.enrollAdmin("root")
-	kid := f.run("late", append([]string{"keygen", "--public-file", f.path("late.json"), "--create"}, f.route()...)...)["kid"].(string)
+	kid := f.run("late", append([]string{"keygen", "--public-file", f.path("late.ktav"), "--create"}, f.route()...)...)["kid"].(string)
 	f.refuse("did not accept the key", "late", "whoami")
-	if result := f.run("root", "user-create", "--public", f.path("late.json"), "--name", "late", "--admin", "false", "--not-before", "1"); result["kid"] != kid {
+	if result := f.run("root", "user-create", "--public", f.path("late.ktav"), "--name", "late", "--admin", "false", "--not-before", "1"); result["kid"] != kid {
 		t.Fatalf("user-create: %v, want %s", result, kid)
 	}
 	if who := f.run("late", "whoami"); who["kid"] != kid || who["not_before"] != float64(1) {
 		t.Fatalf("whoami: %v", who)
 	}
+	f.run("late", "public", "--public-file", f.path("again.ktav"))
 	f.run("late", "public", "--public-file", f.path("again.json"))
-	first, _ := os.ReadFile(f.path("late.json"))
-	again, _ := os.ReadFile(f.path("again.json"))
-	if !bytes.Equal(first, again) || bytes.Contains(first, []byte(`"d"`)) {
+	first, _ := os.ReadFile(f.path("late.ktav"))
+	again, _ := os.ReadFile(f.path("again.ktav"))
+	// The Ktav file reads back as the very bytes the SDK writes.
+	plain := mustRead(t, f.path("again.json"))
+	if !bytes.Equal(first, again) || bytes.HasPrefix(first, []byte("{")) || !bytes.Equal(asJSON(first), plain) || bytes.Contains(plain, []byte(`"d"`)) {
 		t.Fatalf("public files: %s, %s", first, again)
 	}
 }
@@ -351,6 +354,14 @@ func TestEveryKeyFormatIsImported(t *testing.T) {
 		t.Fatalf("credential: %v", result)
 	}
 	f.run("sealed", "whoami")
+	public, _ := json.Marshal(map[string]string{"server_public_key": jack.EncodeBase64URL(f.gateway.ServerKey), "server_kid": jack.KeyID(f.gateway.ServerKey)})
+	written, err := asKtav(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key, err := serverPublic(f.write("server.ktav", written)); err != nil || !bytes.Equal(key, f.gateway.ServerKey) {
+		t.Fatalf("server public in Ktav: %v", err)
+	}
 	f.refuse("already contains", "other", append([]string{"import", "--key-file", credential, "--create"}, f.route()...)...)
 
 	var inner struct {
