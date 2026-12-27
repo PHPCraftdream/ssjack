@@ -21,8 +21,8 @@ import (
 
 const maxFile = 64 << 10
 
-// Public files may be JSON, as the mcp-jack SDK writes them, or Ktav, as this
-// program and compose-jack write them when the name ends so.
+// Public and credential files may be JSON, as the mcp-jack SDK writes them, or
+// Ktav, as this program and compose-jack write them when the name ends so.
 
 // asJSON keeps a JSON object and converts a Ktav document; anything else is
 // returned as it is and refused by its reader.
@@ -134,7 +134,8 @@ func importKey(path string) (importedKey, error) {
 	if len(data) == userkey.SeedSize {
 		return importedKey{seed: bytes.Clone(data)}, nil
 	}
-	document := bytes.TrimSpace(data)
+	document := asJSON(data)
+	defer clear(document)
 	var credential struct {
 		Type      string `json:"type"`
 		Audience  string `json:"aud"`

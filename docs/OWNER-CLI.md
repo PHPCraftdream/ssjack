@@ -144,7 +144,7 @@ them end to end, and the server decides who may call it. A short walk-through is
 
 A key is stored with one of two routes. `--url` connects directly, to this computer or to another one: `http`, or `https` to a host whose certificate this computer trusts. `http` to another computer is always encrypted by mcp-jack, see [below](#encryption-of-mcp-jack). `--ssh-server`, `--ssh-account` and `--port` use an SSH account for agents as a tunnel to the server's loopback port. Requests and answers are signed in both cases, and the server key is pinned with `--server-public`. A credential file already contains the address, the audience and the server key. `--create` adds the remote MCP server and account entry and removes it again if no key was stored; its HTTPS endpoint is a placeholder that is never contacted. `--replace` changes the key or the route.
 
-Public files may be JSON, as the mcp-jack SDK writes them, or Ktav: both are read, and `--public-file` with a name ending in `.ktav` is written in Ktav. Client credentials are JSON, as the SDK reads them.
+Public files and client credentials may be JSON, as the mcp-jack SDK writes them, or Ktav: both are read, and `--public-file` with a name ending in `.ktav` is written in Ktav.
 
 An older ssjack cannot open a database that contains a direct connection, a remembered choice of a session without SSH, or an encryption mode other than `optional`.
 

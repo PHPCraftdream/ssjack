@@ -354,9 +354,16 @@ func TestEveryKeyFormatIsImported(t *testing.T) {
 		t.Fatalf("credential: %v", result)
 	}
 	f.run("sealed", "whoami")
+	written, err := asKtav(document)
+	if err != nil || bytes.HasPrefix(written, []byte("{")) {
+		t.Fatalf("credential in Ktav: %v", err)
+	}
+	f.run("in-ktav", append([]string{"import", "--key-file", f.write("credential.ktav", written), "--create"}, ssh...)...)
+	if f.stored("in-ktav") != f.stored("sealed") {
+		t.Error("the Ktav credential gave another key")
+	}
 	public, _ := json.Marshal(map[string]string{"server_public_key": jack.EncodeBase64URL(f.gateway.ServerKey), "server_kid": jack.KeyID(f.gateway.ServerKey)})
-	written, err := asKtav(public)
-	if err != nil {
+	if written, err = asKtav(public); err != nil {
 		t.Fatal(err)
 	}
 	if key, err := serverPublic(f.write("server.ktav", written)); err != nil || !bytes.Equal(key, f.gateway.ServerKey) {
