@@ -41,6 +41,8 @@ for installed in "$temporary/latest/ssjack" "$temporary/tagged/ssjack"; do
     identity="$("$installed" --version)"
     printf '%s\n' "$identity"
     case "$identity" in "ssjack $SSJACK_RELEASE_TAG (commit $commit; "*) ;; *) printf 'Wrong build identity.\n' >&2; exit 1 ;; esac
-    "$installed" --licenses | grep -q 'MIT'
+    # Read whole: an early exit of a pipe reader kills the writer with SIGPIPE.
+    licenses="$("$installed" --licenses)"
+    case "$licenses" in *MIT*) ;; *) printf 'No licence text.\n' >&2; exit 1 ;; esac
 done
 printf 'The release files install and start on this computer.\n'
