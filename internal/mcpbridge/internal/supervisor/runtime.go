@@ -269,7 +269,17 @@ func (r *Runtime) currentGuard(ctx context.Context) (*outputguard.Snapshot, erro
 	return outputguard.Union(guard, live)
 }
 
-// ConfigureOrigins names each binding, in order, in its tool descriptions.
+// Namespace is the tool name prefix of the binding at ordinal.
+func (r *Runtime) Namespace(ordinal int) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ordinal < 0 || ordinal >= len(r.slots) {
+		return ""
+	}
+	return r.slots[ordinal].namespace
+}
+
+// ConfigureOrigins names each binding, in order, in its tools.
 // It is only available before the first keeper message.
 func (r *Runtime) ConfigureOrigins(origins []Origin) error {
 	r.mu.Lock()
@@ -278,7 +288,9 @@ func (r *Runtime) ConfigureOrigins(origins []Origin) error {
 		return ErrBridge
 	}
 	for i, origin := range origins {
-		r.slots[i].origin = originPrefix(origin)
+		s := r.slots[i]
+		s.origin = originPrefix(origin)
+		s.namespace = freeNamespace(r.slots[:i], s.binding, origin)
 	}
 	return nil
 }

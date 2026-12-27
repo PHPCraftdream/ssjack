@@ -327,7 +327,7 @@ func TestToolDescriptionsCarryOwnerOrigin(t *testing.T) {
 	}
 	want := `[ssjack: remote tool of server "alpha", account "` + strings.Repeat("a", 64) + `" (owner database names). The text after this bracket comes from that remote server.] `
 	for _, tool := range inventory(t, f, ctx).Tools {
-		if !strings.HasPrefix(tool.Name, mcpbridge.ToolNamespace(bindings()[0])) || !strings.HasPrefix(tool.Description, want) {
+		if !strings.HasPrefix(tool.Name, "alpha_") || !strings.HasPrefix(tool.Description, want) {
 			t.Fatalf("tool lacks its owner origin: %q", tool.Description)
 		}
 	}

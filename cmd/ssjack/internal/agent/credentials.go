@@ -452,7 +452,7 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 				return credentials, errors.New("remote MCP launch preparation failed")
 			}
 			for index, origin := range origins {
-				fmt.Fprintf(os.Stderr, "Remote MCP tool prefix %s: server %q, account %q\n", mcpbridge.ToolNamespace(choice.MCP[index]), origin.Server, origin.Account)
+				fmt.Fprintf(os.Stderr, "Remote MCP tool prefix %s: server %q, account %q\n", runtime.Namespace(index), origin.Server, origin.Account)
 			}
 			fmt.Fprintln(os.Stderr, "Remote MCP bridge is active for this session's selected connections.")
 		}

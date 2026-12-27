@@ -29,9 +29,13 @@ Space: choose   a: whole section   /: find   Enter: start   Esc: cancel
 
 ## In the session
 
-The tools of a marked mcp-jack or remote MCP connection appear in the harness under names like
-`mcp__ssjack__mcp<id>_pc_status`; each description begins with the server and account it
-belongs to. So ask in plain words, such as "show the status of the processes on pc". The
+The tools of a marked mcp-jack or remote MCP connection appear in the harness under the name of
+the server, such as `mcp__ssjack__compose-jack_pc_status`; a server whose tools already start with
+its name (`netivri_status`) does not get it twice. When that name is taken, the account is added
+(`compose-jack-agent_...`), and a server without a usable name gets `mcp<id>_...`. Characters other
+than Latin letters, digits, `-` and `_` become `-`, and long names are cut to 15 characters. Each
+description begins with the server and account it belongs to. So ask in plain words, such as
+"show the status of the processes on pc". The
 connection lasts until the session ends: a call that fails, takes too long (20 seconds) or is
 canceled does not end it, nor does a restart of the server or a lost SSH tunnel. The answer then
 says whether the call was sent; one that may have taken effect is never repeated by itself. The list of tools is read once: when a server gets

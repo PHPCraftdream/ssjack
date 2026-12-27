@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -114,11 +116,39 @@ func originName(name string) string {
 	return strconv.Quote(clean.String())
 }
 
-// ToolNamespace is the tool name prefix of one binding.
+// maxNamespace keeps every upstream name within the 64 of a tool name.
+const maxNamespace = 64 - MaxUpstreamToolName
+
+var nameBreaks = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
+
+func namePart(name string) string {
+	return strings.Trim(nameBreaks.ReplaceAllString(name, "-"), "-_")
+}
+
+// freeNamespace is the tool name prefix of a binding next to the others: the
+// server as the owner names it, with the account when that is taken, else a
+// digest of the binding. No prefix starts another, so tool names cannot meet.
+func freeNamespace(others []*slot, binding mcpdirectory.Binding, origin Origin) string {
+	server := namePart(origin.Server)
+	for _, name := range []string{server, server + "-" + namePart(origin.Account)} {
+		prefix := strings.TrimRight(name[:min(len(name), maxNamespace-1)], "-_") + "_"
+		taken := func(s *slot) bool {
+			return !s.detached && (strings.HasPrefix(s.namespace, prefix) || strings.HasPrefix(prefix, s.namespace))
+		}
+		if server != "" && !slices.ContainsFunc(others, taken) {
+			return prefix
+		}
+	}
+	return bindingNamespace(binding)
+}
+
+// ToolNamespace is the default tool name prefix of one binding, used when its
+// owner gave no usable name.
 func ToolNamespace(binding mcpdirectory.Binding) string { return bindingNamespace(binding) }
 
 type slot struct {
 	origin         string
+	namespace      string // tool name prefix; fixed before the first describe
 	binding        mcpdirectory.Binding
 	handle         UpstreamHandle
 	ctx            context.Context

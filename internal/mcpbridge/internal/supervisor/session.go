@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
@@ -132,7 +133,11 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 		r.failBinding(s)
 		return InventoryOutput{}, errInventory
 	}
-	namespace := bindingNamespace(s.binding)
+	// A server whose tools already carry its name does not get it twice.
+	namespace := s.namespace
+	if !slices.ContainsFunc(listing.Tools, func(tool *mcp.Tool) bool { return tool == nil || !strings.HasPrefix(tool.Name, s.namespace) }) {
+		namespace = ""
+	}
 	tools := make([]InventoryTool, 0, len(listing.Tools))
 	names := make([]string, 0, len(listing.Tools))
 	seen := make(map[string]struct{}, len(listing.Tools))
@@ -203,12 +208,10 @@ func presentInventory(guard *outputguard.Snapshot, s *slot, ordinal int, tools [
 	if err != nil {
 		return InventoryOutput{}, errInventory
 	}
-	namespace := bindingNamespace(s.binding)
 	budget := MaxMaskNodes
 	for i := range out.Tools {
 		tool := &out.Tools[i]
-		name := strings.TrimPrefix(tool.Name, namespace)
-		if masked, err := guarded(guard, name); err != nil || masked != name {
+		if masked, err := guarded(guard, tool.Name); err != nil || masked != tool.Name {
 			return InventoryOutput{}, errInventory
 		}
 		if tool.Description, err = maskString(guard, s.origin+tool.Description, &budget); err != nil {
@@ -365,7 +368,7 @@ func validBinding(b mcpdirectory.Binding) bool {
 // newSlot belongs to the runtime's lifetime ctx.
 func newSlot(ctx context.Context, handle UpstreamHandle, b mcpdirectory.Binding, origin Origin) *slot {
 	slotCtx, cancel := context.WithCancel(ctx)
-	return &slot{binding: b, handle: handle, ctx: slotCtx, cancel: cancel, ioGate: make(chan struct{}, 1), initDone: make(chan struct{}), closeDone: make(chan struct{}), closeStarted: make(chan struct{}), origin: originPrefix(origin)}
+	return &slot{namespace: bindingNamespace(b), binding: b, handle: handle, ctx: slotCtx, cancel: cancel, ioGate: make(chan struct{}, 1), initDone: make(chan struct{}), closeDone: make(chan struct{}), closeStarted: make(chan struct{}), origin: originPrefix(origin)}
 }
 
 // Attach adds a binding the owner chose while the session runs and returns its
@@ -390,7 +393,9 @@ func (r *Runtime) Attach(handle UpstreamHandle, binding mcpdirectory.Binding, or
 		return 0, ErrBridge
 	}
 	r.guard = union
-	r.slots = append(r.slots, newSlot(r.ctx, handle, binding, origin))
+	added := newSlot(r.ctx, handle, binding, origin)
+	added.namespace = freeNamespace(r.slots, binding, origin)
+	r.slots = append(r.slots, added)
 	r.closers = append(r.closers, closeLaunch)
 	return len(r.slots) - 1, nil
 }

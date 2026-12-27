@@ -897,3 +897,36 @@ func TestAttachRefuses(t *testing.T) {
 	ordinal, err = r.Attach(servedHandle{}, binding("one too many"), Origin{}, empty, closeLaunch)
 	refused("limit", ordinal, err)
 }
+
+func TestToolNamespaceNamesTheServer(t *testing.T) {
+	binding := mcpdirectory.Binding{ServerID: "s", AccountID: "a", ServerRevision: 1, AccountRevision: 1}
+	digest := bindingNamespace(binding)
+	held := func(prefixes ...string) []*slot {
+		var slots []*slot
+		for _, prefix := range prefixes {
+			slots = append(slots, &slot{namespace: prefix})
+		}
+		return slots
+	}
+	for _, c := range []struct {
+		others          []*slot
+		server, account string
+		want            string
+	}{
+		{nil, "compose-jack", "agent", "compose-jack_"},
+		{held("compose_"), "compose-jack", "agent", "compose-jack_"},
+		{held("netivri_"), "netivri", "admin", "netivri-admin_"},
+		{held("netivri_", "netivri-admin_"), "netivri", "admin", digest},
+		// One prefix must not start another.
+		{held("a_"), "a_b", "c", digest},
+		{[]*slot{{namespace: "pc_", detached: true}}, "pc", "x", "pc_"},
+		{nil, "My PC (home)", "x", "My-PC-home_"},
+		{nil, "a-very-long-server-name", "x", "a-very-long-ser_"},
+		{nil, "\u0441\u0435\u0440\u0432\u0435\u0440", "x", digest},
+	} {
+		got := freeNamespace(c.others, binding, Origin{Server: c.server, Account: c.account})
+		if got != c.want || len(got)+MaxUpstreamToolName > 64 {
+			t.Errorf("%q, %q: %q, want %q", c.server, c.account, got, c.want)
+		}
+	}
+}
