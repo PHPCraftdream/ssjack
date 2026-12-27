@@ -26,6 +26,7 @@ type remoteMCPRegistration struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 	done        chan struct{}
+	followed    chan struct{} // closed when follow ended
 	mu          sync.Mutex
 	clients     []*mcpchannel.Client
 	closing     bool
@@ -55,13 +56,28 @@ type remoteInventory struct {
 func startRemoteMCPRegistration(parent context.Context, descriptors []mcpchannel.Descriptor, server *mcp.Server) *remoteMCPRegistration {
 	// The keeper refuses an expired descriptor; an attached one has no time limit.
 	ctx, cancel := context.WithCancel(parent)
-	registration := &remoteMCPRegistration{ctx: ctx, cancel: cancel, done: make(chan struct{}), activeDone: closedRegistrationSignal(), cleanupDone: make(chan struct{}),
-		tools: map[string]*remoteChannel{}, slots: make(chan struct{}, mcpbridge.MaxActiveOperations), messages: len(descriptors)}
+	var control *mcpchannel.Descriptor
+	connections := make([]mcpchannel.Descriptor, 0, len(descriptors))
+	for _, descriptor := range descriptors {
+		if descriptor.Ordinal == mcpchannel.ControlOrdinal {
+			control = &descriptor
+		} else {
+			connections = append(connections, descriptor)
+		}
+	}
+	registration := &remoteMCPRegistration{ctx: ctx, cancel: cancel, done: make(chan struct{}), followed: make(chan struct{}), activeDone: closedRegistrationSignal(), cleanupDone: make(chan struct{}),
+		tools: map[string]*remoteChannel{}, slots: make(chan struct{}, mcpbridge.MaxActiveOperations), messages: len(connections)}
 	server.AddReceivingMiddleware(registration.refreshToolList)
 	context.AfterFunc(ctx, func() { registration.cleanupOnce.Do(func() { go registration.cleanup() }) })
 	go func() {
-		defer close(registration.done)
-		registration.register(ctx, descriptors, server)
+		defer close(registration.followed)
+		func() {
+			defer close(registration.done)
+			registration.register(ctx, connections, server)
+		}()
+		if control != nil && ctx.Err() == nil {
+			registration.follow(ctx, *control, server)
+		}
 	}()
 	return registration
 }
@@ -131,6 +147,7 @@ func (r *remoteMCPRegistration) cleanup() {
 		client.Close()
 	}
 	<-r.done
+	<-r.followed
 	<-activeDone
 	close(r.cleanupDone)
 }
@@ -151,31 +168,7 @@ func (r *remoteMCPRegistration) register(ctx context.Context, descriptors []mcpc
 				results <- remoteInventory{}
 				return
 			}
-			operation, cancel := context.WithTimeout(ctx, mcpchannel.ExchangeBudget)
-			defer cancel()
-			client, err := mcpchannel.Connect(operation, descriptor)
-			if client == nil || err != nil {
-				if client != nil {
-					client.Close()
-				}
-				results <- remoteInventory{}
-				return
-			}
-			if !r.retain(client) {
-				results <- remoteInventory{}
-				return
-			}
-			data, err := client.Describe(operation)
-			if err != nil {
-				results <- remoteInventory{}
-				return
-			}
-			tools, err := decodeRemoteInventory(data, descriptor.Ordinal)
-			if err != nil {
-				results <- remoteInventory{}
-				return
-			}
-			results <- remoteInventory{client: client, ordinal: descriptor.Ordinal, tools: tools}
+			results <- r.fetch(ctx, descriptor)
 		}()
 	}
 	workers.Wait()
@@ -183,21 +176,60 @@ func (r *remoteMCPRegistration) register(ctx context.Context, descriptors []mcpc
 	if ctx.Err() != nil {
 		return
 	}
-	failed := false
 	all := make([]remoteInventory, 0, len(descriptors))
 	for inventory := range results {
+		all = append(all, inventory)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	r.add(server, all)
+}
+
+// fetch attaches one channel and reads its tools; no client means it failed.
+func (r *remoteMCPRegistration) fetch(ctx context.Context, descriptor mcpchannel.Descriptor) remoteInventory {
+	operation, cancel := context.WithTimeout(ctx, mcpchannel.ExchangeBudget)
+	defer cancel()
+	client, err := mcpchannel.Connect(operation, descriptor)
+	if client == nil || err != nil {
+		if client != nil {
+			client.Close()
+		}
+		return remoteInventory{}
+	}
+	if !r.retain(client) {
+		return remoteInventory{}
+	}
+	data, err := client.Describe(operation)
+	if err != nil {
+		return remoteInventory{}
+	}
+	tools, err := decodeRemoteInventory(data, descriptor.Ordinal)
+	if err != nil {
+		return remoteInventory{}
+	}
+	return remoteInventory{client: client, ordinal: descriptor.Ordinal, tools: tools}
+}
+
+// add registers the tools of the fetched channels, in ordinal order.
+func (r *remoteMCPRegistration) add(server *mcp.Server, fetched []remoteInventory) {
+	failed := false
+	all := make([]remoteInventory, 0, len(fetched))
+	for _, inventory := range fetched {
 		if inventory.client == nil {
 			failed = true
 			continue
 		}
 		all = append(all, inventory)
 	}
-	if ctx.Err() != nil {
-		return
-	}
 	sort.Slice(all, func(i, j int) bool { return all[i].ordinal < all[j].ordinal })
-	seen := map[string]bool{}
-	count := 0
+	r.mu.Lock()
+	seen := make(map[string]bool, len(r.tools))
+	for name := range r.tools {
+		seen[name] = true
+	}
+	r.mu.Unlock()
+	count := len(seen)
 	for _, inventory := range all {
 		valid := len(inventory.tools) <= mcpbridge.MaxInventoryTools && count+len(inventory.tools) <= maxRemoteMCPTools
 		local := make(map[string]bool, len(inventory.tools))

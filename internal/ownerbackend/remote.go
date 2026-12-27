@@ -97,6 +97,17 @@ func (b *Remote) mutate(command ownerpacket.Command) error {
 	return err
 }
 
+// Session lists, attaches or detaches connections of the running session and
+// returns the account ids in use afterwards.
+func (b *Remote) Session(action, accountID string) ([]string, error) {
+	if b.expected == nil {
+		return nil, vault.ErrOwnerRevision
+	}
+	revision := *b.expected
+	snapshot, err := b.execute(ownerpacket.Command{Operation: "session", Revision: &revision, Session: &ownerpacket.SessionChange{Action: action, AccountID: accountID}})
+	return snapshot.Connections, err
+}
+
 // Resolve owner-selected paths in the helper, never in the keeper's cwd.
 func helperPaths(command *ownerpacket.Command) error {
 	var path *string

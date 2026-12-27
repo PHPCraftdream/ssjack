@@ -130,6 +130,9 @@ type Snapshot struct {
 	Import       ImportStatus
 	Rotation     *vault.RotationInfo
 	CipherDigest [32]byte
+	// Connections are the account ids in use by the running session; only a
+	// reply to a session command carries them.
+	Connections []string
 }
 
 func (m *Manager) Snapshot() (Snapshot, error) {

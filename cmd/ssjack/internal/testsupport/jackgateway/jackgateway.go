@@ -31,6 +31,8 @@ const (
 // Gateway is a running server. Its state is empty until Invite or a test adds
 // something.
 type Gateway struct {
+	// OnePage lists the tools in one answer, as the bridge of a session takes them.
+	OnePage   bool
 	Address   string // of the SSH server
 	HostKey   ssh.PublicKey
 	Port      int // of the mcp-jack server
@@ -135,6 +137,10 @@ func (g *Gateway) application(w http.ResponseWriter, r *http.Request) {
 	reply := map[string]any{"jsonrpc": "2.0", "id": request.ID}
 	switch request.Method + " " + request.Params.Name + request.Params.Cursor {
 	case "tools/list ":
+		if g.OnePage {
+			reply["result"] = map[string]any{"tools": []any{tool("echo"), tool("fail")}}
+			break
+		}
 		reply["result"] = map[string]any{"tools": []any{tool("echo")}, "nextCursor": "2"}
 	case "tools/list 2":
 		reply["result"] = map[string]any{"tools": []any{tool("fail")}}

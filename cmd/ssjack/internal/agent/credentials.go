@@ -83,6 +83,7 @@ type Credentials struct {
 	mcpLaunch     *mcpgrant.Launch
 	mcpLaunchUsed bool
 	channels      *mcpchannel.ChannelSet
+	live          *liveConnections      // of a directory database
 	accounts      map[string]sshAccount // by the name that the session shows
 
 	secretMu sync.Mutex
@@ -457,6 +458,15 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 			fmt.Fprintln(os.Stderr, "Remote MCP bridge is active for this session's selected connections.")
 		}
 	}
+	// A session without connections can get its first one while it runs.
+	if credentials.mcpBridge == nil {
+		if credentials.mcpBridge, err = emptyBridge(ctx, func() (map[string][]byte, error) {
+			return owner.UsableSecrets("", credentials.chosenSecrets())
+		}); err != nil {
+			return credentials, errors.New("remote MCP launch preparation failed")
+		}
+	}
+	credentials.live = newLiveConnections(ctx, selected, owner, credentials.mcpBridge, choice.MCP)
 	baseGuard, guardErr := owner.OutputGuard(ctx)
 	if guardErr != nil || baseGuard == nil {
 		if credentials.mcpLaunch != nil {
@@ -501,6 +511,22 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 	credentials.service = service
 	return credentials, nil
 }
+
+// emptyBridge is a bridge runtime with no connection yet.
+func emptyBridge(ctx context.Context, secrets func() (map[string][]byte, error)) (*mcpbridge.Runtime, error) {
+	guard, err := outputguard.New(nil)
+	if err != nil {
+		return nil, err
+	}
+	bridge, err := mcpbridge.Open(ctx, nil, guard, func(context.Context) error { return nil }, nil)
+	if err != nil {
+		return nil, err
+	}
+	return bridge, bridge.BindSecrets(func(context.Context) (map[string][]byte, error) { return secrets() })
+}
+
+// HasRemoteMCP reports whether the session started with a remote MCP connection.
+func (credentials *Credentials) HasRemoteMCP() bool { return credentials.mcpLaunch != nil }
 
 // remoteOrigins returns the owner database names of each binding, in order.
 func remoteOrigins(metadata mcpdirectory.Metadata, bindings []mcpdirectory.Binding) []mcpbridge.Origin {
@@ -666,6 +692,14 @@ func (credentials *Credentials) Finish(code *int, result *error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	failed := false
+	if credentials.live != nil {
+		credentials.live.manager.SetSessionControl(nil)
+		if credentials.live.close(ctx) != nil {
+			*code, *result = 1, errOwnerShutdown
+			return
+		}
+		credentials.live = nil
+	}
 	if credentials.channels != nil {
 		if credentials.channels.Close(ctx) != nil {
 			*code, *result = 1, errOwnerShutdown
@@ -783,20 +817,44 @@ func (credentials *Credentials) PrepareRemoteMCPChannels(ctx context.Context, kn
 		return nil, "", mcpchannel.ErrSetup
 	}
 	knownSnapshot, err := known(ctx)
-	if err != nil || knownSnapshot == nil || credentials.mcpLaunch == nil {
+	live := credentials.live
+	if err != nil || knownSnapshot == nil || credentials.mcpLaunch == nil && live == nil {
 		return nil, "", mcpchannel.ErrSetup
 	}
-	upstreams := credentials.mcpLaunch.Upstreams()
-	channels, err := mcpchannel.Open(ctx, len(upstreams), ttl, func(ordinal int) mcpchannel.Handler {
-		return remoteChannelHandler{bridge: credentials.mcpBridge, ordinal: ordinal}
-	})
-	if channels != nil {
-		credentials.channels = channels
+	var sets []*mcpchannel.ChannelSet
+	if credentials.mcpLaunch != nil {
+		upstreams := credentials.mcpLaunch.Upstreams()
+		channels, err := mcpchannel.Open(ctx, len(upstreams), ttl, func(ordinal int) mcpchannel.Handler {
+			return remoteChannelHandler{bridge: credentials.mcpBridge, ordinal: ordinal}
+		})
+		if channels != nil {
+			credentials.channels = channels
+		}
+		if err != nil || channels == nil {
+			return nil, "", mcpchannel.ErrSetup
+		}
+		sets = append(sets, channels)
 	}
-	if err != nil || channels == nil {
-		return nil, "", mcpchannel.ErrSetup
+	if live != nil {
+		control, err := mcpchannel.OpenAt(ctx, mcpchannel.ControlOrdinal, 1, ttl, func(int) mcpchannel.Handler { return controlHandler{live} })
+		if control != nil {
+			live.control = control
+		}
+		if err != nil || control == nil {
+			return nil, "", mcpchannel.ErrSetup
+		}
+		sets = append(sets, control)
 	}
-	mandatory := channels.OutputGuard()
+	var descriptors []mcpchannel.Descriptor
+	mandatory := sets[0].OutputGuard()
+	for i, set := range sets {
+		descriptors = append(descriptors, set.Descriptors()...)
+		if i > 0 {
+			if mandatory, err = set.GuardWith(mandatory); err != nil {
+				return nil, "", mcpchannel.ErrSetup
+			}
+		}
+	}
 	if credentials.mcpBridge.ConfigureOutput(knownSnapshot, mandatory) != nil {
 		return nil, "", mcpchannel.ErrSetup
 	}
@@ -805,15 +863,22 @@ func (credentials *Credentials) PrepareRemoteMCPChannels(ctx context.Context, kn
 		if guardErr != nil || snapshot == nil {
 			return nil, outputguard.ErrGuard
 		}
-		combined, unionErr := channels.GuardWith(snapshot)
+		combined, unionErr := outputguard.Union(snapshot, mandatory)
+		if unionErr == nil && live != nil {
+			combined, unionErr = live.guard(combined)
+		}
 		if unionErr != nil {
 			return nil, outputguard.ErrGuard
 		}
 		return combined, nil
 	}
-	encoded, err := mcpchannel.EncodeDescriptors(channels.Descriptors())
+	encoded, err := mcpchannel.EncodeDescriptors(descriptors)
 	if err != nil {
 		return nil, "", mcpchannel.ErrSetup
+	}
+	if live != nil {
+		live.ttl = ttl
+		live.manager.SetSessionControl(live)
 	}
 	return wrapped, encoded, nil
 }

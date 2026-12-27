@@ -27,6 +27,9 @@ const (
 	ExchangeBudget = OperationBudget + 5*time.Second
 	// MaxBootstrapTTL limits only the time until a channel is attached.
 	MaxBootstrapTTL = 10 * time.Minute
+	// ControlOrdinal is the channel that tells the bridge about connections the
+	// owner attaches or detaches while the session runs.
+	ControlOrdinal = MaxChannels
 )
 
 var (
@@ -61,16 +64,21 @@ type ChannelSet struct {
 }
 
 func Open(ctx context.Context, count int, ttl time.Duration, handlerForOrdinal HandlerForOrdinal) (*ChannelSet, error) {
-	if ctx == nil || ctx.Err() != nil || count < 1 || count > MaxChannels || ttl <= 0 || ttl > MaxBootstrapTTL || handlerForOrdinal == nil {
+	return OpenAt(ctx, 0, count, ttl, handlerForOrdinal)
+}
+
+// OpenAt opens channels for the ordinals from first on.
+func OpenAt(ctx context.Context, first, count int, ttl time.Duration, handlerForOrdinal HandlerForOrdinal) (*ChannelSet, error) {
+	if ctx == nil || ctx.Err() != nil || count < 1 || first < 0 || first+count > ControlOrdinal+1 || ttl <= 0 || ttl > MaxBootstrapTTL || handlerForOrdinal == nil {
 		return nil, ErrSetup
 	}
 	ownerCtx, cancel := context.WithCancel(ctx) // an attached channel lives as long as the session
 	handlers := make([]Handler, count)
 	set := &ChannelSet{cancel: cancel, done: make(chan struct{}), setupDone: make(chan struct{}), handlers: handlers}
-	for ordinal := range handlers {
-		handlers[ordinal] = handlerForOrdinal(ordinal)
-		if handlers[ordinal] == nil {
-			cleanupErr := closeHandlers(handlers[:ordinal])
+	for i := range handlers {
+		handlers[i] = handlerForOrdinal(first + i)
+		if handlers[i] == nil {
+			cleanupErr := closeHandlers(handlers[:i])
 			cancel()
 			if cleanupErr != nil {
 				set.cleanupFailed = true
@@ -81,7 +89,8 @@ func Open(ctx context.Context, count int, ttl time.Duration, handlerForOrdinal H
 		}
 	}
 	sessions, tokens, pins, endpoints := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
-	for ordinal, handler := range handlers {
+	for i, handler := range handlers {
+		ordinal := first + i
 		if ownerCtx.Err() != nil {
 			return set.fail()
 		}

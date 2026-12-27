@@ -33,7 +33,7 @@ type Descriptor struct {
 }
 
 func (d Descriptor) valid(now time.Time) bool {
-	if d.Version != VersionRemoteMCP || d.Ordinal < 0 || d.Ordinal >= MaxChannels ||
+	if d.Version != VersionRemoteMCP || d.Ordinal < 0 || d.Ordinal > ControlOrdinal ||
 		!tokenHex(d.Session) || !tokenHex(d.Token) || !tokenHex(d.Pin) || d.ExpiresUnix <= now.Unix() ||
 		d.ExpiresUnix > now.Add(MaxBootstrapTTL).Unix()+1 || !localEndpoint(d.Endpoint) {
 		return false
@@ -87,7 +87,7 @@ func DecodeDescriptors(encoded string) ([]Descriptor, error) {
 }
 
 func validateDescriptors(descriptors []Descriptor, now time.Time) error {
-	if len(descriptors) < 1 || len(descriptors) > MaxChannels {
+	if len(descriptors) < 1 || len(descriptors) > ControlOrdinal+1 {
 		return ErrDescriptor
 	}
 	ordinals, credentials, endpoints := map[int]bool{}, map[string]bool{}, map[string]bool{}

@@ -280,6 +280,7 @@ func (s *stubKeeperCredentials) Targets() []string {
 func (s *stubKeeperCredentials) Stream() remote.StreamRunner { return nil }
 
 func (s *stubKeeperCredentials) Bridge() *mcpbridge.Runtime { return nil }
+func (s *stubKeeperCredentials) HasRemoteMCP() bool         { return false }
 
 func (s *stubKeeperCredentials) PrepareRemoteMCPChannels(ctx context.Context, known remote.GuardProvider, ttl time.Duration) (remote.GuardProvider, string, error) {
 	return known, "", nil

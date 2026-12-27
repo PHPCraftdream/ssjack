@@ -162,6 +162,9 @@ func (p *Peer) Dispatch(ctx context.Context, command *ownerpacket.Command) owner
 	if command.Operation == "inspect-import" && err == nil {
 		d.plan = after.Import.PlanID
 	}
+	if command.Operation == "session" {
+		after.Connections = d.manager.SessionConnections()
+	}
 	d.observe(after)
 	return ownerrpc.SnapshotReply(after, err)
 }

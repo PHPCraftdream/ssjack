@@ -39,6 +39,7 @@ type Manager struct {
 	importSequence uint64
 	verify         DescriptorVerifier
 	approvalUsed   bool
+	session        SessionControl
 	jobs           chan string
 	changed        chan struct{}
 	done           chan struct{}

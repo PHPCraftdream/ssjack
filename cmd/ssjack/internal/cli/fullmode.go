@@ -35,6 +35,7 @@ type keeperCredentials interface {
 	Targets() []string
 	Stream() remote.StreamRunner
 	Bridge() *mcpbridge.Runtime
+	HasRemoteMCP() bool
 	PrepareRemoteMCPChannels(ctx context.Context, known remote.GuardProvider, ttl time.Duration) (remote.GuardProvider, string, error)
 	Manager(ctx context.Context, targets []string, guard remote.GuardProvider, noOutputFilter bool) *remote.Manager
 	Finish(code *int, result *error)
@@ -128,7 +129,7 @@ func startFullMode(ctx context.Context, opts fullModeOptions) (fullModeSession, 
 		return session, cleanup, errors.New("credential session is unavailable")
 	}
 	noSSH := len(credentials.Targets()) == 0
-	if noSSH && credentials.Bridge() == nil && !opts.credentialImport {
+	if noSSH && !credentials.HasRemoteMCP() && !opts.credentialImport {
 		return session, cleanup, errNothingToUse
 	}
 	if noSSH && (applicationOptions != nil || len(opts.transferRoots) != 0) {

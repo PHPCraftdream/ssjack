@@ -9,6 +9,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/creds"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/jackcmd"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/ownercmd"
+	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/sessioncmd"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/shell"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/vaultcmd"
 	"github.com/PHPCraftdream/ssjack/internal/application"
@@ -81,6 +82,8 @@ func dispatchStartupCommand(ctx context.Context, flags *flag.FlagSet, vaultPath,
 		return handledStartup(jackcmd.Run(ctx, flags, vaultPath, server, account, command[1:]))
 	case "cred":
 		return handledStartup(creds.Run(ctx, flags, vaultPath, server, account, command[1:]))
+	case "session":
+		return handledStartup(sessioncmd.Run(ctx, flags, vaultPath, server, account, command[1:]))
 	case "appstore", "text-adapter":
 		return 1, true, errors.New("the separate application store was removed; secrets are kept in the database: ssjack help cred")
 	case "ssh":

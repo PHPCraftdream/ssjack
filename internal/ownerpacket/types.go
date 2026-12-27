@@ -83,6 +83,12 @@ type ApprovalChange struct {
 	ReplacesHash    string `json:"replaces_hash,omitempty"`
 }
 
+// SessionChange lists, attaches or detaches connections of the running session.
+type SessionChange struct {
+	Action    string `json:"action"`
+	AccountID string `json:"account_id"`
+}
+
 // Command is a closed operation union; it cannot ask for a credential getter.
 type Command struct {
 	Operation   string             `json:"operation"`
@@ -96,6 +102,7 @@ type Command struct {
 	Recovery    string             `json:"recovery,omitempty"`
 	Rotation    *Rotation          `json:"rotation,omitempty"`
 	JackBinding *JackBindingChange `json:"jack_binding,omitempty"`
+	Session     *SessionChange     `json:"session,omitempty"`
 }
 
 func (c *Command) Clear() {
@@ -175,18 +182,19 @@ type Reply struct {
 	Status    Status            `json:"status"`
 	Import    ImportStatus      `json:"import"`
 	Rotation  *RotationMetadata `json:"rotation,omitempty"`
+	Session   []string          `json:"session,omitempty"`
 }
 
 func (c Command) valid() bool {
 	importDecision := c.Operation == "confirm-import" || (c.Operation == "recovery" && (c.Recovery == "resume-import" || c.Recovery == "abort-import"))
 	if c.Operation == "rotation" {
-		return c.Revision != nil && c.Plan == 0 && !importDecision && c.Directory == nil && c.Secret == nil && c.Export == nil && c.Inspect == nil && c.Approval == nil && c.JackBinding == nil && c.Recovery == "" && validRotationCommand(c.Rotation)
+		return c.Revision != nil && c.Plan == 0 && !importDecision && c.Directory == nil && c.Secret == nil && c.Export == nil && c.Inspect == nil && c.Approval == nil && c.JackBinding == nil && c.Session == nil && c.Recovery == "" && validRotationCommand(c.Rotation)
 	}
 	if c.Rotation != nil || importDecision != (c.Plan != 0) {
 		return false
 	}
 	bodies := 0
-	for _, present := range []bool{c.Directory != nil, c.Secret != nil, c.Export != nil, c.Inspect != nil, c.Approval != nil, c.JackBinding != nil, c.Recovery != ""} {
+	for _, present := range []bool{c.Directory != nil, c.Secret != nil, c.Export != nil, c.Inspect != nil, c.Approval != nil, c.JackBinding != nil, c.Session != nil, c.Recovery != ""} {
 		if present {
 			bodies++
 		}
@@ -206,6 +214,14 @@ func (c Command) valid() bool {
 		return bodies == 0
 	case "jack-binding-add", "jack-binding-replace", "jack-binding-remove":
 		return bodies == 1 && c.JackBinding != nil && validJackBindingChange(c.Operation, c.JackBinding)
+	case "session":
+		if bodies != 1 || c.Session == nil {
+			return false
+		}
+		if c.Session.Action == "list" {
+			return c.Session.AccountID == ""
+		}
+		return (c.Session.Action == "attach" || c.Session.Action == "detach") && len(c.Session.AccountID) == 32
 	case "directory":
 		if bodies != 1 || c.Directory == nil {
 			return false
@@ -289,7 +305,7 @@ func (c Command) valid() bool {
 }
 
 func (r Reply) valid() bool {
-	if !validCode(r.ErrorCode) || !validCode(r.Import.ErrorCode) || !validRotationMetadata(r.Rotation) || len(r.Metadata.Servers) > 64 || len(r.Metadata.Secrets) > 128 || !validApprovalRecords(r.Metadata.Approvals) || len(r.Import.Preview.Servers) > 64 || len(r.Import.Preview.Secrets) > 128 || len(r.Import.Conflicts) > 512 || len(r.Import.Preview.Conflicts) > 512 {
+	if len(r.Session) > mcpdirectory.MaxSelections || !validCode(r.ErrorCode) || !validCode(r.Import.ErrorCode) || !validRotationMetadata(r.Rotation) || len(r.Metadata.Servers) > 64 || len(r.Metadata.Secrets) > 128 || !validApprovalRecords(r.Metadata.Approvals) || len(r.Import.Preview.Servers) > 64 || len(r.Import.Preview.Secrets) > 128 || len(r.Import.Conflicts) > 512 || len(r.Import.Preview.Conflicts) > 512 {
 		return false
 	}
 	switch r.Import.Phase {

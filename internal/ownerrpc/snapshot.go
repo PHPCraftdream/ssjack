@@ -45,6 +45,10 @@ func errorCode(err error) string {
 		return ""
 	case errors.Is(err, vault.ErrOwnerRevision):
 		return "stale"
+	case errors.Is(err, ownerdb.ErrNoSession):
+		return "no-session"
+	case errors.Is(err, ownerdb.ErrConnection):
+		return "connection"
 	case errors.Is(err, ownerdb.ErrPending):
 		return "pending"
 	case errors.Is(err, ownerdb.ErrApprovalReview):
@@ -72,6 +76,10 @@ func codeError(code string) error {
 		return nil
 	case "stale":
 		return vault.ErrOwnerRevision
+	case "no-session":
+		return ownerdb.ErrNoSession
+	case "connection":
+		return ownerdb.ErrConnection
 	case "pending", "busy":
 		return ownerdb.ErrPending
 	case "review":
@@ -163,7 +171,7 @@ func decodeRotation(info ownerpacket.RotationMetadata) vault.RotationInfo {
 func SnapshotReply(s ownerdb.Snapshot, err error) ownerpacket.Reply { return encodeSnapshot(s, err) }
 
 func encodeSnapshot(s ownerdb.Snapshot, err error) ownerpacket.Reply {
-	r := ownerpacket.Reply{ErrorCode: errorCode(err)}
+	r := ownerpacket.Reply{ErrorCode: errorCode(err), Session: cloneStrings(s.Connections)}
 	r.Status = ownerpacket.Status{
 		Revision: s.Status.Database.Revision, SavedRevision: s.Status.Database.SavedRevision,
 		Saving: s.Status.Database.Pending, DatabaseFailed: s.Status.Database.Err != nil,
@@ -204,7 +212,7 @@ func encodeSnapshot(s ownerdb.Snapshot, err error) ownerpacket.Reply {
 }
 
 func decodeSnapshot(r ownerpacket.Reply) (ownerdb.Snapshot, error) {
-	s := ownerdb.Snapshot{CipherDigest: r.Status.CipherDigest}
+	s := ownerdb.Snapshot{CipherDigest: r.Status.CipherDigest, Connections: cloneStrings(r.Session)}
 	s.Status = ownerdb.Status{Database: vault.SessionStatus{Revision: r.Status.Revision, SavedRevision: r.Status.SavedRevision, Pending: r.Status.Saving, SSH: cloneSSH(r.Status.SSH)}, Busy: r.Status.Busy}
 	if r.Status.DatabaseFailed {
 		s.Status.Database.Err = errDatabase

@@ -105,13 +105,14 @@ func TestNativeRemoteMCPConnectedHarness(t *testing.T) {
 	_ = os.Unsetenv(remoteMCPConnectedRouteEnv)
 	encodedChannels := os.Getenv(mcpchannel.Env)
 	var capability string
+	var connectionChannel string // without the control channel
 	if scenario == "connected-empty" {
-		if encodedChannels != "" {
+		if remoteMCPConnectionChannels(t, encodedChannels) != 0 {
 			t.Fatal("empty confirmed choice carried a private channel descriptor")
 		}
 	} else {
 		descriptors, err := mcpchannel.DecodeDescriptors(encodedChannels)
-		if err != nil || len(descriptors) != 1 || descriptors[0].Ordinal != 0 {
+		if err != nil || remoteMCPConnectionChannels(t, encodedChannels) != 1 || descriptors[0].Ordinal != 0 {
 			t.Fatal("confirmed local channel capability is unavailable")
 		}
 		channelToken := descriptors[0].Token
@@ -120,6 +121,9 @@ func TestNativeRemoteMCPConnectedHarness(t *testing.T) {
 			t.Fatal("connected harness did not receive distinct per-launch capabilities")
 		}
 		capability = channelToken + "|" + keeperToken
+		if connectionChannel, err = mcpchannel.EncodeDescriptors(descriptors[:1]); err != nil {
+			t.Fatal("connected local channel cannot be encoded alone")
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -157,7 +161,7 @@ func TestNativeRemoteMCPConnectedHarness(t *testing.T) {
 	listing := remoteMCPConnectedList(ctx, t, session, scenario != "connected-empty")
 	phases.Mark("tools registered")
 	if scenario != "connected-empty" {
-		remoteMCPConnectedCapabilityNegativeControl(t, ctx, encodedChannels, session)
+		remoteMCPConnectedCapabilityNegativeControl(t, ctx, connectionChannel, session)
 	}
 	if scenario == "connected-cancel" {
 		t.Fatal("cancelled selection unexpectedly launched the harness")

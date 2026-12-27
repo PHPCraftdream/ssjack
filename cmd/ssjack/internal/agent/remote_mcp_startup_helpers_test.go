@@ -218,7 +218,7 @@ func remoteMCPHarnessMCPProbe(t *testing.T) {
 	if err := checkListing(listing, listErr); err != nil {
 		t.Fatalf("harness MCP probe %s", err)
 	}
-	if len(os.Getenv(mcpchannel.Env)) != 0 {
+	if remoteMCPConnectionChannels(t, os.Getenv(mcpchannel.Env)) != 0 {
 		done, _, lastErr := flakediag.WaitForDesc(t, "harness MCP probe remote registration", childdiag.DeadlineOf(ctx), func() (string, bool, error) {
 			remote := false
 			for _, tool := range listing.Tools {
@@ -260,6 +260,26 @@ func remoteMCPHarnessMCPProbe(t *testing.T) {
 			t.Fatal("harness MCP probe observed a remote tool without a connected upstream")
 		}
 	}
+}
+
+// remoteMCPConnectionChannels checks that the control channel is there and
+// counts the channels of connections beside it.
+func remoteMCPConnectionChannels(t *testing.T, encoded string) int {
+	t.Helper()
+	descriptors, err := mcpchannel.DecodeDescriptors(encoded)
+	if err != nil {
+		t.Fatal("the session carried no readable channel descriptors")
+	}
+	control := 0
+	for _, descriptor := range descriptors {
+		if descriptor.Ordinal == mcpchannel.ControlOrdinal {
+			control++
+		}
+	}
+	if control != 1 {
+		t.Fatal("the session carried no single control channel")
+	}
+	return len(descriptors) - control
 }
 
 func TestRemoteMCPStartupScreenObserve(t *testing.T) {

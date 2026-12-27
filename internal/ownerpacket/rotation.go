@@ -38,7 +38,7 @@ type RotationMetadata struct {
 
 func validCode(code string) bool {
 	switch code {
-	case "", "invalid", "busy", "stale", "unsupported", "authentication", "archive", "uncertain", "rotation-uncertain", "operation", "pending", "review", "binding-review", "binding-uncertain",
+	case "", "invalid", "busy", "stale", "unsupported", "authentication", "archive", "uncertain", "rotation-uncertain", "operation", "pending", "review", "binding-review", "binding-uncertain", "no-session", "connection",
 		"key-unreadable", "key-format", "key-passphrase-required", "key-passphrase", "key-unencrypted-source":
 		return true
 	default:

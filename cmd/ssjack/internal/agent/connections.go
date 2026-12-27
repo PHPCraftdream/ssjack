@@ -1,0 +1,283 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/PHPCraftdream/ssjack/internal/mcpbridge"
+	"github.com/PHPCraftdream/ssjack/internal/mcpchannel"
+	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
+	"github.com/PHPCraftdream/ssjack/internal/mcpgrant"
+	"github.com/PHPCraftdream/ssjack/internal/outputguard"
+	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
+)
+
+// connection is one remote MCP connection in use.
+type connection struct {
+	ordinal int
+	launch  *mcpgrant.Launch       // nil for a connection of the start
+	channel *mcpchannel.ChannelSet // nil for a connection of the start
+}
+
+// liveConnections are the remote MCP connections of a running session. The
+// owner changes them through the owner channel; the bridge follows them over
+// the control channel.
+type liveConnections struct {
+	ctx     context.Context // of the session
+	profile string          // the SSH context of the session
+	manager *ownerdb.Manager
+	bridge  *mcpbridge.Runtime
+	ttl     time.Duration // of a channel until the bridge attaches
+
+	change sync.Mutex // one attach, detach or close at a time
+
+	mu     sync.Mutex
+	used   map[string]*connection // by account id
+	guards []*outputguard.Snapshot
+	// control is the channel of the bridge.
+	control    *mcpchannel.ChannelSet
+	generation uint64
+	changed    chan struct{} // closed and replaced on every change
+	closed     bool
+}
+
+func newLiveConnections(ctx context.Context, profile string, manager *ownerdb.Manager, bridge *mcpbridge.Runtime, started []mcpdirectory.Binding) *liveConnections {
+	live := &liveConnections{ctx: ctx, profile: profile, manager: manager, bridge: bridge, used: map[string]*connection{}, changed: make(chan struct{})}
+	for ordinal, binding := range started {
+		live.used[binding.AccountID] = &connection{ordinal: ordinal}
+	}
+	return live
+}
+
+// sessionBinding is the current binding of an account and its names.
+func sessionBinding(directory mcpdirectory.Metadata, accountID string) (mcpdirectory.Binding, mcpbridge.Origin, bool) {
+	for _, account := range directory.Accounts {
+		if account.ID != accountID {
+			continue
+		}
+		for _, server := range directory.Servers {
+			if server.ID == account.ServerID {
+				return mcpdirectory.Binding{ServerID: server.ID, AccountID: account.ID, ServerRevision: server.Revision, AccountRevision: account.Revision},
+					mcpbridge.Origin{Server: server.Name, Account: account.Name}, server.Enabled && account.Enabled
+			}
+		}
+	}
+	return mcpdirectory.Binding{}, mcpbridge.Origin{}, false
+}
+
+func (live *liveConnections) usable(accountID string) (*connection, bool) {
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	return live.used[accountID], !live.closed
+}
+
+// Attach connects one account of the database to the running session.
+func (live *liveConnections) Attach(ctx context.Context, accountID string) error {
+	live.change.Lock()
+	defer live.change.Unlock()
+	if used, open := live.usable(accountID); used != nil || !open || ctx.Err() != nil {
+		return ownerdb.ErrConnection
+	}
+	metadata, status, digest, err := live.manager.MetadataSnapshot()
+	if err != nil || status.Err != nil || status.Pending || status.Revision != status.SavedRevision {
+		return ownerdb.ErrPending
+	}
+	binding, origin, ok := sessionBinding(metadata.RemoteMCP, accountID)
+	if !ok {
+		return ownerdb.ErrConnection
+	}
+	launch, err := live.issue(status.Revision, digest, binding)
+	if err != nil {
+		return ownerdb.ErrConnection
+	}
+	ordinal, err := live.admit(launch, binding, origin)
+	if err != nil {
+		_ = launch.Close(ctx)
+		return ownerdb.ErrConnection
+	}
+	handler := remoteChannelHandler{bridge: live.bridge, ordinal: ordinal}
+	// The server must answer now: the owner is waiting for the result.
+	_, err = handler.Describe(ctx)
+	var channel *mcpchannel.ChannelSet
+	if err == nil {
+		channel, err = mcpchannel.OpenAt(live.ctx, ordinal, 1, live.ttl, func(int) mcpchannel.Handler { return handler })
+	}
+	if err == nil {
+		err = live.bridge.AddOutput(channel.OutputGuard())
+	}
+	if err != nil {
+		if channel != nil {
+			_ = channel.Close(ctx)
+		}
+		_ = live.bridge.Detach(ctx, ordinal)
+		_ = launch.Close(ctx)
+		return ownerdb.ErrConnection
+	}
+	guard, _ := launch.Guard()
+	live.publish(func() {
+		live.used[accountID] = &connection{ordinal: ordinal, launch: launch, channel: channel}
+		live.guards = append(live.guards, guard, channel.OutputGuard())
+	})
+	return nil
+}
+
+// issue mints the capability of one binding; it lives as long as the session.
+func (live *liveConnections) issue(revision uint64, digest [32]byte, binding mcpdirectory.Binding) (*mcpgrant.Launch, error) {
+	bindings := []mcpdirectory.Binding{binding}
+	capture, err := live.manager.RemoteMCPCaptureAt(live.ctx, revision, digest, live.profile, bindings)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = capture.Close(context.Background()) }()
+	if capture.HasJackBindings() {
+		if _, err := installSignedMint(capture, live.manager); err != nil {
+			return nil, err
+		}
+	}
+	return capture.Issue(live.ctx, live.profile, revision, bindings)
+}
+
+// admit adds the capability to the bridge, which then owns its closing.
+func (live *liveConnections) admit(launch *mcpgrant.Launch, binding mcpdirectory.Binding, origin mcpbridge.Origin) (int, error) {
+	upstreams, kinds := launch.Upstreams(), launch.Kinds()
+	if len(upstreams) != 1 || len(kinds) != 1 {
+		return 0, ownerdb.ErrConnection
+	}
+	handle, err := mapLaunchUpstream(kinds[0], upstreams[0])
+	if err != nil {
+		return 0, err
+	}
+	guard, err := launch.Guard()
+	if err != nil {
+		return 0, err
+	}
+	return live.bridge.Attach(handle, binding, origin, guard, launch.Close)
+}
+
+// Detach disconnects one account for the rest of the session or until it is
+// attached again.
+func (live *liveConnections) Detach(ctx context.Context, accountID string) error {
+	live.change.Lock()
+	defer live.change.Unlock()
+	used, open := live.usable(accountID)
+	if used == nil || !open {
+		return ownerdb.ErrConnection
+	}
+	// Retired first: no later call reaches the server, whatever closing says.
+	err := live.bridge.Detach(ctx, used.ordinal)
+	if used.channel != nil && used.channel.Close(ctx) != nil {
+		err = ownerdb.ErrConnection
+	}
+	if used.launch != nil && used.launch.Close(ctx) != nil {
+		err = ownerdb.ErrConnection
+	}
+	live.publish(func() { delete(live.used, accountID) })
+	if err != nil {
+		return ownerdb.ErrConnection
+	}
+	return nil
+}
+
+// Attached returns the account ids in use.
+func (live *liveConnections) Attached() []string {
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	ids := make([]string, 0, len(live.used))
+	for id := range live.used {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (live *liveConnections) publish(change func()) {
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	change()
+	live.generation++
+	close(live.changed)
+	live.changed = make(chan struct{})
+}
+
+// wait returns the state once it differs from seen, or when ctx or the wait ends.
+func (live *liveConnections) wait(ctx context.Context, seen uint64) mcpchannel.Changes {
+	timer := time.NewTimer(mcpchannel.ChangesWait)
+	defer timer.Stop()
+	live.mu.Lock()
+	generation, changed := live.generation, live.changed
+	live.mu.Unlock()
+	if generation == seen {
+		select {
+		case <-changed:
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+	}
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	state := mcpchannel.Changes{Generation: live.generation, Active: []int{}, Added: []mcpchannel.Descriptor{}}
+	for _, used := range live.used {
+		state.Active = append(state.Active, used.ordinal)
+		if used.channel != nil {
+			state.Added = append(state.Added, used.channel.Descriptors()...)
+		}
+	}
+	slices.Sort(state.Active)
+	slices.SortFunc(state.Added, func(a, b mcpchannel.Descriptor) int { return a.Ordinal - b.Ordinal })
+	return state
+}
+
+// guard adds to snapshot everything the attached connections must mask.
+func (live *liveConnections) guard(snapshot *outputguard.Snapshot) (*outputguard.Snapshot, error) {
+	live.mu.Lock()
+	guards := slices.Clone(live.guards)
+	live.mu.Unlock()
+	for _, guard := range guards {
+		union, err := outputguard.Union(snapshot, guard)
+		if err != nil {
+			return nil, err
+		}
+		snapshot = union
+	}
+	return snapshot, nil
+}
+
+// close ends the channels; the bridge closes the launches.
+func (live *liveConnections) close(ctx context.Context) error {
+	live.change.Lock()
+	defer live.change.Unlock()
+	live.mu.Lock()
+	live.closed = true
+	var sets []*mcpchannel.ChannelSet
+	if live.control != nil {
+		sets = append(sets, live.control)
+	}
+	for _, used := range live.used {
+		if used.channel != nil {
+			sets = append(sets, used.channel)
+		}
+	}
+	live.mu.Unlock()
+	for _, set := range sets {
+		if err := set.Close(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// controlHandler serves the control channel; it gives no access to a server.
+type controlHandler struct{ live *liveConnections }
+
+func (controlHandler) Describe(context.Context) ([]byte, error) { return []byte("{}"), nil }
+
+func (handler controlHandler) Call(ctx context.Context, tool string, raw []byte) ([]byte, error) {
+	var input mcpchannel.ChangesInput
+	if tool != mcpchannel.ChangesTool || json.Unmarshal(raw, &input) != nil {
+		return nil, mcpchannel.ErrSetup
+	}
+	return json.Marshal(handler.live.wait(ctx, input.Seen))
+}

@@ -16,6 +16,8 @@ import (
 var toolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,48}$`)
 
 func (r *Runtime) slotAt(ordinal int) (*slot, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if ordinal < 0 || ordinal >= len(r.slots) {
 		return nil, false
 	}

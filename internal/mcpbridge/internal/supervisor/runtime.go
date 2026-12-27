@@ -47,6 +47,7 @@ type Runtime struct {
 	outputSource    OutputSource
 	secrets         secretfill.Source
 	closeLaunch     func(context.Context) error
+	closers         []func(context.Context) error // of the attached bindings
 	mu              sync.Mutex
 	slots           []*slot
 	closing         bool
@@ -64,7 +65,7 @@ type Runtime struct {
 // Open validates and owns immutable copies of the launch-minted capability set.
 // The runtime lives as long as parent, the session.
 func Open(parent context.Context, handles []UpstreamHandle, guard *outputguard.Snapshot, closeLaunch func(context.Context) error, bindings []mcpdirectory.Binding) (*Runtime, error) {
-	if parent == nil || parent.Err() != nil || guard == nil || closeLaunch == nil || len(handles) != len(bindings) || len(bindings) == 0 || len(bindings) > mcpdirectory.MaxSelections {
+	if parent == nil || parent.Err() != nil || guard == nil || closeLaunch == nil || len(handles) != len(bindings) || len(bindings) > mcpdirectory.MaxSelections {
 		return nil, ErrBridge
 	}
 	rctx, cancel := context.WithCancel(parent)
@@ -75,14 +76,13 @@ func Open(parent context.Context, handles []UpstreamHandle, guard *outputguard.S
 		b := bindings[i]
 		_, duplicateNamespace := namespaces[bindingNamespace(b)]
 		_, duplicateAccount := accounts[b.AccountID]
-		if handle == nil || b.ServerID == "" || b.AccountID == "" || len(b.ServerID) > 256 || len(b.AccountID) > 256 || b.ServerRevision == 0 || b.AccountRevision == 0 || duplicateNamespace || duplicateAccount {
+		if handle == nil || !validBinding(b) || duplicateNamespace || duplicateAccount {
 			cancel()
 			return nil, ErrBridge
 		}
 		namespaces[bindingNamespace(b)] = struct{}{}
 		accounts[b.AccountID] = struct{}{}
-		slotCtx, slotCancel := context.WithCancel(rctx)
-		r.slots = append(r.slots, &slot{binding: b, handle: handle, ctx: slotCtx, cancel: slotCancel, ioGate: make(chan struct{}, 1), initDone: make(chan struct{}), closeDone: make(chan struct{}), closeStarted: make(chan struct{}), origin: originPrefix(Origin{})})
+		r.slots = append(r.slots, newSlot(rctx, handle, b, Origin{}))
 	}
 	context.AfterFunc(rctx, func() { r.startShutdown() })
 	return r, nil
@@ -152,10 +152,12 @@ func (r *Runtime) Handle(ctx context.Context, request wire.Request) (wire.Reply,
 		if wire.DecodeStrict(request.Data, &empty) != nil {
 			return wire.Reply{Error: errArguments.Error()}, true
 		}
+		r.mu.Lock()
 		ordinals := make([]int, len(r.slots))
 		for i := range r.slots {
 			ordinals[i] = i
 		}
+		r.mu.Unlock()
 		return broker.Result(BindingsOutput{Ordinals: ordinals}, nil), true
 	case OpDescribe:
 		var in ordinalInput

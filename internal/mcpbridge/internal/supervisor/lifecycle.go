@@ -235,6 +235,7 @@ func (r *Runtime) cleanupAttemptRun(ctx context.Context) (error, bool) {
 	r.mu.Lock()
 	activeDone := r.activeDone
 	slots := append([]*slot(nil), r.slots...)
+	closers := append([]func(context.Context) error{r.closeLaunch}, r.closers...)
 	r.mu.Unlock()
 	if !waitSignal(ctx, activeDone) {
 		return ErrBridge, false
@@ -257,8 +258,10 @@ func (r *Runtime) cleanupAttemptRun(ctx context.Context) (error, bool) {
 			return ErrBridge, true
 		}
 	}
-	if err := r.closeLaunch(ctx); err != nil {
-		return ErrBridge, false
+	for _, closeLaunch := range closers {
+		if err := closeLaunch(ctx); err != nil {
+			return ErrBridge, false
+		}
 	}
 	if ctx.Err() != nil {
 		return ErrBridge, false

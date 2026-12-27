@@ -113,6 +113,36 @@ func (c *Control) JackProvider(revision uint64) ownerjack.SSHProvider {
 	}
 	return ownerjack.AttachedProvider{Accessor: c, Revision: revision}
 }
+
+// Session changes the connections of the running session that keeps the
+// database open. action is "list", "attach" or "detach". It returns the
+// account ids in use and the directory they belong to.
+func (c *Control) Session(ctx context.Context, action, accountID string) ([]string, mcpdirectory.Metadata, error) {
+	var empty mcpdirectory.Metadata
+	if ctx == nil || ctx.Err() != nil {
+		return nil, empty, ErrControl
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, empty, ErrControl
+	}
+	// We opened the database ourselves, so no session does.
+	if c.manager != nil {
+		return nil, empty, ownerdb.ErrNoSession
+	}
+	remote, ok := c.backend.(*ownerbackend.Remote)
+	if !ok {
+		return nil, empty, ErrControl
+	}
+	directory, status, _, err := remote.OwnerSnapshot()
+	if err != nil {
+		return nil, empty, err
+	}
+	connections, err := remote.AtRevision(status.Database.Revision).(*ownerbackend.Remote).Session(action, accountID)
+	return connections, directory.RemoteMCP, err
+}
+
 func (c *Control) OwnerJackSSHAt(ctx context.Context, revision uint64, server, account string) (*ssh.ClientConfig, string, []ssh.PublicKey, error) {
 	if ctx == nil || ctx.Err() != nil {
 		return nil, "", nil, ErrControl

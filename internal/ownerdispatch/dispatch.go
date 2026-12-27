@@ -18,6 +18,8 @@ type rotationManager interface {
 }
 
 type manager interface {
+	ChangeSession(context.Context, uint64, string, string) error
+	SessionConnections() []string
 	Snapshot() (ownerdb.Snapshot, error)
 	EditAt(uint64, func(*vault.Vault) error) error
 	SubmitAt(uint64, vault.OwnerChange) error
@@ -96,6 +98,8 @@ func (d *Dispatcher) route(ctx context.Context, c *ownerpacket.Command) error {
 			return ownerpacket.ErrProtocol
 		}
 		return d.manager.ReplaceMCPJackBinding(ctx, revision, change.AccountID, token, binding)
+	case "session":
+		return d.manager.ChangeSession(ctx, revision, c.Session.Action, c.Session.AccountID)
 	case "directory":
 		var unencrypted bool
 		err := d.manager.EditAt(revision, func(v *vault.Vault) error {

@@ -125,6 +125,7 @@ type slot struct {
 	cancel         context.CancelFunc
 	mu             sync.Mutex
 	failed         bool
+	detached       bool // guarded by Runtime.mu
 	initStarted    bool
 	initDone       chan struct{}
 	initErr        error

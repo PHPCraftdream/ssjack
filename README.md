@@ -90,6 +90,10 @@ ssjack jack call --server pc --account agent --tool pc_status
 ssjack run claude                                # mark pc/agent in the list
 ```
 
+A connection can also join a session that is already running, without a restart:
+`ssjack session attach --server pc --account agent` from another terminal
+([details](docs/SESSION-CHOICE.md#change-the-connections-without-a-restart)).
+
 In the session the agent has the server's tools; ask in plain words, such as "Which processes
 on pc are not ready, and why?" or "Restart web and show its last log lines." The tools whose
 names start with `pc_` belong to a Process Compose server; `jack tools` shows what yours

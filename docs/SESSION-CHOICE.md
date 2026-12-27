@@ -35,7 +35,24 @@ belongs to. So ask in plain words, such as "show the status of the processes on 
 connection lasts until the session ends: a call that fails, takes too long (20 seconds) or is
 canceled does not end it, nor does a restart of the server or a lost SSH tunnel. The answer then
 says whether the call was sent; one that may have taken effect is never repeated by itself. The list of tools is read once: when a server gets
-new ones, start a new session.
+new ones, detach and attach the connection again, or start a new session.
+
+## Change the connections without a restart
+
+While a session runs, open another terminal:
+
+```sh
+ssjack session list                                       # every connection, on or off
+ssjack session attach --server netivri --account agent    # its tools appear in the harness
+ssjack session detach --server netivri --account agent    # they are gone again
+```
+
+Give `--vault FILE` when the session uses another database. The commands ask for the
+database password, so only the owner can run them; the model cannot. `attach` also takes a
+connection stored after the session began, for example right after `ssjack jack keygen` or
+`import`. The server has to answer at that moment, otherwise nothing is attached. A change
+lasts until the session ends; the next start shows the remembered choice. A session takes at
+most 16 connections over its life. SSH accounts and secrets are still chosen at the start.
 
 ## The choice is remembered
 
@@ -54,4 +71,4 @@ new ones, start a new session.
 - `--server NAME --account NAME` or `-p NAME` marks that SSH account instead of the remembered ones. `--no-ssh` hides the SSH section and keeps what is remembered about it.
 - There is no list when there is nothing to decide: one SSH account and neither secrets nor remote MCP connections.
 - Without a terminal the remembered choice is used; without one, only the usual SSH account and no secrets. A database with remote MCP connections needs a terminal.
-- Entries added in the owner menu during a session are for the next one.
+- SSH accounts and secrets added in the owner menu during a session are for the next one.

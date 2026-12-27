@@ -340,7 +340,6 @@ func TestOpenValidationRefuses(t *testing.T) {
 		"length mismatch": func() (*Runtime, error) {
 			return Open(live, nil, guard, closeLaunch, []mcpdirectory.Binding{{ServerID: "s", AccountID: "a", ServerRevision: 1, AccountRevision: 1}})
 		},
-		"empty":    func() (*Runtime, error) { return Open(live, nil, guard, closeLaunch, nil) },
 		"too many": func() (*Runtime, error) { return Open(live, manyHandles, guard, closeLaunch, manyBindings) },
 		"nil handle": func() (*Runtime, error) {
 			return Open(live, []UpstreamHandle{nil}, guard, closeLaunch, []mcpdirectory.Binding{{ServerID: "s", AccountID: "a", ServerRevision: 1, AccountRevision: 1}})
