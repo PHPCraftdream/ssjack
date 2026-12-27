@@ -2,6 +2,8 @@ package stdindrain
 
 import (
 	"bytes"
+	"errors"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -113,5 +115,35 @@ func TestAwaitEnterKeepsTheRestOfAnInterruptedValueFromTheNextReader(t *testing.
 	}
 	if err := AwaitEnter(bytes.NewBufferString("\r"), func() error { return ErrDrain }); err != ErrDrain {
 		t.Fatal("a failed tail drain was ignored")
+	}
+}
+
+// A signal interrupts poll and read on Unix; the drain goes on.
+func TestDrainResumesAfterASignal(t *testing.T) {
+	polls, reads, left := 0, 0, 3
+	err := Drain(time.Millisecond, 3, func(time.Duration) (bool, error) {
+		polls++
+		if polls%2 == 1 {
+			return false, syscall.EINTR
+		}
+		return left > 0, nil
+	}, func(p []byte) (int, error) {
+		reads++
+		if reads%2 == 1 {
+			return -1, syscall.EINTR
+		}
+		left--
+		return 1, nil
+	})
+	if err != nil || left != 0 {
+		t.Fatalf("err=%v left=%d", err, left)
+	}
+}
+
+func TestDrainGivesUpOnEndlessSignals(t *testing.T) {
+	err := Drain(time.Millisecond, 8, func(time.Duration) (bool, error) { return false, syscall.EINTR },
+		func([]byte) (int, error) { return 0, nil })
+	if !errors.Is(err, ErrDrain) {
+		t.Fatalf("err=%v", err)
 	}
 }

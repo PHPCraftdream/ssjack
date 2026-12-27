@@ -3,6 +3,7 @@ package stdindrain
 import (
 	"errors"
 	"io"
+	"syscall"
 	"time"
 )
 
@@ -35,6 +36,10 @@ func Drain(idle time.Duration, max int, poll PollFunc, read ReadFunc) error {
 		}
 		wait := min(idle, remaining)
 		ready, err := poll(wait)
+		// A signal, such as the runtime's preemption, stops the system call.
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
 		if err != nil {
 			return ErrDrain
 		}
@@ -48,6 +53,9 @@ func Drain(idle time.Duration, max int, poll PollFunc, read ReadFunc) error {
 			return ErrDrain
 		}
 		n, err := read(buf[:min(len(buf), max-consumed)])
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
 		if err != nil || n <= 0 || n > max-consumed {
 			return ErrDrain
 		}
@@ -58,6 +66,9 @@ func Drain(idle time.Duration, max int, poll PollFunc, read ReadFunc) error {
 				return ErrDrain
 			}
 			ready, err = poll(min(idle, remaining))
+			for errors.Is(err, syscall.EINTR) && time.Until(deadline) > 0 {
+				ready, err = poll(min(idle, remaining))
+			}
 			if err != nil || ready || time.Until(deadline) <= 0 {
 				return ErrDrain
 			}

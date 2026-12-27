@@ -212,7 +212,7 @@ func TestNativeRemoteMCPConnectedHarness(t *testing.T) {
 	closed = true
 	phases.Mark("bridge closed")
 	if scenario != "connected-empty" {
-		remoteMCPConnectedCapabilityNegativeControl(t, ctx, encodedChannels, nil)
+		remoteMCPConnectedCapabilityNegativeControl(t, ctx, connectionChannel, nil)
 	}
 	fmt.Fprintln(os.Stderr, remoteMCPConnectedHarnessMarker+scenario)
 }

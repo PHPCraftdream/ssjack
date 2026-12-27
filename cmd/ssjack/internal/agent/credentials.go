@@ -5,19 +5,14 @@
 package agent
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"net"
-	"net/http"
 	"os"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -25,14 +20,13 @@ import (
 	"golang.org/x/term"
 
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/credential"
+	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/remotelink"
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/sessionchoice"
 	"github.com/PHPCraftdream/ssjack/internal/credentialimport"
 	"github.com/PHPCraftdream/ssjack/internal/mcpbridge"
 	"github.com/PHPCraftdream/ssjack/internal/mcpchannel"
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/mcpgrant"
-	"github.com/PHPCraftdream/ssjack/internal/mcpjack"
-	"github.com/PHPCraftdream/ssjack/internal/mcpjson"
 	"github.com/PHPCraftdream/ssjack/internal/outputguard"
 	"github.com/PHPCraftdream/ssjack/internal/ownerdb"
 	"github.com/PHPCraftdream/ssjack/internal/ownerservice"
@@ -40,9 +34,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/remote"
 	"github.com/PHPCraftdream/ssjack/internal/secretfill/secretjobs"
 	"github.com/PHPCraftdream/ssjack/internal/sshlive"
-	"github.com/PHPCraftdream/ssjack/internal/sshtunnel"
 	"github.com/PHPCraftdream/ssjack/internal/vault"
-	"github.com/PHPCraftdream/ssjack/internal/wire"
 )
 
 // OwnerSession is the owner database handle adopted for the session.
@@ -56,8 +48,15 @@ type OwnerService interface {
 	Done() <-chan struct{}
 }
 
-// SignedMintFactory creates an owner-session-routed signed Jack grant.
-type SignedMintFactory func(context.Context, mcpgrant.Record, mcpdirectory.JackBinding) (mcpgrant.MintedUpstream, error)
+// The launch kinds of remote connections are made in remotelink.
+type SignedMintFactory = remotelink.SignedMintFactory
+
+var (
+	installSignedMint        = remotelink.InstallSignedMint
+	ownerSignedMintFactory   = remotelink.SignedMintFactoryFor
+	mapLaunchUpstream        = remotelink.MapLaunchUpstream
+	errUnsupportedLaunchKind = remotelink.ErrUnsupportedLaunchKind
+)
 
 func refuseJackCapture(hasJackBindings bool, mint SignedMintFactory) error {
 	if hasJackBindings && mint == nil {
@@ -83,8 +82,8 @@ type Credentials struct {
 	mcpLaunch     *mcpgrant.Launch
 	mcpLaunchUsed bool
 	channels      *mcpchannel.ChannelSet
-	live          *liveConnections      // of a directory database
-	accounts      map[string]sshAccount // by the name that the session shows
+	live          *remotelink.Connections // of a directory database
+	accounts      map[string]sshAccount   // by the name that the session shows
 
 	secretMu sync.Mutex
 	secrets  map[string]bool // by id
@@ -466,7 +465,7 @@ func Load(ctx context.Context, path, name string) (*Credentials, error) {
 			return credentials, errors.New("remote MCP launch preparation failed")
 		}
 	}
-	credentials.live = newLiveConnections(ctx, selected, owner, credentials.mcpBridge, choice.MCP)
+	credentials.live = remotelink.NewConnections(ctx, selected, owner, credentials.mcpBridge, choice.MCP)
 	baseGuard, guardErr := owner.OutputGuard(ctx)
 	if guardErr != nil || baseGuard == nil {
 		if credentials.mcpLaunch != nil {
@@ -546,137 +545,7 @@ func remoteOrigins(metadata mcpdirectory.Metadata, bindings []mcpdirectory.Bindi
 	return origins
 }
 
-func installSignedMint(capture *mcpgrant.Capture, owner OwnerSession) (SignedMintFactory, error) {
-	factory := ownerSignedMintFactory(owner)
-	if factory == nil || capture == nil || capture.SetSignedMint(factory) != nil {
-		return nil, errUnsupportedLaunchKind
-	}
-	return factory, nil
-}
-
-func ownerSignedMintFactory(owner OwnerSession) SignedMintFactory {
-	manager, ok := owner.(*ownerdb.Manager)
-	if !ok || manager == nil {
-		return nil
-	}
-	return func(ctx context.Context, _ mcpgrant.Record, binding mcpdirectory.JackBinding) (mcpgrant.MintedUpstream, error) {
-		defer binding.Clear()
-		fail := func() (mcpgrant.MintedUpstream, error) { return nil, errUnsupportedLaunchKind }
-		if ctx == nil || ctx.Err() != nil {
-			return fail()
-		}
-		route, tunnel, err := signedRoute(ctx, manager, binding)
-		if err != nil {
-			return fail()
-		}
-		closeTunnel := func() {
-			if tunnel != nil {
-				_ = tunnel.Close()
-			}
-		}
-		seed := append([]byte(nil), binding.Seed...)
-		serverKey := append([]byte(nil), binding.ServerKey...)
-		defer clear(serverKey)
-		signer, err := mcpjack.NewSeedSigner(seed)
-		clear(seed)
-		if err != nil {
-			clear(serverKey)
-			closeTunnel()
-			return fail()
-		}
-		adapter, err := mcpjack.New(mcpjack.Config{Endpoint: binding.Endpoint(), Audience: binding.Audience, ServerKey: serverKey, Signer: signer, Route: route, Timeout: 30 * time.Second, Encryption: mcpdirectory.EncryptionMode(binding.Encryption)})
-		clear(serverKey)
-		if err != nil {
-			signer.Close()
-			closeTunnel()
-			return fail()
-		}
-		closer := &signedTunnelCloser{tunnel: tunnel, signer: signer}
-		upstream, err := mcpbridge.NewJackSignedMintedUpstream(adapter, binding, closer)
-		if err != nil {
-			_ = closer.Close(context.Background())
-			return fail()
-		}
-		if ctx.Err() != nil {
-			_ = upstream.Close(context.Background())
-			return fail()
-		}
-		return upstream, nil
-	}
-}
-
-// signedRoute opens the direct route of a binding, or its pinned SSH tunnel,
-// which is opened again with the current state of the account when it ended.
-func signedRoute(ctx context.Context, manager *ownerdb.Manager, binding mcpdirectory.JackBinding) (http.RoundTripper, *sshtunnel.Reopening, error) {
-	if binding.Direct() {
-		route, err := mcpjack.NewDirectRoute(binding.URL)
-		return route, nil, err
-	}
-	target := net.JoinHostPort("127.0.0.1", strconv.Itoa(binding.Port))
-	tunnel, err := sshtunnel.NewReopening(ctx, func(ctx context.Context) (*sshtunnel.Tunnel, error) {
-		_, status, _, err := manager.MetadataSnapshot()
-		if err != nil || status.Pending || status.Err != nil {
-			return nil, errUnsupportedLaunchKind
-		}
-		config, address, hostKeys, err := manager.AgentAccountSSHAt(status.Revision, binding.SSHServerID, binding.SSHAccount)
-		if err != nil || config == nil || len(hostKeys) == 0 {
-			return nil, errUnsupportedLaunchKind
-		}
-		return sshtunnel.Open(ctx, sshtunnel.Config{Address: address, ClientConfig: config, HostKeys: hostKeys, Target: target, MaxOpens: 4, OpenTimeout: 10 * time.Second, CloseGrace: 3 * time.Second})
-	})
-	if err != nil {
-		return nil, nil, errUnsupportedLaunchKind
-	}
-	if ctx.Err() != nil {
-		_ = tunnel.Close()
-		return nil, nil, errUnsupportedLaunchKind
-	}
-	route, err := mcpjack.NewLoopbackRoute(target, tunnel.Dial)
-	if err != nil {
-		_ = tunnel.Close()
-		return nil, nil, errUnsupportedLaunchKind
-	}
-	return route, tunnel, nil
-}
-
-type signedTunnelCloser struct {
-	tunnel *sshtunnel.Reopening
-	signer *mcpjack.SeedSigner
-}
-
-func (closer *signedTunnelCloser) Close(context.Context) error {
-	if closer == nil {
-		return nil
-	}
-	if closer.signer != nil {
-		closer.signer.Close()
-		closer.signer = nil
-	}
-	if closer.tunnel == nil {
-		return nil
-	}
-	err := closer.tunnel.Close()
-	closer.tunnel = nil
-	return err
-}
-
 var errOwnerShutdown = errors.New("owner session could not close safely; inspect database persistence and pending recovery before retrying")
-
-var errUnsupportedLaunchKind = errors.New("remote MCP launch capability unavailable")
-
-func mapLaunchUpstream(kind string, upstream mcpgrant.MintedUpstream) (mcpbridge.UpstreamHandle, error) {
-	if upstream == nil {
-		return nil, errUnsupportedLaunchKind
-	}
-	switch kind {
-	case "generic":
-		return &mcpbridge.LaunchUpstream{Upstream: upstream}, nil
-	case "signed":
-		return &mcpbridge.SignedLaunchUpstream{Upstream: upstream}, nil
-	default:
-		return nil, errUnsupportedLaunchKind
-	}
-}
 
 // ErrOwnerShutdown is reported by Finish whenever any close stage fails.
 var ErrOwnerShutdown error = errOwnerShutdown
@@ -693,8 +562,7 @@ func (credentials *Credentials) Finish(code *int, result *error) {
 	defer cancel()
 	failed := false
 	if credentials.live != nil {
-		credentials.live.manager.SetSessionControl(nil)
-		if credentials.live.close(ctx) != nil {
+		if credentials.live.Close(ctx) != nil {
 			*code, *result = 1, errOwnerShutdown
 			return
 		}
@@ -825,7 +693,7 @@ func (credentials *Credentials) PrepareRemoteMCPChannels(ctx context.Context, kn
 	if credentials.mcpLaunch != nil {
 		upstreams := credentials.mcpLaunch.Upstreams()
 		channels, err := mcpchannel.Open(ctx, len(upstreams), ttl, func(ordinal int) mcpchannel.Handler {
-			return remoteChannelHandler{bridge: credentials.mcpBridge, ordinal: ordinal}
+			return remotelink.ChannelHandler{Bridge: credentials.mcpBridge, Ordinal: ordinal}
 		})
 		if channels != nil {
 			credentials.channels = channels
@@ -836,10 +704,7 @@ func (credentials *Credentials) PrepareRemoteMCPChannels(ctx context.Context, kn
 		sets = append(sets, channels)
 	}
 	if live != nil {
-		control, err := mcpchannel.OpenAt(ctx, mcpchannel.ControlOrdinal, 1, ttl, func(int) mcpchannel.Handler { return controlHandler{live} })
-		if control != nil {
-			live.control = control
-		}
+		control, err := live.OpenControl(ctx, ttl)
 		if err != nil || control == nil {
 			return nil, "", mcpchannel.ErrSetup
 		}
@@ -865,7 +730,7 @@ func (credentials *Credentials) PrepareRemoteMCPChannels(ctx context.Context, kn
 		}
 		combined, unionErr := outputguard.Union(snapshot, mandatory)
 		if unionErr == nil && live != nil {
-			combined, unionErr = live.guard(combined)
+			combined, unionErr = live.Guard(combined)
 		}
 		if unionErr != nil {
 			return nil, outputguard.ErrGuard
@@ -877,64 +742,9 @@ func (credentials *Credentials) PrepareRemoteMCPChannels(ctx context.Context, kn
 		return nil, "", mcpchannel.ErrSetup
 	}
 	if live != nil {
-		live.ttl = ttl
-		live.manager.SetSessionControl(live)
+		live.Register()
 	}
 	return wrapped, encoded, nil
-}
-
-type remoteOrdinal struct {
-	Ordinal int `json:"ordinal"`
-}
-
-type remoteChannelHandler struct {
-	bridge  *mcpbridge.Runtime
-	ordinal int
-}
-
-func (h remoteChannelHandler) Close(ctx context.Context) error {
-	return h.bridge.CloseBinding(ctx, h.ordinal)
-}
-
-func (h remoteChannelHandler) Describe(ctx context.Context) ([]byte, error) {
-	request, err := wire.Encode(remoteOrdinal{Ordinal: h.ordinal})
-	if err != nil {
-		return nil, mcpchannel.ErrSetup
-	}
-	reply, handled := h.bridge.Handle(ctx, wire.Request{Operation: mcpbridge.OpDescribe, Data: request})
-	if !handled || !reply.OK {
-		return nil, mcpchannel.ErrSetup
-	}
-	var envelope mcpbridge.InventoryEnvelope
-	if wire.Decode(reply.Data, &envelope) != nil || envelope.Inventory == "" || len(envelope.Inventory) > mcpchannel.MaxInventoryBytes {
-		return nil, mcpchannel.ErrSetup
-	}
-	if _, err := mcpjson.Decode([]byte(envelope.Inventory), mcpchannel.MaxInventoryBytes, 32, mcpbridge.MaxMaskNodes); err != nil {
-		return nil, mcpchannel.ErrSetup
-	}
-	decoder := json.NewDecoder(bytes.NewReader([]byte(envelope.Inventory)))
-	decoder.UseNumber()
-	var inventory mcpbridge.InventoryOutput
-	if decoder.Decode(&inventory) != nil || inventory.Ordinal != h.ordinal {
-		return nil, mcpchannel.ErrSetup
-	}
-	return []byte(envelope.Inventory), nil
-}
-
-func (h remoteChannelHandler) Call(ctx context.Context, tool string, raw []byte) ([]byte, error) {
-	request, err := wire.Encode(mcpbridge.CallInput{Ordinal: h.ordinal, Tool: tool, Arguments: string(raw)})
-	if err != nil {
-		return nil, mcpchannel.ErrSetup
-	}
-	reply, handled := h.bridge.Handle(ctx, wire.Request{Operation: mcpbridge.OpCall, Data: request})
-	if !handled || !reply.OK {
-		return nil, mcpchannel.ErrSetup
-	}
-	var output mcpbridge.CallOutput
-	if wire.Decode(reply.Data, &output) != nil || len(output.Result) > mcpchannel.MaxResultBytes || !json.Valid([]byte(output.Result)) {
-		return nil, mcpchannel.ErrSetup
-	}
-	return []byte(output.Result), nil
 }
 
 // agentSSHSetup pairs the runner with an optional live SSH admission runtime

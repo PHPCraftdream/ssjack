@@ -1,4 +1,4 @@
-package agent
+package remotelink
 
 import (
 	"context"
@@ -22,10 +22,10 @@ type connection struct {
 	channel *mcpchannel.ChannelSet // nil for a connection of the start
 }
 
-// liveConnections are the remote MCP connections of a running session. The
+// Connections are the remote MCP connections of a running session. The
 // owner changes them through the owner channel; the bridge follows them over
 // the control channel.
-type liveConnections struct {
+type Connections struct {
 	ctx     context.Context // of the session
 	profile string          // the SSH context of the session
 	manager *ownerdb.Manager
@@ -44,8 +44,8 @@ type liveConnections struct {
 	closed     bool
 }
 
-func newLiveConnections(ctx context.Context, profile string, manager *ownerdb.Manager, bridge *mcpbridge.Runtime, started []mcpdirectory.Binding) *liveConnections {
-	live := &liveConnections{ctx: ctx, profile: profile, manager: manager, bridge: bridge, used: map[string]*connection{}, changed: make(chan struct{})}
+func NewConnections(ctx context.Context, profile string, manager *ownerdb.Manager, bridge *mcpbridge.Runtime, started []mcpdirectory.Binding) *Connections {
+	live := &Connections{ctx: ctx, profile: profile, manager: manager, bridge: bridge, used: map[string]*connection{}, changed: make(chan struct{})}
 	for ordinal, binding := range started {
 		live.used[binding.AccountID] = &connection{ordinal: ordinal}
 	}
@@ -68,14 +68,14 @@ func sessionBinding(directory mcpdirectory.Metadata, accountID string) (mcpdirec
 	return mcpdirectory.Binding{}, mcpbridge.Origin{}, false
 }
 
-func (live *liveConnections) usable(accountID string) (*connection, bool) {
+func (live *Connections) usable(accountID string) (*connection, bool) {
 	live.mu.Lock()
 	defer live.mu.Unlock()
 	return live.used[accountID], !live.closed
 }
 
 // Attach connects one account of the database to the running session.
-func (live *liveConnections) Attach(ctx context.Context, accountID string) error {
+func (live *Connections) Attach(ctx context.Context, accountID string) error {
 	live.change.Lock()
 	defer live.change.Unlock()
 	if used, open := live.usable(accountID); used != nil || !open || ctx.Err() != nil {
@@ -98,7 +98,7 @@ func (live *liveConnections) Attach(ctx context.Context, accountID string) error
 		_ = launch.Close(ctx)
 		return ownerdb.ErrConnection
 	}
-	handler := remoteChannelHandler{bridge: live.bridge, ordinal: ordinal}
+	handler := ChannelHandler{Bridge: live.bridge, Ordinal: ordinal}
 	// The server must answer now: the owner is waiting for the result.
 	_, err = handler.Describe(ctx)
 	var channel *mcpchannel.ChannelSet
@@ -125,7 +125,7 @@ func (live *liveConnections) Attach(ctx context.Context, accountID string) error
 }
 
 // issue mints the capability of one binding; it lives as long as the session.
-func (live *liveConnections) issue(revision uint64, digest [32]byte, binding mcpdirectory.Binding) (*mcpgrant.Launch, error) {
+func (live *Connections) issue(revision uint64, digest [32]byte, binding mcpdirectory.Binding) (*mcpgrant.Launch, error) {
 	bindings := []mcpdirectory.Binding{binding}
 	capture, err := live.manager.RemoteMCPCaptureAt(live.ctx, revision, digest, live.profile, bindings)
 	if err != nil {
@@ -133,7 +133,7 @@ func (live *liveConnections) issue(revision uint64, digest [32]byte, binding mcp
 	}
 	defer func() { _ = capture.Close(context.Background()) }()
 	if capture.HasJackBindings() {
-		if _, err := installSignedMint(capture, live.manager); err != nil {
+		if _, err := InstallSignedMint(capture, live.manager); err != nil {
 			return nil, err
 		}
 	}
@@ -141,12 +141,12 @@ func (live *liveConnections) issue(revision uint64, digest [32]byte, binding mcp
 }
 
 // admit adds the capability to the bridge, which then owns its closing.
-func (live *liveConnections) admit(launch *mcpgrant.Launch, binding mcpdirectory.Binding, origin mcpbridge.Origin) (int, error) {
+func (live *Connections) admit(launch *mcpgrant.Launch, binding mcpdirectory.Binding, origin mcpbridge.Origin) (int, error) {
 	upstreams, kinds := launch.Upstreams(), launch.Kinds()
 	if len(upstreams) != 1 || len(kinds) != 1 {
 		return 0, ownerdb.ErrConnection
 	}
-	handle, err := mapLaunchUpstream(kinds[0], upstreams[0])
+	handle, err := MapLaunchUpstream(kinds[0], upstreams[0])
 	if err != nil {
 		return 0, err
 	}
@@ -159,7 +159,7 @@ func (live *liveConnections) admit(launch *mcpgrant.Launch, binding mcpdirectory
 
 // Detach disconnects one account for the rest of the session or until it is
 // attached again.
-func (live *liveConnections) Detach(ctx context.Context, accountID string) error {
+func (live *Connections) Detach(ctx context.Context, accountID string) error {
 	live.change.Lock()
 	defer live.change.Unlock()
 	used, open := live.usable(accountID)
@@ -182,7 +182,7 @@ func (live *liveConnections) Detach(ctx context.Context, accountID string) error
 }
 
 // Attached returns the account ids in use.
-func (live *liveConnections) Attached() []string {
+func (live *Connections) Attached() []string {
 	live.mu.Lock()
 	defer live.mu.Unlock()
 	ids := make([]string, 0, len(live.used))
@@ -193,7 +193,7 @@ func (live *liveConnections) Attached() []string {
 	return ids
 }
 
-func (live *liveConnections) publish(change func()) {
+func (live *Connections) publish(change func()) {
 	live.mu.Lock()
 	defer live.mu.Unlock()
 	change()
@@ -203,7 +203,7 @@ func (live *liveConnections) publish(change func()) {
 }
 
 // wait returns the state once it differs from seen, or when ctx or the wait ends.
-func (live *liveConnections) wait(ctx context.Context, seen uint64) mcpchannel.Changes {
+func (live *Connections) wait(ctx context.Context, seen uint64) mcpchannel.Changes {
 	timer := time.NewTimer(mcpchannel.ChangesWait)
 	defer timer.Stop()
 	live.mu.Lock()
@@ -230,8 +230,8 @@ func (live *liveConnections) wait(ctx context.Context, seen uint64) mcpchannel.C
 	return state
 }
 
-// guard adds to snapshot everything the attached connections must mask.
-func (live *liveConnections) guard(snapshot *outputguard.Snapshot) (*outputguard.Snapshot, error) {
+// Guard adds to snapshot everything the attached connections must mask.
+func (live *Connections) Guard(snapshot *outputguard.Snapshot) (*outputguard.Snapshot, error) {
 	live.mu.Lock()
 	guards := slices.Clone(live.guards)
 	live.mu.Unlock()
@@ -245,8 +245,10 @@ func (live *liveConnections) guard(snapshot *outputguard.Snapshot) (*outputguard
 	return snapshot, nil
 }
 
-// close ends the channels; the bridge closes the launches.
-func (live *liveConnections) close(ctx context.Context) error {
+// Close takes the session from the owner channel and ends the channels; the
+// bridge closes the launches.
+func (live *Connections) Close(ctx context.Context) error {
+	live.manager.SetSessionControl(nil)
 	live.change.Lock()
 	defer live.change.Unlock()
 	live.mu.Lock()
@@ -269,8 +271,24 @@ func (live *liveConnections) close(ctx context.Context) error {
 	return nil
 }
 
+// OpenControl opens the channel over which the bridge follows the connections.
+// ttl also bounds the attachment of every later channel.
+func (live *Connections) OpenControl(ctx context.Context, ttl time.Duration) (*mcpchannel.ChannelSet, error) {
+	live.ttl = ttl
+	control, err := mcpchannel.OpenAt(ctx, mcpchannel.ControlOrdinal, 1, ttl, func(int) mcpchannel.Handler { return controlHandler{live} })
+	if control != nil {
+		live.mu.Lock()
+		live.control = control
+		live.mu.Unlock()
+	}
+	return control, err
+}
+
+// Register lets the owner channel change the connections.
+func (live *Connections) Register() { live.manager.SetSessionControl(live) }
+
 // controlHandler serves the control channel; it gives no access to a server.
-type controlHandler struct{ live *liveConnections }
+type controlHandler struct{ live *Connections }
 
 func (controlHandler) Describe(context.Context) ([]byte, error) { return []byte("{}"), nil }
 
