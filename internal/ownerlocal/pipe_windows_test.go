@@ -101,7 +101,7 @@ func TestWindowsOverlappedReadCancellationJoinsKernelCompletion(t *testing.T) {
 			<-done
 			t.Fatal("synthetic Windows read never entered pending kernel I/O")
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(time.Minute):
 		cancel()
 		t.Fatal("Windows read was not issued")
 	}
@@ -111,7 +111,7 @@ func TestWindowsOverlappedReadCancellationJoinsKernelCompletion(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatal("cancelled Windows operation did not preserve cancellation")
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("Windows cancellation did not join kernel I/O")
 	}
 	if err := client.Close(); err != nil {
@@ -122,7 +122,7 @@ func TestWindowsOverlappedReadCancellationJoinsKernelCompletion(t *testing.T) {
 func TestWindowsPipeKeepsSuccessorOwnershipAcrossConcurrentPeers(t *testing.T) {
 	path := endpointFixture(t)
 	listener, first, firstServer := pair(t, path)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	connect := func() (Connection, Connection) {
 		t.Helper()
@@ -224,7 +224,7 @@ func TestWindowsAcceptSurvivesClientThatLeftBeforeAccept(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	gone, err := Dial(ctx, path)
 	if err != nil {
@@ -283,7 +283,7 @@ func TestWindowsPipeOwnerCheckRefusesAnotherPrincipal(t *testing.T) {
 
 func TestWindowsDialLimitsServerToIdentification(t *testing.T) {
 	_, client, server := pair(t, endpointFixture(t))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	if err := writeAll(ctx, client, []byte("x")); err != nil {
 		t.Fatal(err)

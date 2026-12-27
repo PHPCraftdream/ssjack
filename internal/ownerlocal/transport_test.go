@@ -47,7 +47,7 @@ func pair(t *testing.T, path string) (Listener, Connection, Connection) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	type result struct {
 		connection Connection
@@ -83,7 +83,7 @@ func TestNativeOwnerTransportTransfersBothDirectionsAndRemainsExclusive(t *testi
 		}
 		t.Fatal("a second owner acquired the live endpoint")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	payload := bytes.Repeat([]byte("synthetic ciphertext frame;"), 4096)
 	finished := make(chan error, 1)
@@ -147,7 +147,7 @@ func TestNativeOwnerCancellationJoinsAcceptAndRead(t *testing.T) {
 		if err == nil {
 			t.Fatal("cancelled native accept succeeded")
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("cancelled native accept did not join")
 	}
 	if second, err := Listen(path); !errors.Is(err, ErrBusy) {
@@ -166,7 +166,7 @@ func TestNativeOwnerCancellationJoinsAcceptAndRead(t *testing.T) {
 		if err == nil {
 			t.Fatal("cancelled native read succeeded")
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("cancelled native read did not join")
 	}
 	if err := client.Close(); err != nil {

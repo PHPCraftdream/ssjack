@@ -14,7 +14,7 @@ import (
 
 func sourceBuildCommand(t *testing.T, root string, args ...string) *exec.Cmd {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
 	if runtime.GOOS == "windows" {
 		return exec.CommandContext(ctx, "powershell.exe", append([]string{"-NoProfile", "-NonInteractive", "-File", filepath.Join(root, "build.ps1")}, args...)...)

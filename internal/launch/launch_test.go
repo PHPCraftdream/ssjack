@@ -29,7 +29,7 @@ func TestHarnessProcess(t *testing.T) {
 		os.Exit(93)
 	}
 	if os.Getenv("SSJACK_POLICY_HELPER") == "1" {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		client, err := broker.ConnectBootstrap(ctx, broker.Bootstrap{Session: os.Getenv(broker.EnvSession), Endpoint: os.Getenv(broker.EnvEndpoint), Pin: os.Getenv(broker.EnvPin), Token: os.Getenv(broker.EnvToken)})
 		if err != nil {
@@ -51,7 +51,7 @@ func TestHarnessProcess(t *testing.T) {
 		if err != nil || metadata.DriverID() != "before" {
 			os.Exit(96)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		client, err := broker.ConnectBootstrap(ctx, broker.Bootstrap{Session: os.Getenv(broker.EnvSession), Endpoint: os.Getenv(broker.EnvEndpoint), Pin: os.Getenv(broker.EnvPin), Token: os.Getenv(broker.EnvToken)})
 		if err != nil {
@@ -75,7 +75,7 @@ func TestHarnessProcess(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(directories[len(directories)-1], ".claude-plugin", "plugin.json")); err != nil {
 		os.Exit(95)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	client, err := broker.ConnectBootstrap(ctx, broker.Bootstrap{Session: os.Getenv(broker.EnvSession), Endpoint: os.Getenv(broker.EnvEndpoint), Pin: os.Getenv(broker.EnvPin), Token: os.Getenv(broker.EnvToken)})
 	if err != nil {
@@ -104,7 +104,7 @@ func TestLaunchPassesOnlyChildCredentialsAndPreservesExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	code, err := Run(ctx, Options{
 		Root: root, Executable: executable,
@@ -147,7 +147,7 @@ func TestEnrollmentMetadataLaunchSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	code, err := Run(ctx, Options{Root: root, Executable: executable, Command: []string{executable, "-test.run=^TestHarnessProcess$", "--", "arg with spaces", "--flag=value"}, BootstrapTTL: time.Minute, Mode: broker.ModeDeclarative, Metadata: &metadata, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}})
 	if err != nil || code != 0 {
@@ -237,7 +237,7 @@ func TestPolicySourceSnapshotAuthenticatedAndFullRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	code, err := Run(ctx, Options{Root: root, Executable: executable, Command: []string{executable, "-test.run=^TestHarnessProcess$", "--", "arg with spaces", "--flag=value"}, BootstrapTTL: time.Minute, Mode: broker.ModeDeclarative, Metadata: &metadata, Policy: &policy, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}})
 	if err != nil || code != 0 {

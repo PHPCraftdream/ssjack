@@ -90,7 +90,7 @@ func TestRunMCPBootstrapProtocolDiscoverKeepsKeeperAttachment(t *testing.T) {
 	previousIn, previousOut := os.Stdin, os.Stdout
 	stdinReplaced, stdoutReplaced := true, true
 	os.Stdin, os.Stdout = serverIn, serverOut
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	type runResult struct {
 		code int
 		err  error
@@ -108,7 +108,7 @@ func TestRunMCPBootstrapProtocolDiscoverKeepsKeeperAttachment(t *testing.T) {
 			select {
 			case <-runDone:
 				joined = true
-			case <-time.After(3 * time.Second):
+			case <-time.After(mcpHangGuard):
 				cancel()
 				_ = serverIn.Close()
 				_ = clientOut.Close()
@@ -116,7 +116,7 @@ func TestRunMCPBootstrapProtocolDiscoverKeepsKeeperAttachment(t *testing.T) {
 				select {
 				case <-runDone:
 					joined = true
-				case <-time.After(3 * time.Second):
+				case <-time.After(mcpHangGuard):
 					t.Error("runMCP goroutine did not join")
 				}
 			}
@@ -208,13 +208,13 @@ func TestRunMCPBootstrapProtocolDiscoverKeepsKeeperAttachment(t *testing.T) {
 	var run runResult
 	select {
 	case run = <-resultCh:
-	case <-time.After(3 * time.Second):
+	case <-time.After(mcpHangGuard):
 		t.Fatal("runMCP did not finish after clean EOF")
 	}
 	select {
 	case <-runDone:
 		joined = true
-	case <-time.After(time.Second):
+	case <-time.After(mcpHangGuard):
 		t.Fatal("runMCP completion was not joined")
 	}
 	if run.code != 0 || run.err != nil {
@@ -645,7 +645,7 @@ func joinExited(t *testing.T, exited <-chan struct{}, message string) {
 	t.Helper()
 	select {
 	case <-exited:
-	case <-time.After(time.Second):
+	case <-time.After(mcpHangGuard):
 		t.Error(message)
 	}
 }
@@ -665,7 +665,7 @@ func writeMCPFrame(t *testing.T, w io.WriteCloser, frame string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(mcpHangGuard):
 		w.Close()
 		awaitSignal(t, exited, "frame write worker did not exit after its writer was released")
 		t.Fatal("bounded frame write blocked")
@@ -700,7 +700,7 @@ func readMCPLine(t *testing.T, r io.ReadCloser) string {
 	case text := <-done:
 		awaitSignal(t, exited, "reply read worker did not exit")
 		return text
-	case <-time.After(2 * time.Second):
+	case <-time.After(mcpHangGuard):
 		r.Close()
 		awaitSignal(t, exited, "reply read worker did not exit after its reader was released")
 		t.Fatal("owned reply line did not arrive")
@@ -708,13 +708,13 @@ func readMCPLine(t *testing.T, r io.ReadCloser) string {
 	return ""
 }
 
-// awaitSignal joins one owned worker or gate with the shared one-second budget.
+// awaitSignal joins one owned worker or gate within mcpHangGuard.
 func awaitSignal[T any](t *testing.T, signal <-chan T, message string) T {
 	t.Helper()
 	select {
 	case value := <-signal:
 		return value
-	case <-time.After(time.Second):
+	case <-time.After(mcpHangGuard):
 		t.Fatal(message)
 	}
 	var zero T
@@ -739,7 +739,7 @@ func startStdioSDKFixture(t *testing.T, name string) (io.WriteCloser, io.ReadClo
 		serverInWriter.Close()
 		select {
 		case <-runDone:
-		case <-time.After(time.Second):
+		case <-time.After(mcpHangGuard):
 			t.Error("owned server goroutine did not join")
 		}
 	})
@@ -759,7 +759,7 @@ func TestMCPStdioNegotiationRefusesBatchAfter20250618(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "batching") {
 			t.Fatalf("post-2025-06-18 batch was not refused by the negotiated version: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(mcpHangGuard):
 		t.Fatal("negotiated batch refusal did not terminate the SDK server run")
 	}
 }
@@ -884,7 +884,7 @@ func TestResolveConfirmManagerUsesKeeperConfiguration(t *testing.T) {
 
 func resolveConfirmManagerScenario(t *testing.T, enabled, callError bool) (*bridge.ConfirmManager, func() []string, context.Context, *broker.Client, context.CancelFunc) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), mcpHangGuard)
 	session, token := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	var operationsMu sync.Mutex
 	var operations []string

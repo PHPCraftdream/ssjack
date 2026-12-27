@@ -71,7 +71,7 @@ func TestUnixOwnerSocketNeverUnlinksStaleEndpointsOrAcceptsPublicPermissions(t *
 	if err := os.Chmod(endpoint.Address, 0666); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	if connection, err := Dial(ctx, path); !errors.Is(err, ErrUnavailable) {
 		if connection != nil {

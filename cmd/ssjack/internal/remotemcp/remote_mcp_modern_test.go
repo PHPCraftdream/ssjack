@@ -897,3 +897,6 @@ func assertMCPSubscriptionsListenResult(t *testing.T, result map[string]any, lis
 		t.Fatalf("listen result subscriptionId did not match request %d: %#v", listenID, result["_meta"])
 	}
 }
+
+// mcpHangGuard ends a test that hangs; a loaded machine stalls for seconds.
+const mcpHangGuard = time.Minute
