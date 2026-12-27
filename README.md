@@ -68,14 +68,14 @@ file (`server.public.json`) and one of three things:
 ```sh
 # 1. An invite file: the key is created here, only its public part leaves your computer.
 ssjack jack enroll --server pc --account agent --create --invite-file invite --admin false \
-  --url http://192.0.2.10:3000/mcp --audience process-compose --server-public server.public.json
+  --url http://192.0.2.10:3000/mcp --audience process-jack --server-public server.public.json
 
 # 2. A credential file: it already holds the address, the audience and the server key.
 ssjack jack import --server pc --account agent --create --key-file agent.credential
 
 # 3. Nothing: create a key and send agent.public.json to the administrator.
 ssjack jack keygen --server pc --account agent --create --public-file agent.public.json \
-  --url http://192.0.2.10:3000/mcp --audience process-compose --server-public server.public.json
+  --url http://192.0.2.10:3000/mcp --audience process-jack --server-public server.public.json
 ```
 
 In PowerShell write each command on one line. Delete an invite or credential file
@@ -86,7 +86,7 @@ afterwards: it is not encrypted.
 ```sh
 ssjack jack whoami --server pc --account agent   # who am I for the server?
 ssjack jack tools --server pc --account agent    # what may I call?
-ssjack jack call --server pc --account agent --tool pc_status
+ssjack jack call --server pc --account agent --tool pj_status
 ssjack run claude                                # mark pc/agent in the list
 ```
 
@@ -96,7 +96,7 @@ A connection can also join a session that is already running, without a restart:
 
 In the session the agent has the server's tools; ask in plain words, such as "Which processes
 on pc are not ready, and why?" or "Restart web and show its last log lines." The tools whose
-names start with `pc_` belong to a Process Compose server; `jack tools` shows what yours
+names start with `pj_` belong to a Process Jack server; `jack tools` shows what yours
 offers. All commands: [docs/OWNER-CLI.md](docs/OWNER-CLI.md#remote-mcp-jack-servers-ssjack-jack).
 
 ## Secrets the agent does not see

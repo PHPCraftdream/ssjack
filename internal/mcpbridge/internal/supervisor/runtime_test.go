@@ -913,8 +913,8 @@ func TestToolNamespaceNamesTheServer(t *testing.T) {
 		server, account string
 		want            string
 	}{
-		{nil, "compose-jack", "agent", "compose-jack_"},
-		{held("compose_"), "compose-jack", "agent", "compose-jack_"},
+		{nil, "process-jack", "agent", "process-jack_"},
+		{held("compose_"), "process-jack", "agent", "process-jack_"},
 		{held("netivri_"), "netivri", "admin", "netivri-admin_"},
 		{held("netivri_", "netivri-admin_"), "netivri", "admin", digest},
 		// One prefix must not start another.

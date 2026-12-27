@@ -22,7 +22,7 @@ import (
 const maxFile = 64 << 10
 
 // Public and credential files may be JSON, as the mcp-jack SDK writes them, or
-// Ktav, as this program and compose-jack write them when the name ends so.
+// Ktav, as this program and process-jack write them when the name ends so.
 
 // asJSON keeps a JSON object and converts a Ktav document; anything else is
 // returned as it is and refused by its reader.

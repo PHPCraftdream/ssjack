@@ -170,8 +170,8 @@ No SSH account is needed for direct connections. `ssjack vault init --no-ssh` cr
 ssjack vault init --no-ssh
 ssjack jack import --server pc --account agent --create --key-file agent.credential
 # a server on this computer, then one on another computer (encrypted by itself)
-ssjack jack enroll --server pc --account root --create --invite-file invite --admin true --url http://127.0.0.1:3000/mcp --audience process-compose --server-public server.public.json
-ssjack jack enroll --server nas --account root --create --invite-file nas.invite --admin true --url http://192.0.2.10:3000/mcp --audience process-compose --server-public nas.public.json
+ssjack jack enroll --server pc --account root --create --invite-file invite --admin true --url http://127.0.0.1:3000/mcp --audience process-jack --server-public server.public.json
+ssjack jack enroll --server nas --account root --create --invite-file nas.invite --admin true --url http://192.0.2.10:3000/mcp --audience process-jack --server-public nas.public.json
 ssjack jack invite-create --server pc --account root --invite-file new.invite --admin false
 ```
 
@@ -187,13 +187,13 @@ ssjack --no-ssh run claude
 
 ```console
 ssjack jack tools --server pc --account agent
-ssjack jack call --server pc --account agent --tool pc_status
-ssjack jack call --server pc --account agent --tool pc_process_logs --args '{"name":"web","tail":20}'
-ssjack jack call --server pc --account agent --tool pc_process_restart --args '{"name":"web"}'
-ssjack jack call --server pc --account agent --tool pc_process_add --args-file worker.json
+ssjack jack call --server pc --account agent --tool pj_status
+ssjack jack call --server pc --account agent --tool pj_process_logs --args '{"name":"web","tail":20}'
+ssjack jack call --server pc --account agent --tool pj_process_restart --args '{"name":"web"}'
+ssjack jack call --server pc --account agent --tool pj_process_add --args-file worker.json
 ```
 
-The last one needs `access: configure` on Process Compose; `worker.json` is
+The last one needs `access: configure` on Process Jack; `worker.json` is
 `{"name":"worker","config":{"command":"./worker.sh"}}`. Windows PowerShell 5.1 drops the
 quotes inside `--args`, so use `--args-file` there.
 
@@ -243,7 +243,7 @@ A secret is a key and a value in the encrypted database, next to the SSH and mcp
 - The model sees the keys through the tool `secret_keys`, never the values.
 - A value is text of 4 bytes to 16 KiB. All records of one database together have at most 64 KiB.
 
-What this does not protect against: a model that may run commands can make a command transform a value, for example encode or split it, and masking finds only the exact value. Mark only the secrets that a session needs, and bind a secret to its server where possible. In an SSH command the value is part of the remote command line, which other users of that machine may see while it runs; `printf %s '{{KEY}}' | command` keeps it out of the command's own arguments. A server that receives a value can store it: Process Compose, for example, writes it into its configuration file.
+What this does not protect against: a model that may run commands can make a command transform a value, for example encode or split it, and masking finds only the exact value. Mark only the secrets that a session needs, and bind a secret to its server where possible. In an SSH command the value is part of the remote command line, which other users of that machine may see while it runs; `printf %s '{{KEY}}' | command` keeps it out of the command's own arguments. A server that receives a value can store it: Process Jack, for example, writes it into its configuration file.
 
 A database of an earlier version may hold a secret without a value: the value was in the separate application store, which was removed. Such a secret is listed but not inserted. Set it again or delete it.
 

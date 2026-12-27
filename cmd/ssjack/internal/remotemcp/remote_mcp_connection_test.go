@@ -713,7 +713,7 @@ func TestEveryToolListReflectsTheCurrentSnapshot(t *testing.T) {
 type fixedChannel struct{}
 
 func (fixedChannel) Describe(context.Context) ([]byte, error) {
-	return []byte(`{"ordinal":0,"tools":[{"name":"pc_status","description":"x","schema":{"type":"object"}}]}`), nil
+	return []byte(`{"ordinal":0,"tools":[{"name":"pj_status","description":"x","schema":{"type":"object"}}]}`), nil
 }
 
 func (fixedChannel) Call(context.Context, string, []byte) ([]byte, error) {
@@ -737,7 +737,7 @@ func TestAttachedChannelOutlivesItsDescriptor(t *testing.T) {
 		_ = channels.Close(cleanup)
 	})
 	<-registration.done
-	channel := registration.tools["pc_status"]
+	channel := registration.tools["pj_status"]
 	if channel == nil {
 		t.Fatal("the channel was not attached")
 	}
@@ -746,7 +746,7 @@ func TestAttachedChannelOutlivesItsDescriptor(t *testing.T) {
 		t.Fatal("calls ended with the descriptor")
 	}
 	defer registration.endCall()
-	if answer, err := channel.client.Call(ctx, "pc_status", []byte(`{}`)); err != nil || !strings.Contains(string(answer), "done") {
+	if answer, err := channel.client.Call(ctx, "pj_status", []byte(`{}`)); err != nil || !strings.Contains(string(answer), "done") {
 		t.Fatalf("answer %q: %v", answer, err)
 	}
 	if tools, ok := registration.refresh(ctx, channel); !ok || len(tools) != 1 {
