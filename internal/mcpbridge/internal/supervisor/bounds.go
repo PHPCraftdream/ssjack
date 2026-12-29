@@ -151,11 +151,13 @@ type slot struct {
 	namespace      string // tool name prefix; fixed before the first describe
 	binding        mcpdirectory.Binding
 	handle         UpstreamHandle
+	closeLaunch    func(context.Context) error // nil for a launch of the start; guarded by Runtime.mu
 	ctx            context.Context
 	cancel         context.CancelFunc
 	mu             sync.Mutex
 	failed         bool
-	unreached      bool // the server gave no tools when first asked
+	unreached      bool // the connection is lost and may be opened again
+	renewed        bool // took the place of a lost connection
 	detached       bool // guarded by Runtime.mu
 	initStarted    bool
 	initDone       chan struct{}

@@ -358,11 +358,11 @@ func TestUpstreamHTTPInputRequiredFailsWithoutReplay(t *testing.T) {
 		t.Fatalf("describe failed: inventory=%+v err=%v", inventory, err)
 	}
 	input := CallInput{Ordinal: 0, Tool: inventory.Tools[0].Name, Arguments: `{}`}
-	if _, err := runtime.call(context.Background(), input); err != errCallFailed {
-		t.Fatalf("first call error=%v, want exact errCallFailed", err)
+	if out, err := runtime.call(context.Background(), input); err != nil || !strings.Contains(out.Result, `"isError":true`) || !strings.Contains(out.Result, "may have taken effect") || strings.Contains(out.Result, "synthetic") {
+		t.Fatalf("first call: %+v %v", out, err)
 	}
-	if _, err := runtime.call(context.Background(), input); err != errInventory {
-		t.Fatalf("second call error=%v, want exact binding failure errInventory", err)
+	if out, err := runtime.call(context.Background(), input); err != nil || !strings.Contains(out.Result, "was not sent") {
+		t.Fatalf("second call: %+v %v", out, err)
 	}
 	_, calls := upstreamHTTPCounts(peer)
 	if calls != 1 {

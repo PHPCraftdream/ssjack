@@ -18,8 +18,8 @@ import (
 // connection is one remote MCP connection in use.
 type connection struct {
 	ordinal int
-	launch  *mcpgrant.Launch       // nil for a connection of the start
 	channel *mcpchannel.ChannelSet // nil for a connection of the start
+	renewed uint64                 // how often it was opened again
 }
 
 // Connections are the remote MCP connections of a running session. The
@@ -36,7 +36,7 @@ type Connections struct {
 
 	mu     sync.Mutex
 	used   map[string]*connection // by account id
-	guards []*outputguard.Snapshot
+	masked *outputguard.Snapshot  // everything the connections ever had to mask
 	// control is the channel of the bridge.
 	control    *mcpchannel.ChannelSet
 	generation uint64
@@ -110,7 +110,12 @@ func (live *Connections) attach(ctx context.Context, accountID string) error {
 	if err != nil {
 		return err
 	}
-	ordinal, err := live.admit(launch, binding, origin)
+	handle, guard, err := capability(launch)
+	var ordinal int
+	if err == nil {
+		// The bridge owns the launch from here on.
+		ordinal, err = live.bridge.Attach(handle, binding, origin, guard, launch.Close)
+	}
 	if err != nil {
 		_ = launch.Close(ctx)
 		return ownerdb.ErrConnection
@@ -125,19 +130,40 @@ func (live *Connections) attach(ctx context.Context, accountID string) error {
 	if err == nil {
 		err = live.bridge.AddOutput(channel.OutputGuard())
 	}
+	if err == nil {
+		err = live.mask(guard, channel.OutputGuard())
+	}
 	if err != nil {
+		// The time of the owner's command may be over; closing has its own.
+		drop, stop := context.WithTimeout(context.Background(), dropBudget)
+		defer stop()
 		if channel != nil {
-			_ = channel.Close(ctx)
+			_ = channel.Close(drop)
 		}
-		_ = live.bridge.Detach(ctx, ordinal)
-		_ = launch.Close(ctx)
+		_ = live.bridge.Detach(drop, ordinal)
 		return ownerdb.ErrConnection
 	}
-	guard, _ := launch.Guard()
-	live.publish(func() {
-		live.used[accountID] = &connection{ordinal: ordinal, launch: launch, channel: channel}
-		live.guards = append(live.guards, guard, channel.OutputGuard())
-	})
+	live.publish(func() { live.used[accountID] = &connection{ordinal: ordinal, channel: channel} })
+	return nil
+}
+
+// mask keeps values out of every later output of the session.
+func (live *Connections) mask(guards ...*outputguard.Snapshot) error {
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	masked := live.masked
+	for _, guard := range guards {
+		if masked == nil {
+			masked = guard
+			continue
+		}
+		union, err := outputguard.Union(masked, guard)
+		if err != nil {
+			return err
+		}
+		masked = union
+	}
+	live.masked = masked
 	return nil
 }
 
@@ -155,15 +181,6 @@ func (live *Connections) issue(revision uint64, digest [32]byte, binding mcpdire
 		}
 	}
 	return capture.Issue(live.ctx, live.profile, revision, bindings)
-}
-
-// admit adds the capability to the bridge, which then owns its closing.
-func (live *Connections) admit(launch *mcpgrant.Launch, binding mcpdirectory.Binding, origin mcpbridge.Origin) (int, error) {
-	handle, guard, err := capability(launch)
-	if err != nil {
-		return 0, err
-	}
-	return live.bridge.Attach(handle, binding, origin, guard, launch.Close)
 }
 
 // capability is what a bridge takes of the launch of one binding.
@@ -199,9 +216,6 @@ func (live *Connections) retire(ctx context.Context, used *connection) error {
 	// The bridge first: no later call reaches the server, whatever closing says.
 	err := live.bridge.Detach(ctx, used.ordinal)
 	if used.channel != nil && used.channel.Close(ctx) != nil {
-		err = ownerdb.ErrConnection
-	}
-	if used.launch != nil && used.launch.Close(ctx) != nil {
 		err = ownerdb.ErrConnection
 	}
 	if err != nil {
@@ -247,9 +261,12 @@ func (live *Connections) wait(ctx context.Context, seen uint64) mcpchannel.Chang
 	}
 	live.mu.Lock()
 	defer live.mu.Unlock()
-	state := mcpchannel.Changes{Generation: live.generation, Active: []int{}, Added: []mcpchannel.Descriptor{}}
+	state := mcpchannel.Changes{Generation: live.generation, Active: []int{}, Added: []mcpchannel.Descriptor{}, Renewed: map[int]uint64{}}
 	for _, used := range live.used {
 		state.Active = append(state.Active, used.ordinal)
+		if used.renewed != 0 {
+			state.Renewed[used.ordinal] = used.renewed
+		}
 		if used.channel != nil {
 			state.Added = append(state.Added, used.channel.Descriptors()...)
 		}
@@ -262,16 +279,12 @@ func (live *Connections) wait(ctx context.Context, seen uint64) mcpchannel.Chang
 // Guard adds to snapshot everything the attached connections must mask.
 func (live *Connections) Guard(snapshot *outputguard.Snapshot) (*outputguard.Snapshot, error) {
 	live.mu.Lock()
-	guards := slices.Clone(live.guards)
+	masked := live.masked
 	live.mu.Unlock()
-	for _, guard := range guards {
-		union, err := outputguard.Union(snapshot, guard)
-		if err != nil {
-			return nil, err
-		}
-		snapshot = union
+	if masked == nil {
+		return snapshot, nil
 	}
-	return snapshot, nil
+	return outputguard.Union(snapshot, masked)
 }
 
 // Close takes the session from the owner channel and ends the channels; the
@@ -280,7 +293,11 @@ func (live *Connections) Close(ctx context.Context) error {
 	live.manager.SetSessionControl(nil)
 	if live.stopRetry != nil {
 		live.stopRetry()
-		<-live.retried
+		select {
+		case <-live.retried:
+		case <-ctx.Done():
+			return mcpchannel.ErrCleanup
+		}
 	}
 	live.change.Lock()
 	defer live.change.Unlock()
@@ -296,12 +313,14 @@ func (live *Connections) Close(ctx context.Context) error {
 		}
 	}
 	live.mu.Unlock()
+	// One that does not close must not keep the others open.
+	var failed error
 	for _, set := range sets {
-		if err := set.Close(ctx); err != nil {
-			return err
+		if err := set.Close(ctx); err != nil && failed == nil {
+			failed = err
 		}
 	}
-	return nil
+	return failed
 }
 
 // OpenControl opens the channel over which the bridge follows the connections.

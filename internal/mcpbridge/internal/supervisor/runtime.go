@@ -47,11 +47,12 @@ type Runtime struct {
 	outputSource    OutputSource
 	secrets         secretfill.Source
 	closeLaunch     func(context.Context) error
-	closers         []func(context.Context) error // of the attached bindings
 	mu              sync.Mutex
 	slots           []*slot
 	closing         bool
 	active          int
+	renewing        int // of active; outside the limit of calls
+	lost            chan struct{}
 	activeDone      chan struct{}
 	messages        int
 	cleanupStarted  bool
@@ -69,7 +70,7 @@ func Open(parent context.Context, handles []UpstreamHandle, guard *outputguard.S
 		return nil, ErrBridge
 	}
 	rctx, cancel := context.WithCancel(parent)
-	r := &Runtime{ctx: rctx, cancel: cancel, guard: guard, closeLaunch: closeLaunch, activeDone: closedSignal(), retryCleanup: make(chan chan struct{}, 1)}
+	r := &Runtime{ctx: rctx, cancel: cancel, guard: guard, closeLaunch: closeLaunch, activeDone: closedSignal(), retryCleanup: make(chan chan struct{}, 1), lost: make(chan struct{}, 1)}
 	namespaces := make(map[string]struct{}, len(bindings))
 	accounts := make(map[string]struct{}, len(bindings))
 	for i, handle := range handles {
@@ -105,17 +106,21 @@ func (r *Runtime) admit() bool {
 		r.startShutdown()
 		return false
 	}
-	if r.active >= MaxActiveOperations {
+	if r.active-r.renewing >= MaxActiveOperations {
 		r.mu.Unlock()
 		return false
 	}
+	r.enterLocked()
+	r.messages++
+	r.mu.Unlock()
+	return true
+}
+
+func (r *Runtime) enterLocked() {
 	if r.active == 0 {
 		r.activeDone = make(chan struct{})
 	}
-	r.messages++
 	r.active++
-	r.mu.Unlock()
-	return true
 }
 func (r *Runtime) release() {
 	r.mu.Lock()

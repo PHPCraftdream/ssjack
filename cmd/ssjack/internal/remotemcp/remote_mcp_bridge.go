@@ -39,6 +39,8 @@ type remoteMCPRegistration struct {
 	cleanupDone chan struct{}
 	// tools maps each registered remote name to the only channel serving it.
 	tools map[string]*remoteChannel
+	// channels are the connected channels by ordinal; one goroutine uses them.
+	channels map[int]*remoteChannel
 	// slots mirrors the keeper's limit of concurrent operations.
 	slots chan struct{}
 }
@@ -47,11 +49,14 @@ type remoteChannel struct {
 	client  *mcpchannel.Client
 	ordinal int
 	gate    chan struct{} // one channel request at a time
+	read    bool          // the tools were read
+	renewed uint64        // the state of the connection they were read in
 }
 
+// remoteInventory has no channel when connecting failed and no tools when
+// reading them did.
 type remoteInventory struct {
-	client  *mcpchannel.Client
-	ordinal int
+	channel *remoteChannel
 	tools   []mcp.Tool
 }
 
@@ -68,7 +73,7 @@ func startRemoteMCPRegistration(parent context.Context, descriptors []mcpchannel
 		}
 	}
 	registration := &remoteMCPRegistration{ctx: ctx, cancel: cancel, done: make(chan struct{}), followed: make(chan struct{}), activeDone: closedRegistrationSignal(), cleanupDone: make(chan struct{}),
-		tools: map[string]*remoteChannel{}, slots: make(chan struct{}, mcpbridge.MaxActiveOperations), messages: len(connections)}
+		tools: map[string]*remoteChannel{}, channels: map[int]*remoteChannel{}, slots: make(chan struct{}, mcpbridge.MaxActiveOperations), messages: len(connections)}
 	server.AddReceivingMiddleware(registration.refreshToolList)
 	context.AfterFunc(ctx, func() { registration.cleanupOnce.Do(func() { go registration.cleanup() }) })
 	go func() {
@@ -188,7 +193,7 @@ func (r *remoteMCPRegistration) register(ctx context.Context, descriptors []mcpc
 	r.add(server, all)
 }
 
-// fetch attaches one channel and reads its tools; no client means it failed.
+// fetch attaches one channel and reads its tools.
 func (r *remoteMCPRegistration) fetch(ctx context.Context, descriptor mcpchannel.Descriptor) remoteInventory {
 	operation, cancel := context.WithTimeout(ctx, mcpchannel.ExchangeBudget)
 	defer cancel()
@@ -202,62 +207,94 @@ func (r *remoteMCPRegistration) fetch(ctx context.Context, descriptor mcpchannel
 	if !r.retain(client) {
 		return remoteInventory{}
 	}
-	data, err := client.Describe(operation)
-	if err != nil {
-		return remoteInventory{}
+	inventory := remoteInventory{channel: &remoteChannel{client: client, ordinal: descriptor.Ordinal, gate: make(chan struct{}, 1)}}
+	if data, err := client.Describe(operation); err == nil {
+		inventory.tools, _ = decodeRemoteInventory(data, descriptor.Ordinal)
 	}
-	tools, err := decodeRemoteInventory(data, descriptor.Ordinal)
-	if err != nil {
-		return remoteInventory{}
-	}
-	return remoteInventory{client: client, ordinal: descriptor.Ordinal, tools: tools}
+	return inventory
 }
 
-// add registers the tools of the fetched channels, in ordinal order.
+// add registers the tools of the fetched channels, in ordinal order. A channel
+// without tools is kept: they are read when its server answers.
 func (r *remoteMCPRegistration) add(server *mcp.Server, fetched []remoteInventory) {
 	failed := false
 	all := make([]remoteInventory, 0, len(fetched))
 	for _, inventory := range fetched {
-		if inventory.client == nil {
+		if inventory.channel == nil {
 			failed = true
 			continue
 		}
 		all = append(all, inventory)
 	}
-	sort.Slice(all, func(i, j int) bool { return all[i].ordinal < all[j].ordinal })
-	r.mu.Lock()
-	seen := make(map[string]bool, len(r.tools))
-	for name := range r.tools {
-		seen[name] = true
-	}
-	r.mu.Unlock()
-	count := len(seen)
+	sort.Slice(all, func(i, j int) bool { return all[i].channel.ordinal < all[j].channel.ordinal })
 	for _, inventory := range all {
-		valid := len(inventory.tools) <= mcpbridge.MaxInventoryTools && count+len(inventory.tools) <= maxRemoteMCPTools
-		local := make(map[string]bool, len(inventory.tools))
-		for _, tool := range inventory.tools {
-			if seen[tool.Name] || local[tool.Name] {
-				valid, failed = false, true
-				break
-			}
-			local[tool.Name] = true
+		r.channels[inventory.channel.ordinal] = inventory.channel
+		inventory.channel.read = inventory.tools != nil
+		if !inventory.channel.read || !r.offer(server, inventory.channel, inventory.tools) {
+			failed = true
 		}
-		if !valid {
-			continue
-		}
-		channel := &remoteChannel{client: inventory.client, ordinal: inventory.ordinal, gate: make(chan struct{}, 1)}
-		for _, tool := range inventory.tools {
-			seen[tool.Name] = true
-			r.mu.Lock()
-			r.tools[tool.Name] = channel
-			r.mu.Unlock()
-			// Only the binding is stored: every listing fetches the metadata anew.
-			server.AddTool(&mcp.Tool{Name: tool.Name, InputSchema: map[string]any{"type": "object"}}, remoteMCPTool(r, channel, tool.Name))
-		}
-		count += len(inventory.tools)
 	}
 	if failed {
-		fmt.Fprintln(os.Stderr, "Some remote MCP connections are unavailable for this session.")
+		fmt.Fprintln(os.Stderr, "Some remote MCP connections are unavailable; ssjack tries them again.")
+	}
+}
+
+// offer makes tools the ones of the channel. It refuses all of them when one has
+// the name of a tool of another channel.
+func (r *remoteMCPRegistration) offer(server *mcp.Server, channel *remoteChannel, tools []mcp.Tool) bool {
+	names := make(map[string]bool, len(tools))
+	for _, tool := range tools {
+		names[tool.Name] = true
+	}
+	var gone []string
+	r.mu.Lock()
+	others := 0
+	valid := len(names) == len(tools) && len(tools) <= mcpbridge.MaxInventoryTools
+	for name, owner := range r.tools {
+		if owner != channel {
+			others++
+			valid = valid && !names[name]
+		} else if !names[name] {
+			gone = append(gone, name)
+		}
+	}
+	if valid = valid && others+len(tools) <= maxRemoteMCPTools; valid {
+		for _, name := range gone {
+			delete(r.tools, name)
+		}
+		for name := range names {
+			r.tools[name] = channel
+		}
+	}
+	r.mu.Unlock()
+	if !valid {
+		return false
+	}
+	if len(gone) != 0 {
+		server.RemoveTools(gone...)
+	}
+	for _, tool := range tools {
+		// Only the binding is stored: every listing fetches the metadata anew.
+		server.AddTool(&mcp.Tool{Name: tool.Name, InputSchema: map[string]any{"type": "object"}}, remoteMCPTool(r, channel, tool.Name))
+	}
+	return true
+}
+
+// renew reads the tools of every channel whose connection was opened again, or
+// that has given none yet.
+func (r *remoteMCPRegistration) renew(ctx context.Context, server *mcp.Server, renewed map[int]uint64) {
+	for ordinal, channel := range r.channels {
+		if channel.read && channel.renewed == renewed[ordinal] {
+			continue
+		}
+		tools, ok := r.refresh(ctx, channel)
+		if !ok {
+			continue // the next answer of the control channel tries again
+		}
+		channel.read, channel.renewed = true, renewed[ordinal]
+		if !r.offer(server, channel, tools) {
+			fmt.Fprintln(os.Stderr, "A remote MCP connection has tool names that are taken; its tools were not changed.")
+		}
 	}
 }
 
@@ -559,7 +596,7 @@ func (r *remoteMCPRegistration) follow(ctx context.Context, control mcpchannel.D
 	}
 	var seen uint64
 	// A channel is one use; its session id tells whether it was taken.
-	taken := map[string]bool{}
+	taken, tried := map[string]bool{}, map[string]bool{}
 	for ctx.Err() == nil {
 		input, err := json.Marshal(mcpchannel.ChangesInput{Seen: seen})
 		if err != nil {
@@ -580,33 +617,41 @@ func (r *remoteMCPRegistration) follow(ctx context.Context, control mcpchannel.D
 			if taken[descriptor.Session] {
 				continue
 			}
-			taken[descriptor.Session] = true
-			added = append(added, r.fetch(ctx, descriptor))
+			inventory := r.fetch(ctx, descriptor)
+			// One that was not connected is still free and is tried again, silently.
+			taken[descriptor.Session] = inventory.channel != nil
+			if taken[descriptor.Session] || !tried[descriptor.Session] {
+				added = append(added, inventory)
+			}
+			tried[descriptor.Session] = true
 		}
 		if ctx.Err() == nil {
 			r.add(server, added)
+			r.renew(ctx, server, state.Renewed)
 		}
 		seen = state.Generation
 	}
 }
 
-// retire removes the tools of every channel whose ordinal is not active.
+// retire drops every channel whose ordinal is not active, with its tools.
 func (r *remoteMCPRegistration) retire(server *mcp.Server, active []int) {
-	var names []string
-	gone := map[*remoteChannel]bool{}
-	r.mu.Lock()
-	for name, channel := range r.tools {
-		if !slices.Contains(active, channel.ordinal) {
-			names = append(names, name)
-			gone[channel] = true
-			delete(r.tools, name)
+	for ordinal, channel := range r.channels {
+		if slices.Contains(active, ordinal) {
+			continue
 		}
-	}
-	r.mu.Unlock()
-	if len(names) != 0 {
-		server.RemoveTools(names...)
-	}
-	for channel := range gone {
+		var names []string
+		r.mu.Lock()
+		for name, owner := range r.tools {
+			if owner == channel {
+				names = append(names, name)
+				delete(r.tools, name)
+			}
+		}
+		r.mu.Unlock()
+		if len(names) != 0 {
+			server.RemoveTools(names...)
+		}
 		channel.client.Close()
+		delete(r.channels, ordinal)
 	}
 }

@@ -38,12 +38,16 @@ description begins with the server and account it belongs to. So ask in plain wo
 "show the status of the processes on pc". The
 connection lasts until the session ends: a call that fails, takes too long (20 seconds) or is
 canceled does not end it, nor does a restart of the server or a lost SSH tunnel. The answer then
-says whether the call was sent; one that may have taken effect is never repeated by itself. The list of tools is read once: when a server gets
-new ones, detach and attach the connection again, or start a new session.
+says whether the call was sent; one that may have taken effect is never repeated by itself.
 
-A server that does not answer when the session starts is not given up: ssjack asks it again, after
-5 seconds and then less and less often, up to once a minute. Its tools appear in the harness as soon
-as it answers.
+mcp-jack signs every call on its own, so the next one works at once. The connection to another
+remote MCP server is opened again after a failed call, which takes a moment; a call made meanwhile
+is not sent, and its answer says so. The list of tools is read when a connection is opened: when a
+server gets new ones, detach and attach the connection, or start a new session.
+
+A server that does not answer when the session starts, or no longer answers, is not given up: ssjack
+asks it again, after 5 seconds and then less and less often, with pauses of up to a minute. Its tools
+appear in the harness as soon as it answers. This takes none of the 16 places of the session.
 
 ## Change the connections without a restart
 

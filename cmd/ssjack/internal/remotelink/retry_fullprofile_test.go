@@ -31,7 +31,7 @@ type unanswered struct{}
 func (unanswered) TakeTransport() (mcp.Transport, error) { return nil, errors.New("no answer") }
 
 // TestVaultRetryFullProfile: a connection that gave no tools at the start is
-// connected again once its server answers, and spends no place before that.
+// connected again in its own place once its server answers.
 func TestVaultRetryFullProfile(t *testing.T) {
 	if os.Getenv("SSJACK_TEST_FULL_KDF") != "1" {
 		t.Skip("production database profile is CI-only")
@@ -131,27 +131,19 @@ func TestVaultRetryFullProfile(t *testing.T) {
 		return state
 	}
 
-	// Several rounds against a server that is down leave the place as it was.
+	// Several rounds against a server that is down.
 	time.Sleep(2 * time.Second)
-	if bridge.Namespace(1) != "" {
-		t.Fatal("a place was spent on a server that is down")
-	}
 	gateway.Down.Store(false)
 	var state mcpchannel.Changes
-	for deadline := time.Now().Add(2 * time.Minute); len(state.Added) == 0; state = changes() {
+	for deadline := time.Now().Add(2 * time.Minute); state.Renewed[0] == 0; state = changes() {
 		if time.Now().After(deadline) {
 			t.Fatal("the server that came back was not connected")
 		}
 	}
-	if len(state.Active) != 1 || state.Active[0] != 1 || bridge.Namespace(1) != "pc_" {
-		t.Fatalf("after the return: active %v, prefix %q", state.Active, bridge.Namespace(1))
+	if len(state.Active) != 1 || state.Active[0] != 0 || len(state.Added) != 0 || bridge.Namespace(0) != "pc_" || bridge.Namespace(1) != "" {
+		t.Fatalf("after the return: %+v, prefix %q, next place %q", state, bridge.Namespace(0), bridge.Namespace(1))
 	}
-	channel, err := mcpchannel.Connect(ctx, state.Added[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer channel.Close()
-	if inventory, err := channel.Describe(ctx); err != nil || !strings.Contains(string(inventory), "Synthetic echo") {
+	if inventory, err := (remotelink.ChannelHandler{Bridge: bridge, Ordinal: 0}).Describe(ctx); err != nil || !strings.Contains(string(inventory), "Synthetic echo") {
 		t.Fatalf("describe after the return: %s %v", inventory, err)
 	}
 }

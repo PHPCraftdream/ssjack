@@ -3,30 +3,43 @@ package remotelink
 import (
 	"context"
 	"maps"
+	"sync"
 	"time"
 
 	"github.com/PHPCraftdream/ssjack/internal/mcpbridge"
-	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 )
 
 // RetryDelay is the first pause before a connection whose server did not answer
 // is tried again; it doubles up to retryMax. A test shortens it.
 var RetryDelay = 5 * time.Second
 
-const retryMax = time.Minute
+const (
+	retryMax      = time.Minute
+	retryParallel = 4
+	// renewBudget bounds one attempt: closing the old connection and the answer.
+	renewBudget = 2 * mcpbridge.OpBudget
+	// dropBudget bounds the closing of a capability that was not used.
+	dropBudget = 5 * time.Second
+)
 
-// retry connects again what did not answer, so that a server started after the
-// session needs no detach and attach.
+// retry opens lost connections again, so that a server that starts after the
+// session, or restarts, needs no detach and attach.
 func (live *Connections) retry(ctx context.Context) {
 	defer close(live.retried)
 	delay := RetryDelay
 	for {
+		lost := false
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(delay):
+		case <-live.bridge.Lost():
+			timer.Stop()
+			lost = true
+		case <-timer.C:
 		}
-		if live.reconnect(ctx) {
+		if live.reconnect(ctx) && !lost {
 			delay = min(2*delay, max(retryMax, RetryDelay))
 		} else {
 			delay = RetryDelay
@@ -34,54 +47,65 @@ func (live *Connections) retry(ctx context.Context) {
 	}
 }
 
-// reconnect reports whether a connection still waits for its server.
+// reconnect reports whether a connection still waits for its server. A slow
+// server holds up neither the others nor the owner's commands.
 func (live *Connections) reconnect(ctx context.Context) (waiting bool) {
 	live.mu.Lock()
 	used := maps.Clone(live.used)
 	live.mu.Unlock()
+	var (
+		workers sync.WaitGroup
+		mu      sync.Mutex
+		places  = make(chan struct{}, retryParallel)
+	)
 	for accountID, connection := range used {
-		if live.bridge.Unreached(connection.ordinal) && !live.replace(ctx, accountID) {
-			waiting = true
+		if !live.bridge.Unreached(connection.ordinal) {
+			continue
 		}
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			places <- struct{}{}
+			defer func() { <-places }()
+			if !live.renew(ctx, accountID, connection) {
+				mu.Lock()
+				waiting = true
+				mu.Unlock()
+			}
+		}()
 	}
+	workers.Wait()
 	return waiting
 }
 
-// replace gives an unreached connection a new place once its server answers. An
-// ordinal is never used twice, so none is spent on a server that is still away.
-func (live *Connections) replace(ctx context.Context, accountID string) bool {
-	live.change.Lock()
-	defer live.change.Unlock()
-	used, open := live.usable(accountID)
-	if used == nil || !open || !live.bridge.Unreached(used.ordinal) {
-		return true
-	}
-	if !live.answers(ctx, accountID) {
+// renew opens a lost connection again in its own place. The bridge refuses when
+// the owner has detached it meanwhile.
+func (live *Connections) renew(ctx context.Context, accountID string, used *connection) bool {
+	ctx, cancel := context.WithTimeout(ctx, renewBudget)
+	defer cancel()
+	if ctx.Err() != nil {
 		return false
 	}
-	// A failure from here on leaves the entry, and the next round tries again.
-	if live.retire(ctx, used) != nil {
-		return false
-	}
-	return live.attach(ctx, accountID) == nil
-}
-
-// answers asks the server through a bridge of its own, outside the session.
-func (live *Connections) answers(ctx context.Context, accountID string) bool {
-	binding, _, launch, err := live.mint(accountID)
+	binding, origin, launch, err := live.mint(accountID)
 	if err != nil {
 		return false
 	}
 	handle, guard, err := capability(launch)
-	var probe *mcpbridge.Runtime
 	if err == nil {
-		probe, err = mcpbridge.Open(ctx, []mcpbridge.UpstreamHandle{handle}, guard, launch.Close, []mcpdirectory.Binding{binding})
+		err = live.mask(guard)
+	}
+	if err == nil {
+		err = live.bridge.Renew(ctx, used.ordinal, handle, binding, origin, guard, launch.Close)
 	}
 	if err != nil {
-		_ = launch.Close(context.Background())
+		drop, stop := context.WithTimeout(context.Background(), dropBudget)
+		defer stop()
+		_ = launch.Close(drop)
 		return false
 	}
-	defer func() { _ = probe.Close(context.Background()) }()
-	_, err = ChannelHandler{Bridge: probe, Ordinal: 0}.Describe(ctx)
-	return err == nil
+	if live.bridge.Refresh(ctx, used.ordinal) != nil {
+		return false
+	}
+	live.publish(func() { used.renewed++ })
+	return true
 }

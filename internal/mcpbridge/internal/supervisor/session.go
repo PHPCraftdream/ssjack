@@ -127,12 +127,11 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 	}
 	listing, err := session.ListTools(opCtx, nil)
 	if err != nil {
-		s.markUnreached()
-		r.failBinding(s)
+		r.loseBinding(s)
 		return InventoryOutput{}, errInventory
 	}
 	if listing == nil || listing.NextCursor != "" || len(listing.Tools) == 0 || len(listing.Tools) > MaxInventoryTools {
-		r.failBinding(s)
+		r.loseBinding(s)
 		return InventoryOutput{}, errInventory
 	}
 	// A server whose tools already carry its name does not get it twice.
@@ -145,27 +144,27 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 	seen := make(map[string]struct{}, len(listing.Tools))
 	for _, tool := range listing.Tools {
 		if tool == nil || len(tool.Name) > MaxUpstreamToolName || !toolNamePattern.MatchString(tool.Name) || len(tool.Description) > MaxToolDescription {
-			r.failBinding(s)
+			r.loseBinding(s)
 			return InventoryOutput{}, errInventory
 		}
 		if _, exists := seen[tool.Name]; exists {
-			r.failBinding(s)
+			r.loseBinding(s)
 			return InventoryOutput{}, errInventory
 		}
 		seen[tool.Name] = struct{}{}
 		schema, decodeErr := normalizeJSON(tool.InputSchema, MaxSchemaBytes)
 		if decodeErr != nil {
-			r.failBinding(s)
+			r.loseBinding(s)
 			return InventoryOutput{}, errInventory
 		}
 		schemaMap, ok := schema.(map[string]any)
 		if !ok || schemaMap["type"] != "object" {
-			r.failBinding(s)
+			r.loseBinding(s)
 			return InventoryOutput{}, errInventory
 		}
 		name := namespace + tool.Name
 		if len(name) > 64 {
-			r.failBinding(s)
+			r.loseBinding(s)
 			return InventoryOutput{}, errInventory
 		}
 		tools = append(tools, InventoryTool{Name: name, Description: tool.Description, Schema: schemaMap})
@@ -179,7 +178,7 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 	// A refusal here (secret in a name or schema, size) retires the binding.
 	out, err := presentInventory(guard, s, ordinal, tools)
 	if err != nil {
-		r.failBinding(s)
+		r.loseBinding(s)
 		return InventoryOutput{}, errInventory
 	}
 	s.mu.Lock()
@@ -189,7 +188,7 @@ func (r *Runtime) describe(ctx context.Context, ordinal int) (InventoryOutput, e
 	}
 	s.tools = tools
 	s.upstreamNames = names
-	s.inventoryReady = true
+	s.inventoryReady, s.unreached = true, false
 	s.mu.Unlock()
 	return out, nil
 }
@@ -253,7 +252,11 @@ func (r *Runtime) call(ctx context.Context, input CallInput) (CallOutput, error)
 	}
 	s.mu.Lock()
 	if s.failed || !s.inventoryReady {
+		lost := s.unreached || s.renewed
 		s.mu.Unlock()
+		if lost {
+			return failedCall("the connection to this server is lost and is being opened again; this call was not sent, so try it again in a few seconds")
+		}
 		return CallOutput{}, errInventory
 	}
 	session := s.session
@@ -323,11 +326,20 @@ func (r *Runtime) call(ctx context.Context, input CallInput) (CallOutput, error)
 	}
 	result, err := session.CallTool(opCtx, &mcp.CallToolParams{Name: names[index], Arguments: args})
 	if err != nil {
-		if _, signed := s.handle.(interface{ Signed() }); signed && s.ctx.Err() == nil {
+		if s.ctx.Err() != nil {
+			r.failBinding(s)
+			return CallOutput{}, errCallFailed
+		}
+		if _, signed := s.handle.(interface{ Signed() }); signed {
 			return signedFailure(err)
 		}
-		r.failBinding(s)
-		return CallOutput{}, errCallFailed
+		// The call is never repeated; only the connection is opened again.
+		r.loseBinding(s)
+		select {
+		case r.lost <- struct{}{}:
+		default:
+		}
+		return failedCall("the call failed or no answer arrived: it may have taken effect, so check the state before you repeat it; the connection is being opened again")
 	}
 	// Taken again so values added during the call are masked too.
 	guard, err := r.currentGuard(opCtx)
@@ -356,6 +368,10 @@ func signedFailure(err error) (CallOutput, error) {
 	if errors.As(err, &refused) {
 		text = refused.Message
 	}
+	return failedCall(text)
+}
+
+func failedCall(text string) (CallOutput, error) {
 	result, err := json.Marshal(map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": text}}})
 	if err != nil {
 		return CallOutput{}, errCallFailed
@@ -375,7 +391,7 @@ func newSlot(ctx context.Context, handle UpstreamHandle, b mcpdirectory.Binding,
 
 // Attach adds a binding the owner chose while the session runs and returns its
 // ordinal. guard masks every later answer; closeLaunch runs when the runtime
-// closes. An ordinal is not used twice.
+// closes or the binding is detached. An ordinal is not given to another binding.
 func (r *Runtime) Attach(handle UpstreamHandle, binding mcpdirectory.Binding, origin Origin, guard *outputguard.Snapshot, closeLaunch func(context.Context) error) (int, error) {
 	if handle == nil || guard == nil || closeLaunch == nil || !validBinding(binding) {
 		return 0, ErrBridge
@@ -396,10 +412,101 @@ func (r *Runtime) Attach(handle UpstreamHandle, binding mcpdirectory.Binding, or
 	}
 	r.guard = union
 	added := newSlot(r.ctx, handle, binding, origin)
+	added.closeLaunch = closeLaunch
 	added.namespace = freeNamespace(r.slots, binding, origin)
 	r.slots = append(r.slots, added)
-	r.closers = append(r.closers, closeLaunch)
 	return len(r.slots) - 1, nil
+}
+
+// Renew gives a lost binding a new connection in its own place: the ordinal and
+// its channel stay, and no other place is taken. It waits until the old
+// connection is closed; whether that close reported an error does not matter
+// any more. The caller keeps the launch when Renew fails. Refresh then asks the
+// server for its tools.
+func (r *Runtime) Renew(ctx context.Context, ordinal int, handle UpstreamHandle, binding mcpdirectory.Binding, origin Origin, guard *outputguard.Snapshot, closeLaunch func(context.Context) error) error {
+	if ctx == nil || handle == nil || guard == nil || closeLaunch == nil || !validBinding(binding) {
+		return ErrBridge
+	}
+	old, ok := r.slotAt(ordinal)
+	if !ok || !r.Unreached(ordinal) {
+		return ErrBridge
+	}
+	r.failBinding(old)
+	old.mu.Lock()
+	started := old.initStarted
+	old.mu.Unlock()
+	if started && !waitSignal(ctx, old.closeDone) {
+		return ErrBridge
+	}
+	if r.releaseLaunch(ctx, old) != nil {
+		return ErrBridge
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closing || r.ctx.Err() != nil || r.slots[ordinal] != old || old.detached {
+		return ErrBridge
+	}
+	others := slices.Delete(slices.Clone(r.slots), ordinal, ordinal+1)
+	union, err := outputguard.Union(r.guard, guard)
+	if err != nil {
+		return ErrBridge
+	}
+	r.guard = union
+	renewed := newSlot(r.ctx, handle, binding, origin)
+	renewed.namespace = freeNamespace(others, binding, origin)
+	renewed.closeLaunch, renewed.renewed = closeLaunch, true
+	r.slots[ordinal] = renewed
+	return nil
+}
+
+// Refresh asks the server of a renewed binding for its tools. It does not take
+// one of the places of the calls.
+func (r *Runtime) Refresh(ctx context.Context, ordinal int) error {
+	if ctx == nil {
+		return ErrBridge
+	}
+	r.mu.Lock()
+	if r.closing || r.ctx.Err() != nil {
+		r.mu.Unlock()
+		return ErrBridge
+	}
+	r.enterLocked()
+	r.renewing++
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.renewing--
+		r.mu.Unlock()
+		r.release()
+	}()
+	_, err := r.describe(ctx, ordinal)
+	return err
+}
+
+// Lost receives when a call has lost its connection.
+func (r *Runtime) Lost() <-chan struct{} { return r.lost }
+
+// releaseLaunch closes the launch of a closed binding once.
+func (r *Runtime) releaseLaunch(ctx context.Context, s *slot) error {
+	r.mu.Lock()
+	closeLaunch := s.closeLaunch
+	r.mu.Unlock()
+	if closeLaunch == nil {
+		return nil
+	}
+	if closeLaunch(ctx) != nil {
+		return ErrBridge
+	}
+	r.mu.Lock()
+	s.closeLaunch = nil
+	r.mu.Unlock()
+	return nil
+}
+
+// loseBinding ends a connection that may be opened again.
+func (r *Runtime) loseBinding(s *slot) {
+	s.markUnreached()
+	r.failBinding(s)
 }
 
 func (s *slot) markUnreached() {
@@ -408,8 +515,8 @@ func (s *slot) markUnreached() {
 	s.mu.Unlock()
 }
 
-// Unreached reports a binding whose server did not answer for its tools; it
-// gives none until it is attached again.
+// Unreached reports a binding whose server gave no tools or lost a call; it
+// answers nothing until it is renewed.
 func (r *Runtime) Unreached(ordinal int) bool {
 	s, ok := r.slotAt(ordinal)
 	if !ok {
@@ -422,14 +529,18 @@ func (r *Runtime) Unreached(ordinal int) bool {
 
 // Detach closes a binding for the rest of the session.
 func (r *Runtime) Detach(ctx context.Context, ordinal int) error {
-	s, ok := r.slotAt(ordinal)
-	if !ok {
+	r.mu.Lock()
+	if ordinal < 0 || ordinal >= len(r.slots) {
+		r.mu.Unlock()
 		return ErrBridge
 	}
-	r.mu.Lock()
-	s.detached = true
+	s := r.slots[ordinal]
+	s.detached = true // Renew does not replace it from here on
 	r.mu.Unlock()
-	return r.CloseBinding(ctx, ordinal)
+	if err := r.CloseBinding(ctx, ordinal); err != nil {
+		return err
+	}
+	return r.releaseLaunch(ctx, s)
 }
 
 // AddOutput masks more values in every later answer.
