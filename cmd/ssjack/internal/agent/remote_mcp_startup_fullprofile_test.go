@@ -83,8 +83,10 @@ func remoteMCPConnectedStartupPTY(t *testing.T, parent context.Context, scenario
 			return
 		}
 		wantCalls := int32(2)
-		if scenario == "connected-active-cancel" || scenario == "connected-bypass" {
+		if scenario == "connected-active-cancel" {
 			wantCalls = 3
+		} else if scenario == "connected-bypass" {
+			wantCalls = 4 // with the one after the renewal
 		}
 		if fixture.connected.calls.Load() != wantCalls {
 			t.Fatal("connected fixture call count showed replay or missing call")

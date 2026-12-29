@@ -326,7 +326,14 @@ could change control semantics; this is a bounded refusal, not a generic DLP
 layer. SDK transport and error bodies stay behind fixed diagnostics
 (`remote MCP tool call failed` and similar). Failed or timed-out calls are
 never automatically replayed; an explicit later model call is a new bounded
-request.
+request. The answer to a failed call says that it may have taken effect.
+
+A failed call ends the connection to a server that is not mcp-jack. The keeper
+then opens a new one in the same place (`Runtime.Renew`): the ordinal, the local
+channel and the tool names stay, the old connection is closed first, and a new
+capability is minted from the current database entry. A call made meanwhile is
+answered as not sent. A connection whose server gives no tools at the start is
+opened again the same way. A connection the owner detached is never renewed.
 
 Shutdown order: keeper disconnect (handler-context supervision) or harness exit
 cancels and joins SDK sessions first, then the launch close callback joins the
@@ -335,7 +342,8 @@ runs (capture, service, owner). Incomplete cleanup retains
 state and reports the fixed failure; no grant is reissued. Of the failures,
 unfinished joins and launch-callback failures are retryable with a later
 Close using a fresh context, while terminal slot cleanup errors are retained
-and every later Close reports the fixed failure
+and every later Close reports the fixed failure; the close error of a connection
+that was renewed since then does not count
 (`internal/mcpbridge/internal/supervisor/lifecycle.go` `cleanupWorker`/`cleanupAttemptRun`).
 
 The runtime's output guard combines per-binding local channel-bootstrap

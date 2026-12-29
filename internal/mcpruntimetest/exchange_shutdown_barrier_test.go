@@ -278,8 +278,8 @@ func TestGenuinePeerProtocolErrorKeepsLaunchWithheldThroughWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	callReply, _ := rt.Handle(ctx, wire.Request{Operation: mcpbridge.OpCall, Data: data})
-	if callReply.OK {
-		t.Fatal("tools/call must not be OK after a peer protocol refusal")
+	if !failedAnswer(callReply, "it may have taken effect") || strings.Contains(callReply.Data, "peer refused") {
+		t.Fatalf("tools/call must fail in fixed words after a peer protocol refusal: %+v", callReply)
 	}
 	closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

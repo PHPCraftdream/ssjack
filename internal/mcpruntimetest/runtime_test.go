@@ -84,6 +84,13 @@ func TestCallMasksUpstreamOutputAndRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+// failedAnswer reports a tool error of ssjack's own words that contain text.
+func failedAnswer(answer wire.Reply, text string) bool {
+	var output mcpbridge.CallOutput
+	return answer.OK && wire.Decode(answer.Data, &output) == nil &&
+		strings.Contains(output.Result, `"isError":true`) && strings.Contains(output.Result, text)
+}
+
 func TestCallFailurePoisonsBindingWithoutReplay(t *testing.T) {
 	ctx := testContext(t)
 	calls := &atomic.Int32{}
@@ -105,14 +112,14 @@ func TestCallFailurePoisonsBindingWithoutReplay(t *testing.T) {
 	cancel()
 	select {
 	case first := <-firstResult:
-		if first.OK || first.Error != "remote MCP tool call failed" || calls.Load() != 1 {
+		if !failedAnswer(first, "it may have taken effect") || calls.Load() != 1 {
 			t.Fatalf("first call did not produce one fixed failure: %+v calls=%d", first, calls.Load())
 		}
 	case <-time.After(failAfter):
 		t.Fatal("canceled call did not return")
 	}
 	second := reply(t, f, ctx, mcpbridge.OpCall, mcpbridge.CallInput{Ordinal: 0, Tool: tool})
-	if second.OK || second.Error != "remote MCP inventory is unavailable" || calls.Load() != 1 {
+	if !failedAnswer(second, "this call was not sent") || calls.Load() != 1 {
 		t.Fatalf("poisoned binding was not refused without replay: %+v calls=%d", second, calls.Load())
 	}
 	if err := f.closeWithin(failAfter); err != nil {

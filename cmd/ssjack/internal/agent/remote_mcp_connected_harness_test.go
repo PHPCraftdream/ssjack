@@ -196,6 +196,7 @@ func TestNativeRemoteMCPConnectedHarness(t *testing.T) {
 		remoteMCPConnectedCall(t, ctx, session, fail, true, scenario == "connected-bypass", "")
 		if scenario == "connected-bypass" {
 			remoteMCPConnectedRPCFailure(t, ctx, session, fail)
+			remoteMCPConnectedRecovery(t, ctx, session, echo)
 		}
 		missing, callErr := session.CallTool(ctx, &mcp.CallToolParams{Name: prefix + "not_selected", Arguments: map[string]any{}})
 		if callErr == nil || missing != nil {
@@ -426,8 +427,32 @@ func remoteMCPConnectedRPCFailure(t *testing.T, ctx context.Context, session *mc
 		t.Fatal("private RPC failure did not become a fixed tool result")
 	}
 	text, ok := result.Content[0].(*mcp.TextContent)
-	if !ok || text.Text != "remote MCP tool call failed" {
+	if !ok || text.Text != "the call failed or no answer arrived: it may have taken effect, so check the state before you repeat it; the connection is being opened again" {
 		t.Fatal("private RPC failure text was not fixed under bypass")
+	}
+}
+
+// remoteMCPConnectedRecovery: the server is usable again in the same session;
+// until then every call is answered as not sent.
+func remoteMCPConnectedRecovery(t *testing.T, ctx context.Context, session *mcp.ClientSession, name string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: map[string]any{}})
+		if err != nil || result == nil || len(result.Content) != 1 {
+			t.Fatal("call after a failure gave no result")
+		}
+		if !result.IsError {
+			return
+		}
+		text, ok := result.Content[0].(*mcp.TextContent)
+		if !ok || !strings.Contains(text.Text, "this call was not sent") {
+			t.Fatal("call without a connection did not say that it was not sent")
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the connection was not opened again")
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 
