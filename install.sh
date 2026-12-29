@@ -126,6 +126,13 @@ backup_is_unused() {
     fi
 }
 
+show_path_hint() {
+    case ":$PATH:" in
+        *":$install_dir:"*) ;;
+        *) printf 'Add this directory to PATH before using ssjack by name: %s\n' "$install_dir" ;;
+    esac
+}
+
 remove_inactive_backups() {
     for previous in "$install_dir"/ssjack.previous-*; do
         [ -f "$previous" ] && [ ! -L "$previous" ] || continue
@@ -150,7 +157,12 @@ if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then
     fail 'The installed executable must be a regular file, not a symlink.'
 fi
 lock="$install_dir/.ssjack-install.lock"
-mkdir "$lock" 2>/dev/null || fail 'Installer lock exists; confirm no installer is active before removing a stale lock.'
+if ! mkdir "$lock" 2>/dev/null; then
+    if [ -e "$lock" ] || [ -L "$lock" ]; then
+        fail 'Installer lock exists; confirm no installer is active before removing a stale lock.'
+    fi
+    fail "You may not write to $install_dir. Run the installer as a user who may, or choose another directory with --install-dir."
+fi
 stage=''
 backup=''
 failed=''
@@ -215,10 +227,12 @@ fi
 chmod 0755 "$stage/$asset"
 probe "$stage/$asset" || fail 'The verified download failed the ssjack --help check.'
 [ "$(hash_file "$stage/$asset")" = "$expected" ] || fail 'Candidate changed during verification.'
-if [ -f "$target" ] && [ "$(hash_file "$target")" = "$expected" ]; then
+# A copy with the right bytes that does not start is replaced like an old one.
+if [ -f "$target" ] && [ "$(hash_file "$target")" = "$expected" ] && [ -x "$target" ] && probe "$target"; then
     committed=true
     remove_inactive_backups
     printf 'Already installed: %s (%s)\n' "$target" "$version"
+    show_path_hint
     exit 0
 fi
 stamp="$(date -u +%Y%m%dT%H%M%SZ)-${stage##*.}"
@@ -238,7 +252,4 @@ printf 'Installed: %s\nVersion: %s\nSHA256: %s\n' "$target" "$version" "$expecte
 if $old_moved; then printf 'Previous executable renamed: %s\n' "$backup"; fi
 remove_inactive_backups
 printf 'No process was stopped. Restart ssjack to use the installed executable.\n'
-case ":$PATH:" in
-    *":$install_dir:"*) ;;
-    *) printf 'Add this directory to PATH before using ssjack by name: %s\n' "$install_dir" ;;
-esac
+show_path_hint

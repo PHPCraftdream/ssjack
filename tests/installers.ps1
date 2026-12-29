@@ -152,6 +152,43 @@ try {
         Assert ((Hash (Join-Path $directory 'ssjack.exe')) -eq (Hash $Fixture)) "Installation did not proceed: $($case.Name)"
     }
 
+    # Add-UserPath alone, on a key of its own: the user's PATH is not touched.
+    $tree = [Management.Automation.Language.Parser]::ParseFile($installer, [ref]$null, [ref]$null)
+    foreach ($name in @('Test-SameDirectory', 'Add-UserPath')) {
+        $definition = $tree.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
+        Assert ($null -ne $definition) "The installer has no function $name."
+        . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    $testKey = 'Software\ssjack-installer-test-' + [Guid]::NewGuid().ToString('N')
+    $sessionPath = $env:Path
+    $raw = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+    $added = Join-Path $env:LOCALAPPDATA 'Programs\ssjack\bin'
+    try {
+        foreach ($case in @(
+                @{ Before = '%SystemRoot%\System32;C:\tools;'; Kind = 'ExpandString'; After = "%SystemRoot%\System32;C:\tools;$added" },
+                @{ Before = 'C:\plain'; Kind = 'String'; After = "C:\plain;$added" },
+                @{ Before = "C:\tools;$added\"; Kind = 'ExpandString'; After = "C:\tools;$added\" },
+                @{ Before = '%LOCALAPPDATA%\Programs\ssjack\bin;C:\tools'; Kind = 'ExpandString'; After = '%LOCALAPPDATA%\Programs\ssjack\bin;C:\tools' },
+                @{ Before = $null; Kind = 'ExpandString'; After = $added })) {
+            $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($testKey)
+            try {
+                if ($null -ne $case.Before) { $key.SetValue('Path', $case.Before, [Microsoft.Win32.RegistryValueKind]$case.Kind) }
+                foreach ($attempt in 1..2) {
+                    Add-UserPath $added $testKey
+                    Assert (([string]$key.GetValue('Path', '', $raw)) -ceq $case.After) "PATH after attempt ${attempt}: $($key.GetValue('Path', '', $raw))"
+                    Assert ([string]$key.GetValueKind('Path') -eq $case.Kind) "The type of PATH changed: $($case.Before)"
+                }
+                Assert (@($env:Path -split ';') -contains $added) 'The PATH of this session has no installation directory.'
+            } finally {
+                $key.Close()
+                [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($testKey)
+            }
+            $env:Path = $sessionPath
+        }
+    } finally {
+        $env:Path = $sessionPath
+    }
+
     $localRequests = $fixtureState.Requests
     & (Join-Path $PSScriptRoot 'installers-local.ps1') -Installer $installer -Fixture $Fixture -Directory $temporary
     Assert ($fixtureState.Requests -eq $localRequests) 'Local candidate tests made network requests.'

@@ -107,9 +107,14 @@ jobs:
           pattern: ssjack-*
           merge-multiple: true
           path: assets
+      - name: Write the tag into the release notes
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir notes
+          python3 source/scripts/ci/workflows/release_notes.py source/RELEASE-NOTES.md notes/RELEASE-NOTES.md "$TAG"
       - name: Verify asset set, add the installers and generate checksums
         run: |
-          test -s source/RELEASE-NOTES.md
           cd assets
           for asset in ssjack_linux_amd64 ssjack_linux_arm64 ssjack_darwin_amd64 ssjack_darwin_arm64 ssjack_windows_amd64.exe ssjack_windows_arm64.exe; do
             test -f "$asset"
@@ -127,21 +132,28 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-notes
-          path: source/RELEASE-NOTES.md
+          path: notes/RELEASE-NOTES.md
           if-no-files-found: error
           retention-days: 7
 
   install:
-    name: Install the release files (${{ matrix.os }})
+    name: Install the release files (${{ matrix.os }}, ${{ matrix.target }})
     needs: [validate, bundle]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15, windows-2025, windows-11-arm]
+        include:
+          - {os: ubuntu-24.04, target: linux/amd64}
+          - {os: ubuntu-24.04-arm, target: linux/arm64}
+          - {os: macos-15-intel, target: darwin/amd64}
+          - {os: macos-15, target: darwin/arm64}
+          - {os: windows-2025, target: windows/amd64}
+          - {os: windows-11-arm, target: windows/arm64}
     env:
       TAG: ${{ inputs.tag }}
       SOURCE_SHA: ${{ needs.validate.outputs.sha }}
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -153,15 +165,15 @@ jobs:
           path: release-assets
       - name: Install on Linux or macOS
         if: runner.os != 'Windows'
-        run: bash tests/installers-release.sh release-assets "$TAG" "$SOURCE_SHA"
+        run: bash tests/installers-release.sh release-assets "$TAG" "$SOURCE_SHA" "$TARGET"
       - name: Install with Windows PowerShell
         if: runner.os == 'Windows'
         shell: powershell
-        run: .\tests\installers-release.ps1 -Assets release-assets -Tag $env:TAG -Commit $env:SOURCE_SHA
+        run: .\tests\installers-release.ps1 -Assets release-assets -Tag $env:TAG -Commit $env:SOURCE_SHA -Target $env:TARGET
       - name: Install with PowerShell Core
         if: runner.os == 'Windows'
         shell: pwsh
-        run: .\tests\installers-release.ps1 -Assets release-assets -Tag $env:TAG -Commit $env:SOURCE_SHA
+        run: .\tests\installers-release.ps1 -Assets release-assets -Tag $env:TAG -Commit $env:SOURCE_SHA -Target $env:TARGET
 
   attest:
     if: ${{ inputs.publish }}

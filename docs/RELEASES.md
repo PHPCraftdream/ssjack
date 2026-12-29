@@ -37,11 +37,11 @@ Select an explicit existing release with `--version <tag>` on Unix or `-Version 
 1. Validate the tag name and resolve the dispatched ref once to a commit SHA. Every later job, including the reusable CI call, checks out that SHA.
 2. Run the reusable CI workflow against that commit: formatting, native CLI build/help, platform tests, Linux race detection, and the vulnerability scan.
 3. Cross-build all six executables in GitHub runners with `CGO_ENABLED=0` and without a restored Go cache.
-4. Verify the exact asset set, add the installers and generate `SHA256SUMS`.
+4. Verify the exact asset set, add the installers and generate `SHA256SUMS`. Write the tag into the commands of [RELEASE-NOTES.md](../RELEASE-NOTES.md), so that they install this release and not the latest stable one.
 5. Retain the build as GitHub Actions artifacts for seven days.
-6. Install these files with the real installers on Linux, macOS and Windows, on amd64 and arm64, and compare the build identity. Only the download is replaced by a local folder.
+6. Install these files with the real installers on Linux, macOS and Windows, on amd64 and arm64, and compare the version, the commit, the system and processor, and the complete licence text. Only the download is replaced by a local folder.
 7. Only when explicitly selected, create a GitHub artifact attestation for all release files.
-8. Confirm the tag (annotated or lightweight) still points to the resolved commit, then publish a new GitHub Release with the text of [RELEASE-NOTES.md](../RELEASE-NOTES.md) using `--verify-tag`. Existing releases are not overwritten. Hyphenated versions are marked prerelease.
+8. Confirm the tag (annotated or lightweight) still points to the resolved commit, then publish a new GitHub Release with these notes using `--verify-tag`. Existing releases are not overwritten. Hyphenated versions are marked prerelease.
 
 Publication must be dispatched on the tag itself, so that the attestation records the released tag and commit:
 

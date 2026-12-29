@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$Assets,
     [Parameter(Mandatory = $true)][string]$Tag,
-    [Parameter(Mandatory = $true)][string]$Commit
+    [Parameter(Mandatory = $true)][string]$Commit,
+    [Parameter(Mandatory = $true)][string]$Target
 )
 
 Set-StrictMode -Version Latest
@@ -48,6 +49,11 @@ try {
         $expected, $name = $line -split '\s+\*?', 2
         if ((Get-FileHash -LiteralPath (Join-Path $Assets $name) -Algorithm SHA256).Hash -ne $expected) { throw "Wrong checksum: $name" }
     }
+    $root = Split-Path -Parent $PSScriptRoot
+    $licenses = "ssjack`nLicense expression: MIT OR Apache-2.0`nChoose either project license; third-party terms remain applicable.`n`n" +
+        [IO.File]::ReadAllText((Join-Path $root 'LICENSE-MIT')) + "`n" +
+        [IO.File]::ReadAllText((Join-Path $root 'LICENSE-APACHE')) + "`n" +
+        [IO.File]::ReadAllText((Join-Path $root 'THIRD_PARTY_NOTICES.md'))
     $installer = Join-Path $Assets 'install.ps1'
     $latest = Join-Path $temporary 'latest'
     $tagged = Join-Path $temporary 'tagged'
@@ -56,11 +62,15 @@ try {
     foreach ($directory in @($latest, $tagged)) {
         $installed = Join-Path $directory 'ssjack.exe'
         $identity = (& $installed --version) -join "`n"
-        if ($LASTEXITCODE -ne 0 -or -not $identity.StartsWith("ssjack $Tag (commit $Commit; ", [StringComparison]::Ordinal)) {
+        if ($LASTEXITCODE -ne 0 -or -not $identity.StartsWith("ssjack $Tag (commit $Commit; $Target; ", [StringComparison]::Ordinal)) {
             throw "Wrong build identity: $identity"
         }
         Write-Host $identity
-        if (((& $installed --licenses) -join "`n") -notlike '*MIT*') { throw 'The licence notices are missing.' }
+        # Through a file: PowerShell decodes and splits what a program prints.
+        $printed = Join-Path $temporary 'licenses.txt'
+        $process = Start-Process -FilePath $installed -ArgumentList '--licenses' -NoNewWindow -Wait -PassThru -RedirectStandardOutput $printed
+        if ($process.ExitCode -ne 0) { throw "--licenses ended with code $($process.ExitCode)." }
+        if ([IO.File]::ReadAllText($printed) -cne $licenses) { throw 'The licence text differs from the source.' }
     }
     Write-Host 'The release files install and start on this computer.'
 } finally {

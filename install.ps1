@@ -144,24 +144,38 @@ function Show-SharedWriteWarning([string]$Directory) {
     }
 }
 
-function Add-UserPath([string]$Directory) {
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $entries = @()
-    if ($userPath) { $entries = @($userPath -split ';') }
-    $found = $false
-    foreach ($entry in $entries) {
-        if ([string]::Equals($entry.TrimEnd('\', '/'), $Directory.TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase)) {
-            $found = $true
+function Test-SameDirectory([string]$Entry, [string]$Directory) {
+    return [string]::Equals($Entry.Trim().TrimEnd('\', '/'), $Directory.TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase)
+}
+
+# The value is read and written raw: its registry type and entries such as
+# %SystemRoot%\System32 stay as they are. Tests pass another key.
+function Add-UserPath([string]$Directory, [string]$RegistryKey = 'Environment') {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($RegistryKey)
+    try {
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        $raw = ''
+        if (@($key.GetValueNames()) -contains 'Path') {
+            $kind = $key.GetValueKind('Path')
+            $raw = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
         }
+        $found = @($raw -split ';' | Where-Object { Test-SameDirectory ([Environment]::ExpandEnvironmentVariables($_)) $Directory }).Count -gt 0
+        if (-not $found) {
+            $updated = $Directory
+            if ($raw) { $updated = $raw.TrimEnd(';') + ';' + $Directory }
+            $key.SetValue('Path', $updated, $kind)
+        }
+    } finally {
+        $key.Close()
     }
-    if (-not $found) {
-        $updated = $Directory
-        if ($userPath) { $updated = $userPath.TrimEnd(';') + ';' + $Directory }
-        [Environment]::SetEnvironmentVariable('Path', $updated, 'User')
+    if (-not $found -and $RegistryKey -eq 'Environment') {
+        # Changing a user variable tells running programs, so new terminals see the PATH.
+        [Environment]::SetEnvironmentVariable('SSJACK_INSTALL_REFRESH', '1', 'User')
+        [Environment]::SetEnvironmentVariable('SSJACK_INSTALL_REFRESH', $null, 'User')
     }
-    $current = @($env:Path -split ';')
-    if (-not ($current | Where-Object { [string]::Equals($_.TrimEnd('\', '/'), $Directory.TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase) })) {
+    if (@($env:Path -split ';' | Where-Object { Test-SameDirectory $_ $Directory }).Count -eq 0) {
         $env:Path = $Directory + ';' + $env:Path
+        Write-Host 'Open a new terminal to use ssjack by name.'
     }
 }
 

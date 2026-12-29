@@ -83,6 +83,28 @@ install "$fresh"
 [[ "$(find "$fresh" -name 'ssjack.previous-*' | wc -l | tr -d ' ')" == 0 ]]
 [[ ! -e "$fresh/.ssjack-install.lock" ]]
 
+# The same bytes without the right to run are replaced, not called installed.
+chmod 0644 "$fresh/ssjack"
+output="$(install "$fresh")"
+[[ -x "$fresh/ssjack" && "$output" == *"Installed: $(cd "$fresh" && pwd -P)/ssjack"* && "$output" != *'Already installed'* ]]
+"$fresh/ssjack" --help >/dev/null
+# A repeated installation still tells what is missing from PATH.
+output="$(install "$fresh")"
+[[ "$output" == *'Already installed'* && "$output" == *'Add this directory to PATH'* ]]
+output="$(PATH="$(cd "$fresh" && pwd -P):$PATH" install "$fresh")"
+[[ "$output" == *'Already installed'* && "$output" != *'Add this directory to PATH'* ]]
+
+# A foreign lock and a directory closed to the user are different answers.
+mkdir "$temporary/locked" "$temporary/locked/.ssjack-install.lock" "$temporary/closed"
+if output="$(install "$temporary/locked" 2>&1)"; then printf 'A foreign lock was ignored.\n' >&2; exit 1; fi
+[[ "$output" == *'Installer lock exists'* && -d "$temporary/locked/.ssjack-install.lock" ]]
+if [[ "$("$SSJACK_REAL_ID" -u)" != 0 ]]; then
+    chmod 0555 "$temporary/closed"
+    if output="$(install "$temporary/closed" 2>&1)"; then printf 'A closed directory was accepted.\n' >&2; exit 1; fi
+    [[ "$output" == *'You may not write to'* && "$output" != *'lock exists'* ]]
+    chmod 0755 "$temporary/closed"
+fi
+
 update="$temporary/update"
 mkdir "$update"
 printf 'previous executable' > "$update/ssjack"

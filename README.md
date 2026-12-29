@@ -125,6 +125,7 @@ For a new installation, create the parent directory and initialize the directory
 database directly with verified server pins:
 
 ```sh
+mkdir .ssh    # if there is none yet
 ssjack vault init --generate-key
 ssjack --interactive
 ```
@@ -276,6 +277,7 @@ Linux and macOS:
 
 ```sh
 curl -fsSLO https://github.com/PHPCraftdream/ssjack/releases/latest/download/install.sh
+less install.sh    # read it before you run it
 sh install.sh
 ```
 
@@ -283,11 +285,13 @@ Windows, in PowerShell:
 
 ```powershell
 Invoke-WebRequest -UseBasicParsing https://github.com/PHPCraftdream/ssjack/releases/latest/download/install.ps1 -OutFile install.ps1
+Get-Content .\install.ps1    # read it before you run it
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Read the script before you run it. It downloads the binary for your system, checks its
-SHA-256 and needs no administrator rights; [the details](docs/INSTALL.md#install-a-release).
+The script downloads the binary for your system and checks its SHA-256. It needs no administrator
+rights, unless ssjack is already installed in a directory that only an administrator may change.
+Open a new terminal afterwards; [the details](docs/INSTALL.md#install-a-release).
 
 The repository root also includes build-and-install entry points for all supported OSes:
 

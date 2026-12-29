@@ -8,21 +8,40 @@ Linux and macOS:
 
 ```sh
 curl -fsSLO https://github.com/PHPCraftdream/ssjack/releases/latest/download/install.sh
+less install.sh    # read it before you run it
 sh install.sh
 ```
 
-The binary goes to `/usr/local/bin`. If you may not write there and it holds no `ssjack`, the installer uses `$HOME/.local/bin` instead and tells you when that directory is missing from PATH. `--install-dir DIRECTORY` selects another one, `--version TAG` another release.
+The binary goes to `/usr/local/bin`. If you may not write there and it holds no `ssjack`, the installer uses `$HOME/.local/bin` instead and tells you when that directory is missing from PATH. An `ssjack` that is already in `/usr/local/bin` is only updated there, so that no second copy hides it: without the right to write there the installer stops and says so. Then run it as a user who may, or remove the old copy. `--install-dir DIRECTORY` selects another one, `--version TAG` another release.
 
 Windows, in PowerShell:
 
 ```powershell
 Invoke-WebRequest -UseBasicParsing https://github.com/PHPCraftdream/ssjack/releases/latest/download/install.ps1 -OutFile install.ps1
+Get-Content .\install.ps1    # read it before you run it
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-The binary goes to `%LOCALAPPDATA%\Programs\ssjack\bin`, which is added to your PATH; open a new terminal afterwards. `-ExecutionPolicy Bypass` applies to this one process only: Windows refuses script files by default. `-InstallDir`, `-Version` and `-NoPathUpdate` change the defaults.
+The binary goes to `%LOCALAPPDATA%\Programs\ssjack\bin`, which is added to your PATH; other entries of the PATH stay as they are. Open a new terminal afterwards: the one you installed from does not see the change. `-ExecutionPolicy Bypass` applies to this one process only: Windows refuses script files by default. `-InstallDir`, `-Version` and `-NoPathUpdate` change the defaults.
 
-Running the same commands again updates ssjack. To remove it, delete the binary and, on Windows, its PATH entry; databases are never touched.
+Check the result in the new terminal:
+
+```sh
+ssjack --version
+```
+
+If an older version answers, another copy comes first in PATH: `command -v ssjack` on Linux and macOS, or `Get-Command ssjack` in PowerShell, shows which one.
+
+Running the same commands again updates ssjack; give the same directory if you chose one. Do not repeat `vault init` after an update.
+
+### Remove ssjack
+
+1. End every running ssjack session.
+2. Delete `ssjack` (`ssjack.exe` on Windows) from the installation directory.
+3. Delete what installers may have left beside it: `ssjack.previous-*`, `ssjack.failed-*`, and on Windows the empty file `.ssjack-install.lock`. The directory may hold other programs, so do not delete all of it.
+4. On Windows, remove the directory from the user variable `Path` (Settings, "Edit environment variables for your account"), unless other programs use it.
+
+Your databases stay. They are the `*.ssjack.ktav` files in your project folders; delete them only if you no longer need the keys in them.
 
 The binaries are not signed with an Apple or Microsoft certificate. A binary downloaded with a browser may therefore be blocked by Gatekeeper or SmartScreen; the installers are not affected. To check who built a file, see [below](#verifying-a-downloaded-release).
 
@@ -86,7 +105,7 @@ Release mode retains the existing HTTPS-only binary/manifest download and strict
 
 ## Verifying a downloaded release
 
-Releases carry a GitHub artifact attestation for every binary and for `SHA256SUMS`. With an authenticated [GitHub CLI](https://cli.github.com/), verify a downloaded asset before running or installing it:
+Releases carry a GitHub artifact attestation for every file: the binaries, both installers and `SHA256SUMS`. The installers check only the SHA-256 of the binary they download, against `SHA256SUMS` of the same release. With an authenticated [GitHub CLI](https://cli.github.com/), verify a downloaded asset before running or installing it:
 
 ```sh
 gh attestation verify ./ssjack_linux_amd64 \

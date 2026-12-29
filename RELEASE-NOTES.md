@@ -26,6 +26,7 @@ Linux and macOS:
 
 ```sh
 curl -fsSLO https://github.com/PHPCraftdream/ssjack/releases/latest/download/install.sh
+less install.sh    # read it before you run it
 sh install.sh
 ```
 
@@ -33,13 +34,16 @@ Windows, in PowerShell:
 
 ```powershell
 Invoke-WebRequest -UseBasicParsing https://github.com/PHPCraftdream/ssjack/releases/latest/download/install.ps1 -OutFile install.ps1
+Get-Content .\install.ps1    # read it before you run it
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Then create a database in your project folder:
+**Open a new terminal**: the one you installed from does not know the new command yet. On Linux and macOS, if the installer says that a directory is missing from PATH, add it first, for example with `export PATH="$HOME/.local/bin:$PATH"` in your shell profile. `ssjack --version` shows whether it works.
+
+Then create a database in your project folder. You need a login that exists on the server and the server's public key, checked in a way you trust:
 
 ```sh
-mkdir .ssh
+mkdir .ssh    # if there is none yet
 ssjack vault init --generate-key
 ssjack --interactive
 ```
@@ -47,6 +51,6 @@ ssjack --interactive
 ## Good to know
 
 - Binaries for Windows, Linux and macOS, each for amd64 and arm64. They are not signed with an Apple or Microsoft certificate.
-- Every file has a SHA-256 in `SHA256SUMS`, which the installers check, and a GitHub build attestation: [how to verify it](https://github.com/PHPCraftdream/ssjack/blob/main/docs/INSTALL.md#verifying-a-downloaded-release).
+- `SHA256SUMS` has the SHA-256 of every binary and of both installers. An installer checks the binary it downloads, not itself and not the attestation. Every file, `SHA256SUMS` included, also has a GitHub build attestation: [how to verify it](https://github.com/PHPCraftdream/ssjack/blob/main/docs/INSTALL.md#verifying-a-downloaded-release).
 - The output of SSH commands is shown to the agent as it is. A command that prints a secret in another form shows it.
 - If you lose the database password, nobody can recover the contents.

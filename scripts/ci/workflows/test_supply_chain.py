@@ -61,12 +61,20 @@ class ReleaseTests(unittest.TestCase):
 
     def test_nothing_is_published_before_it_was_installed_everywhere(self):
         install = job(self.release, "install")
-        for runner in ("ubuntu-24.04", "ubuntu-24.04-arm", "macos-15-intel", "macos-15", "windows-2025", "windows-11-arm"):
-            self.assertRegex(install, r"os: \[.*\b" + re.escape(runner) + r"[,\]]")
+        for runner, target in {
+            "ubuntu-24.04": "linux/amd64", "ubuntu-24.04-arm": "linux/arm64",
+            "macos-15-intel": "darwin/amd64", "macos-15": "darwin/arm64",
+            "windows-2025": "windows/amd64", "windows-11-arm": "windows/arm64",
+        }.items():
+            self.assertIn("- {os: " + runner + ", target: " + target + "}", install)
+        self.assertEqual(install.count('"$TARGET"') + install.count("-Target $env:TARGET"), 3)
         self.assertIn("needs: [bundle, install]", job(self.release, "attest"))
         for name in ("attest", "publish"):
             self.assertIn("if: ${{ inputs.publish }}", job(self.release, name))
-        self.assertIn("sha256sum install.* ssjack_*", job(self.release, "bundle"))
+        bundle = job(self.release, "bundle")
+        self.assertIn("sha256sum install.* ssjack_*", bundle)
+        self.assertIn('release_notes.py source/RELEASE-NOTES.md notes/RELEASE-NOTES.md "$TAG"', bundle)
+        self.assertIn("path: notes/RELEASE-NOTES.md", bundle)
 
     def test_release_build_restores_no_shared_cache(self):
         self.assertIn("cache: false", job(self.release, "build"))
