@@ -116,3 +116,39 @@ func TestUnionRefusesInvalidCapabilitiesAndWholeBoundOverflow(t *testing.T) {
 		t.Fatal("union truncated total-byte overflow with shared trie prefixes")
 	}
 }
+
+// A union that adds nothing gives back the larger side; a literal that is only
+// the beginning of another one is still added.
+func TestUnionOfContainedLiterals(t *testing.T) {
+	snapshot := func(values ...string) *Snapshot {
+		t.Helper()
+		patterns := make([][]byte, len(values))
+		for i, value := range values {
+			patterns[i] = []byte(value)
+		}
+		s, err := New(patterns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	all, some, none := snapshot("alpha", "alphabet", "beta"), snapshot("beta", "alpha"), snapshot()
+	for _, other := range []*Snapshot{all, some, none, snapshot("alphabet")} {
+		for _, pair := range [][2]*Snapshot{{all, other}, {other, all}} {
+			if union, err := Union(pair[0], pair[1]); err != nil || union != all {
+				t.Fatalf("union was built anew: %v", err)
+			}
+		}
+	}
+	for _, other := range []*Snapshot{snapshot("alph"), snapshot("alphabets"), snapshot("eta")} {
+		for _, pair := range [][2]*Snapshot{{all, other}, {other, all}} {
+			union, err := Union(pair[0], pair[1])
+			if err != nil || union == all || union == other || !union.contains(all) || !union.contains(other) {
+				t.Fatalf("union lost a literal: %v", err)
+			}
+		}
+	}
+	if _, err := Union(all, &Snapshot{}); err == nil {
+		t.Fatal("an invalid snapshot was accepted")
+	}
+}

@@ -91,7 +91,8 @@ func NewGuardedManager(parent context.Context, targets []string, runner Runner, 
 
 type capture struct {
 	mu    sync.Mutex
-	data  []byte
+	data  []byte // the last bytes; a ring from head on once it holds outputLimit
+	head  int
 	total int64
 	// wake is closed and cleared by the next write; it exists only while a
 	// waiting read has asked for it.
@@ -117,14 +118,16 @@ func (b *capture) Write(data []byte) (int, error) {
 		close(b.wake)
 		b.wake = nil
 	}
-	if n >= outputLimit {
-		b.data = append(b.data[:0], data[n-outputLimit:]...)
-	} else {
-		if excess := len(b.data) + n - outputLimit; excess > 0 {
-			copy(b.data, b.data[excess:])
-			b.data = b.data[:len(b.data)-excess]
-		}
-		b.data = append(b.data, data...)
+	data = data[max(0, n-outputLimit):]
+	if room := outputLimit - len(b.data); room > 0 {
+		fits := min(room, len(data))
+		b.data = append(b.data, data[:fits]...)
+		data = data[fits:]
+	}
+	for len(data) != 0 {
+		copied := copy(b.data[b.head:], data)
+		b.head = (b.head + copied) % outputLimit
+		data = data[copied:]
 	}
 	return n, nil
 }
@@ -142,7 +145,16 @@ func (b *capture) read(offset int64) ([]byte, int64, bool, error) {
 	}
 	index := int(offset - start)
 	end := min(index+chunkLimit, len(b.data))
-	return append([]byte{}, b.data[index:end]...), offset + int64(end-index), lost, nil
+	out := make([]byte, 0, end-index)
+	from := b.head + index
+	if from < len(b.data) {
+		out = append(out, b.data[from:min(from+end-index, len(b.data))]...)
+	}
+	if rest := end - index - len(out); rest > 0 {
+		from = (from + len(out)) % len(b.data)
+		out = append(out, b.data[from:from+rest]...)
+	}
+	return out, offset + int64(end-index), lost, nil
 }
 
 func (b *capture) more(offset int64) bool {

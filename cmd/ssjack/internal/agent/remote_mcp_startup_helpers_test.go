@@ -222,7 +222,7 @@ func remoteMCPHarnessMCPProbe(t *testing.T) {
 			for _, tool := range listing.Tools {
 				remote = remote || remoteMCPConnectedRemote(tool)
 			}
-			if remote || strings.Contains(stderr.String(), "Some remote MCP connections are unavailable for this session.") {
+			if remote || strings.Contains(stderr.String(), "Some remote MCP connections are unavailable; ssjack tries them again.") {
 				return "", true, nil
 			}
 			next, listErr := session.ListTools(ctx, nil)
