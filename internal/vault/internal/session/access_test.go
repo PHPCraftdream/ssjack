@@ -3,16 +3,16 @@ package session
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"golang.org/x/crypto/ssh"
 
 	"github.com/PHPCraftdream/ssjack/internal/mcpdirectory"
 	"github.com/PHPCraftdream/ssjack/internal/mcpgrant"
@@ -20,7 +20,9 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/approval"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/core"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/record"
+	"github.com/PHPCraftdream/ssjack/internal/vault/internal/store"
 	"github.com/PHPCraftdream/ssjack/internal/vault/internal/vaulttest"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestSessionMetadataOwnsCollectionsAndOmitsPrivateMaterial(t *testing.T) {
@@ -715,4 +717,30 @@ func TestSessionMetadataListsSortedApprovalsNotAliased(t *testing.T) {
 func approvalPath(t *testing.T, name string) string {
 	t.Helper()
 	return filepath.Join(t.TempDir(), name)
+}
+
+func TestSnapshotRetainedRemovesItsCopyWhenPruningFails(t *testing.T) {
+	path, ciphertext := filepath.Join(t.TempDir(), "vault.ssjack.ktav"), []byte("synthetic encrypted bytes")
+	if err := os.WriteFile(path, ciphertext, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := newSession(&Vault{}, func(context.Context, []byte) error { return nil }, func() {})
+	defer s.Discard()
+	s.savedCipher = sha256.Sum256(ciphertext)
+	refused := errors.New("synthetic removal failure")
+	created := ""
+	pruneRecovery = func(_, _, name string, keep int) error {
+		if _, err := os.Stat(name); err != nil || keep != 9 {
+			t.Fatalf("pruning ran before the snapshot or with another limit: %v, %d", err, keep)
+		}
+		created = name
+		return refused
+	}
+	defer func() { pruneRecovery = store.PruneRecovery }()
+	if err := s.SnapshotRetained(path, 10); !errors.Is(err, refused) {
+		t.Fatalf("snapshot error = %v", err)
+	}
+	if _, err := os.Stat(created); created == "" || !os.IsNotExist(err) {
+		t.Fatal("a refused change left its snapshot")
+	}
 }

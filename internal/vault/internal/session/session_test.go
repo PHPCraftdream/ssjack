@@ -269,32 +269,6 @@ func TestMCPJackBindingAddLaterAccountWithoutSecondBackup(t *testing.T) {
 	}
 }
 
-func TestSnapshotRetainedRemovesItsCopyWhenPruningFails(t *testing.T) {
-	path, ciphertext := filepath.Join(t.TempDir(), "vault.ssjack.ktav"), []byte("synthetic encrypted bytes")
-	if err := os.WriteFile(path, ciphertext, 0600); err != nil {
-		t.Fatal(err)
-	}
-	s := newSession(&Vault{}, func(context.Context, []byte) error { return nil }, func() {})
-	defer s.Discard()
-	s.savedCipher = sha256.Sum256(ciphertext)
-	refused := errors.New("synthetic removal failure")
-	created := ""
-	pruneRecovery = func(_, _, name string, keep int) error {
-		if _, err := os.Stat(name); err != nil || keep != 9 {
-			t.Fatalf("pruning ran before the snapshot or with another limit: %v, %d", err, keep)
-		}
-		created = name
-		return refused
-	}
-	defer func() { pruneRecovery = store.PruneRecovery }()
-	if err := s.SnapshotRetained(path, 10); !errors.Is(err, refused) {
-		t.Fatalf("snapshot error = %v", err)
-	}
-	if _, err := os.Stat(created); created == "" || !os.IsNotExist(err) {
-		t.Fatal("a refused change left its snapshot")
-	}
-}
-
 func syntheticJackBinding(remoteServer, sshServer string) mcpdirectory.JackBinding {
 	seed := bytes.Repeat([]byte{1}, ed25519.SeedSize)
 	serverKey := bytes.Repeat([]byte{2}, ed25519.PublicKeySize)

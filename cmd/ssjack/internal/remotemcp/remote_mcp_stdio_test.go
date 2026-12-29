@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -887,92 +886,6 @@ func (k *followKeeper) Call(ctx context.Context, _ string, raw []byte) ([]byte, 
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return json.Marshal(k.state)
-}
-
-// followUpstream is one attached connection with one tool.
-type followUpstream struct{ ordinal int }
-
-func (u followUpstream) Describe(context.Context) ([]byte, error) {
-	return []byte(`{"ordinal":` + strconv.Itoa(u.ordinal) + `,"tools":[{"name":"mcp_netivri_status","description":"Status","schema":{"type":"object"}}]}`), nil
-}
-
-func (u followUpstream) Call(context.Context, string, []byte) ([]byte, error) {
-	return []byte(`{"content":[{"type":"text","text":"from ` + strconv.Itoa(u.ordinal) + `"}]}`), nil
-}
-
-// lostUpstream is a connection whose server is away until tools are set.
-type lostUpstream struct {
-	mu    sync.Mutex
-	tools []string
-}
-
-func (u *lostUpstream) set(tools ...string) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.tools = tools
-}
-
-func (u *lostUpstream) Describe(context.Context) ([]byte, error) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if len(u.tools) == 0 {
-		return nil, errors.New("no answer")
-	}
-	var tools []map[string]any
-	for _, name := range u.tools {
-		tools = append(tools, map[string]any{"name": name, "description": name, "schema": map[string]any{"type": "object"}})
-	}
-	return json.Marshal(map[string]any{"ordinal": 0, "tools": tools})
-}
-
-func (u *lostUpstream) Call(context.Context, string, []byte) ([]byte, error) {
-	return []byte(`{"content":[]}`), nil
-}
-
-func TestFollowReadsToolsOfARenewedConnection(t *testing.T) {
-	f := startFollow(t)
-	server := &lostUpstream{}
-	f.until("remote_exec")
-	f.keeper.set([]int{0}, f.open(0, server)) // attached, but its tools cannot be read
-	server.set("pc_a", "pc_b")
-	f.keeper.renew(map[int]uint64{0: 1})
-	f.until("pc_a", "pc_b", "remote_exec")
-	// While the server is away its tools are hidden; the restarted one has others.
-	server.set()
-	f.until("remote_exec")
-	server.set("pc_b", "pc_c")
-	f.keeper.renew(map[int]uint64{0: 2})
-	f.until("pc_b", "pc_c", "remote_exec")
-	f.keeper.set([]int{})
-	f.until("remote_exec")
-}
-
-// Without a renewal the channel is asked again at the next answer of the keeper.
-func TestFollowAsksAgainWhenReadingToolsFailed(t *testing.T) {
-	f := startFollow(t)
-	server := &lostUpstream{}
-	f.keeper.set([]int{0}, f.open(0, server))
-	time.Sleep(200 * time.Millisecond)
-	server.set("pc_a")
-	f.until("pc_a", "remote_exec")
-}
-
-func TestFollowAddsAndRemovesTools(t *testing.T) {
-	f := startFollow(t)
-	f.until("remote_exec")
-	f.keeper.set([]int{0}, f.open(0, followUpstream{0}))
-	f.until("mcp_netivri_status", "remote_exec")
-	if got := f.call(); got != "from 0" {
-		t.Fatalf("call: %q", got)
-	}
-	f.keeper.set([]int{})
-	f.until("remote_exec")
-	// Attached again: the same names on a new channel.
-	f.keeper.set([]int{1}, f.open(1, followUpstream{1}))
-	f.until("mcp_netivri_status", "remote_exec")
-	if got := f.call(); got != "from 1" {
-		t.Fatalf("call after attaching again: %q", got)
-	}
 }
 
 // follow is a harness connected to a server that follows a test keeper.

@@ -834,3 +834,39 @@ func remoteMCPDeterministicSSHKeyPEM(private ed25519.PrivateKey, comment string)
 func remoteMCPConnectedScenario(scenario string) bool {
 	return scenario == "connected-basic" || scenario == "connected-bypass" || scenario == "connected-active-cancel" || scenario == "connected-cancel" || scenario == "connected-empty" || scenario == "connected-no-ssh"
 }
+
+func remoteMCPConnectedRPCFailure(t *testing.T, ctx context.Context, session *mcp.ClientSession, name string) {
+	t.Helper()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: map[string]any{"rpc": true}})
+	if err != nil || result == nil || !result.IsError || result.StructuredContent != nil || len(result.Content) != 1 {
+		t.Fatal("private RPC failure did not become a fixed tool result")
+	}
+	text, ok := result.Content[0].(*mcp.TextContent)
+	if !ok || text.Text != "the call failed or no answer arrived: it may have taken effect, so check the state before you repeat it; the connection is being opened again" {
+		t.Fatal("private RPC failure text was not fixed under bypass")
+	}
+}
+
+// remoteMCPConnectedRecovery: the server is usable again in the same session;
+// until then every call is answered as not sent.
+func remoteMCPConnectedRecovery(t *testing.T, ctx context.Context, session *mcp.ClientSession, name string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: map[string]any{}})
+		if err != nil || result == nil || len(result.Content) != 1 {
+			t.Fatal("call after a failure gave no result")
+		}
+		if !result.IsError {
+			return
+		}
+		text, ok := result.Content[0].(*mcp.TextContent)
+		if !ok || !strings.Contains(text.Text, "this call was not sent") {
+			t.Fatal("call without a connection did not say that it was not sent")
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the connection was not opened again")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
