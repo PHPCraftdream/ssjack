@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/PHPCraftdream/ssjack/internal/keyfile"
@@ -39,7 +38,24 @@ func ReadEncoded(path string) ([]byte, error) {
 	return data, nil
 }
 
-func writeAndClose(file *os.File, data []byte) error {
+type stageFile interface {
+	io.WriteCloser
+	Sync() error
+	Name() string
+}
+
+// These are replaced by tests to fail at each step.
+var (
+	openStage = func(path string) (stageFile, error) {
+		return os.CreateTemp(filepath.Dir(path), ".ssjack-vault-*")
+	}
+	openNew = func(path string) (stageFile, error) {
+		return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	}
+	publishNew = ownerpublication.Create
+)
+
+func writeAndClose(file stageFile, data []byte) error {
 	n, err := file.Write(data)
 	if err == nil && n != len(data) {
 		err = io.ErrShortWrite
@@ -69,14 +85,7 @@ func commitFile(path string, encoded []byte, expected *[sha256.Size]byte) error 
 		return err
 	}
 	if expected == nil {
-		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return err
-		}
-		if err := writeAndClose(file, encoded); err != nil {
-			return fmt.Errorf("new vault may be incomplete: %w", err)
-		}
-		return nil
+		return createFile(path, encoded)
 	}
 	current, err := ReadEncoded(path)
 	if err != nil {
@@ -85,7 +94,7 @@ func commitFile(path string, encoded []byte, expected *[sha256.Size]byte) error 
 	if sha256.Sum256(current) != *expected {
 		return errors.New("vault changed since it was read; refusing to overwrite newer credentials")
 	}
-	stage, err := os.CreateTemp(filepath.Dir(path), ".ssjack-vault-*")
+	stage, err := openStage(path)
 	if err != nil {
 		return err
 	}
@@ -99,6 +108,40 @@ func commitFile(path string, encoded []byte, expected *[sha256.Size]byte) error 
 	}
 	return ownerpublication.Replace(stage.Name(), path)
 }
+
+// createFile publishes a new file complete or not at all and never replaces one.
+func createFile(path string, encoded []byte) error {
+	if _, err := os.Lstat(path); err == nil {
+		return &os.PathError{Op: "create", Path: path, Err: os.ErrExist}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	stage, err := openStage(path)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(stage.Name())
+	if err := writeAndClose(stage, encoded); err != nil {
+		return fmt.Errorf("new vault was not created: %w", err)
+	}
+	err = publishNew(stage.Name(), path)
+	if !errors.Is(err, ownerpublication.ErrCreateUnsupported) {
+		return err
+	}
+	// No atomic rename here: write under the final name, remove it on failure.
+	file, err := openNew(path)
+	if err != nil {
+		return err
+	}
+	if err := writeAndClose(file, encoded); err != nil {
+		if removeErr := os.Remove(path); removeErr != nil {
+			return fmt.Errorf("new vault is incomplete and could not be removed: %w", errors.Join(err, removeErr))
+		}
+		return fmt.Errorf("new vault was not created: %w", err)
+	}
+	return nil
+}
+
 func RecoveryPath(path, label string) (string, error) {
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil || random == ([16]byte{}) {
@@ -107,44 +150,30 @@ func RecoveryPath(path, label string) (string, error) {
 	return fmt.Sprintf("%s.%s-%s-%s.ssjack.ktav", path, label, time.Now().UTC().Format("20060102T150405Z"), hex.EncodeToString(random[:])), nil
 }
 
-// PruneRecovery removes oldest recovery files, keeping the newest keep.
-func PruneRecovery(path, label string, keep int) error {
-	if keep < 0 {
-		keep = 0
-	}
-	dir := filepath.Dir(path)
-	entries, err := os.ReadDir(dir)
+// PruneRecovery removes the oldest automatic copies with this label, keeping
+// created and the newest keep others. Files under any other name are not touched.
+func PruneRecovery(path, label, created string, keep int) error {
+	listed, err := ListCopies(path)
 	if err != nil {
 		return err
 	}
-	prefix, suffix := filepath.Base(path)+"."+label+"-", ".ssjack.ktav"
-	type snapshot struct {
-		name string
-		mod  time.Time
-	}
-	var files []snapshot
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
-			continue
+	var copies []Copy
+	for _, c := range listed {
+		if c.Label == label && filepath.Base(c.Path) != filepath.Base(created) {
+			copies = append(copies, c)
 		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		files = append(files, snapshot{name, info.ModTime()})
 	}
-	if len(files) <= keep {
+	if len(copies) <= max(keep, 0) {
 		return nil
 	}
-	sort.Slice(files, func(i, j int) bool {
-		if !files[i].mod.Equal(files[j].mod) {
-			return files[i].mod.Before(files[j].mod)
+	sort.Slice(copies, func(i, j int) bool {
+		if left, right := copies[i].info.ModTime(), copies[j].info.ModTime(); !left.Equal(right) {
+			return left.Before(right)
 		}
-		return files[i].name < files[j].name
+		return copies[i].Path < copies[j].Path
 	})
-	for _, file := range files[:len(files)-keep] {
-		if err := os.Remove(filepath.Join(dir, file.name)); err != nil {
+	for _, c := range copies[:len(copies)-max(keep, 0)] {
+		if err := RemoveCopy(c); err != nil {
 			return err
 		}
 	}

@@ -17,6 +17,8 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/vault"
 )
 
+const approvalSnapshotLabel = "approval-snapshot"
+
 func setVerifier(t *testing.T, m *Manager, hash string, verifyErr error) {
 	t.Helper()
 	if err := m.SetDescriptorVerifier(func(string) (string, error) { return hash, verifyErr }); err != nil {
@@ -64,7 +66,7 @@ func makeStandins(t *testing.T, vaultPath string, n int, stamp func(i int) time.
 	t.Helper()
 	names := make([]string, n)
 	for i := range names {
-		names[i] = fmt.Sprintf("%s.%s-%02d-standin.ssjack.ktav", filepath.Base(vaultPath), approvalSnapshotLabel, i)
+		names[i] = fmt.Sprintf("%s.%s-20200101T000000Z-%032x.ssjack.ktav", filepath.Base(vaultPath), approvalSnapshotLabel, i)
 		file := filepath.Join(filepath.Dir(vaultPath), names[i])
 		if err := os.WriteFile(file, []byte("stand-in"), 0600); err != nil {
 			t.Fatal(err)
@@ -253,7 +255,7 @@ func TestApprovalSnapshotRetentionBound(t *testing.T) {
 			}
 			if i == 0 {
 				for _, file := range files {
-					if !strings.Contains(file, "-standin.") {
+					if !slices.Contains(standins, file) {
 						passZeroSnapshot = file
 						break
 					}
@@ -299,36 +301,47 @@ func TestApprovalSnapshotRetentionBound(t *testing.T) {
 			t.Fatal("revoke round trip state mismatch")
 		}
 	})
-	t.Run("prune failure refuses", func(t *testing.T) {
-		// Start with only the nine stand-ins so the oldest blocker is the sole prune candidate.
-		for _, name := range snapshotFiles(t, path) {
-			if err := os.Remove(filepath.Join(dir, name)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		baseTime := time.Now()
-		makeStandins(t, path, 9, func(i int) time.Time { return baseTime.Add(time.Duration(i) * time.Hour) })
-		blocker := filepath.Join(dir, fmt.Sprintf("%s.%s-00-blocker.ssjack.ktav", filepath.Base(path), approvalSnapshotLabel))
-		if err := os.Mkdir(blocker, 0700); err != nil {
+	t.Run("manual copies are kept", func(t *testing.T) {
+		old := time.Now().Add(-1000 * time.Hour)
+		manual := path + "." + approvalSnapshotLabel + "-manual.ssjack.ktav"
+		if err := os.WriteFile(manual, []byte("owner copy"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(blocker, "retain"), []byte("stand-in"), 0600); err != nil {
+		t.Cleanup(func() { _ = os.Remove(manual) })
+		if err := os.Chtimes(manual, old, old); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = os.RemoveAll(blocker) })
-		oldest := baseTime.Add(-time.Hour)
-		if err := os.Chtimes(blocker, oldest, oldest); err != nil {
-			t.Fatal(err)
-		}
-		before, revision := fileDigest(t, path), m.Status().Database.Revision
-		p := filepath.Join(dir, "app-prune")
+		p := filepath.Join(dir, "app-manual")
 		fakeHashes[p] = approvalHash(1)
-		if err := m.ApproveWithSnapshot(context.Background(), revision, approveMutation("app-prune", p, approvalHash(1))); err == nil || errors.Is(err, vault.ErrOwnerRevision) || errors.Is(err, ErrApprovalReview) || errors.Is(err, ErrPending) {
-			t.Fatalf("prune failure error = %v", err)
+		if err := m.ApproveWithSnapshot(context.Background(), m.Status().Database.Revision, approveMutation("app-manual", p, approvalHash(1))); err != nil {
+			t.Fatal(err)
 		}
-		status := m.Status().Database
-		if len(snapshotFiles(t, path)) != 10 || fileDigest(t, path) != before || status.Revision != revision {
-			t.Fatal("prune failure changed vault state or created a snapshot")
+		waitDurable(t, m)
+		if got, err := os.ReadFile(manual); err != nil || string(got) != "owner copy" {
+			t.Fatal("retention removed a copy the owner made:", err)
+		}
+		if n := len(snapshotFiles(t, path)); n != 11 {
+			t.Fatalf("files after retention = %d, want 10 automatic and 1 manual", n)
+		}
+	})
+	t.Run("failed snapshot keeps the old ones", func(t *testing.T) {
+		files, revision := snapshotFiles(t, path), m.Status().Database.Revision
+		encoded, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Different bytes on disk make the snapshot refuse before it writes.
+		if err := os.WriteFile(path, append([]byte("changed"), encoded...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "app-refused")
+		fakeHashes[p] = approvalHash(1)
+		approveErr := m.ApproveWithSnapshot(context.Background(), revision, approveMutation("app-refused", p, approvalHash(1)))
+		if err := os.WriteFile(path, encoded, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if approveErr == nil || !slices.Equal(files, snapshotFiles(t, path)) || m.Status().Database.Revision != revision {
+			t.Fatalf("a failed snapshot changed the old ones or the database: %v", approveErr)
 		}
 	})
 }

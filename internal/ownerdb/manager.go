@@ -176,10 +176,7 @@ func (m *Manager) SnapshotVault() (string, error) {
 }
 
 // approvalSnapshotRetention bounds approval-snapshot files per vault.
-const (
-	approvalSnapshotLabel     = "approval-snapshot"
-	approvalSnapshotRetention = 10
-)
+const approvalSnapshotRetention = 10
 
 type ApprovalMutation struct {
 	Kind           string
@@ -230,10 +227,7 @@ func (m *Manager) ApproveWithSnapshot(ctx context.Context, expected uint64, mut 
 	if err := verifyApprovalReview(m.db, expected, mut); err != nil {
 		return err
 	}
-	if err := vault.PruneSnapshots(m.path, approvalSnapshotLabel, approvalSnapshotRetention-1); err != nil {
-		return err
-	}
-	if _, err := m.db.SnapshotSaved(m.path); err != nil {
+	if err := m.db.SnapshotRetained(m.path, approvalSnapshotRetention); err != nil {
 		return err
 	}
 	if err := m.db.ApplyAt(expected, func(v *vault.Vault) error { return applyApprovalMutation(v, mut) }); err != nil {

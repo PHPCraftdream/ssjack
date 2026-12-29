@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"math"
+	"os"
 	"sync"
 
 	"github.com/PHPCraftdream/ssjack/internal/keyfile"
@@ -386,6 +387,28 @@ func (s *Session) SnapshotSaved(path string) (string, error) {
 	return s.snapshotSavedLocked(path, "approval-snapshot")
 }
 
+// SnapshotRetained writes an approval snapshot and then removes the oldest ones,
+// leaving at most keep.
+func (s *Session) SnapshotRetained(path string, keep int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snapshotRetainedLocked(path, "approval-snapshot", keep)
+}
+
+var pruneRecovery = store.PruneRecovery
+
+func (s *Session) snapshotRetainedLocked(path, label string, keep int) error {
+	backup, err := s.snapshotSavedLocked(path, label)
+	if err != nil {
+		return err
+	}
+	if err := pruneRecovery(path, label, backup, keep-1); err != nil {
+		// The caller refuses the change, so this copy is not needed and the bound holds.
+		return errors.Join(err, os.Remove(backup))
+	}
+	return nil
+}
+
 func (s *Session) snapshotSavedLocked(path, label string) (string, error) {
 	if s.closed || s.closing || s.state == nil || s.saveErr != nil || s.saved != s.revision || s.savedCipher == ([sha256.Size]byte{}) {
 		return "", errors.New("database snapshot is not fully saved")
@@ -438,11 +461,7 @@ func (s *Session) MutateMCPJackBinding(ctx context.Context, path string, expecte
 	}
 	first := operation == "add" && (s.state.RemoteMCP == nil || len(s.state.RemoteMCP.JackBindings) == 0)
 	if first {
-		if err := store.PruneRecovery(path, jackBindingSnapshotLabel, 9); err != nil {
-			s.mu.Unlock()
-			return ErrMCPJackBindingReview
-		}
-		if _, err := s.snapshotSavedLocked(path, jackBindingSnapshotLabel); err != nil {
+		if err := s.snapshotRetainedLocked(path, jackBindingSnapshotLabel, 10); err != nil {
 			s.mu.Unlock()
 			return ErrMCPJackBindingReview
 		}

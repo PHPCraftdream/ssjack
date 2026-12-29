@@ -86,11 +86,6 @@ func ListCopies(path string) ([]Copy, error) { return store.ListCopies(path) }
 // RemoveCopy deletes one listed copy if it is unchanged.
 func RemoveCopy(c Copy) error { return store.RemoveCopy(c) }
 
-// PruneSnapshots removes oldest recovery files, keeping the newest keep.
-func PruneSnapshots(path, label string, keep int) error {
-	return store.PruneRecovery(path, label, keep)
-}
-
 // Backup copies exactly the ciphertext that was authenticated and validated.
 func Backup(ctx context.Context, source, destination string, password []byte) error {
 	return recovery.Backup(ctx, source, destination, password)

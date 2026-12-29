@@ -73,21 +73,17 @@ fully proven by a single reference.
   "vault changed since the last save; reload before snapshotting" (session.go:386-392).
 - **Durable output:** it writes `<vaultpath>.approval-snapshot-<UTC timestamp>-<16-byte hex
   random>.ssjack.ktav` — the name is produced by `store.RecoveryPath(path,
-  "approval-snapshot")` (internal/vault/internal/store/store.go:100-106) — via `store.Commit`
-  (session.go:394-399). For snapshots `Commit` is called with `expected == nil`, which means
-  **direct `O_EXCL` create + write, no compare-and-swap staging**: `commitFile` opens the
-  destination with `os.OpenFile(path, O_WRONLY|O_CREATE|O_EXCL, 0600)` and writes directly;
-  on a write error it returns "new vault may be incomplete"
-  (`[ssjack code]` internal/vault/internal/store/store.go:69-78). The temp-file staging +
-  sha256 CAS double-check (store.go:79-98) runs only when `expected != nil` — i.e. for
-  ordinary vault saves, **not** for snapshots. Consequences:
-  - an interrupted write can leave an incomplete/unparseable `approval-snapshot` file on disk;
-  - each later attempt generates a new random unique filename, so it does not reuse or collide with that prior partial file;
-  - before creating a new snapshot, retention prunes matching snapshots, including partial/unparseable files; a prune failure refuses the operation with `operation`;
-  - no deletion of an old partial is guaranteed until a prune succeeds;
-- **Retention:** no pruning exists for `approval-snapshot` files; they accumulate
-  `[ssjack code: no prune/keep/retention logic found in store or session; unverified whether
-  external cleanup exists]`.
+  "approval-snapshot")` — via `store.Commit`. For snapshots `Commit` is called with
+  `expected == nil`: `createFile` writes and flushes a temporary file in the same directory and
+  publishes it with an atomic rename that never replaces an existing file
+  (`[ssjack code]` internal/vault/internal/store/store.go, `createFile`). Where the filesystem
+  has no such rename, the file is written under its final name with `O_EXCL` and removed if
+  writing fails. Consequences:
+  - a failed write leaves no file under the snapshot name; a process killed during the write can
+    leave a `.ssjack-vault-*` temporary file, or, without the atomic rename, a partial snapshot;
+  - each later attempt generates a new random unique filename;
+- **Retention:** at most 10 `approval-snapshot` files, see §4.6. Only regular files whose whole
+  name matches an automatic copy are counted or removed; a copy the owner made is never touched.
 - **Who may read it:** the snapshot is a plain file next to the vault, on the machine that
   holds the vault. Anyone with filesystem access to that directory can read it — but the file
   contents are the already-encrypted ciphertext at rest, so it leaks no plaintext and no keys.
@@ -349,9 +345,9 @@ Define **one** manager-level method — e.g. `Manager.ApproveWithSnapshot(ctx, e
 mut approvals.Mutation) error` (exact name is an implementation detail) — performing under a
 single manager critical section:
 
-1. **Retention prune** of the oldest `approval-snapshot` files (§4.6), before creating the new one.
-2. **`Session.SnapshotSaved`** — the fully-saved + digest-fresh gate (`[ssjack code]`
-   internal/vault/internal/session/session.go:380-402).
+1. **`Session.SnapshotRetained`** — writes the snapshot through the fully-saved + digest-fresh gate
+   (`[ssjack code]` internal/vault/internal/session/session.go).
+2. **Retention prune** of the oldest `approval-snapshot` files (§4.6), after the new one is written.
 3. **The revision-pinned approval mutation** via the internal `ApplyAt` path (`[ssjack code]`
    internal/ownerdb/manager.go:147-149).
 4. **A durability wait:** block until the save queue reports `saved == new revision`
@@ -406,26 +402,19 @@ the requirement above stands as a design constraint either way.
 
 ### 4.6 Retention bound
 
-Baseline: today approval-snapshot files accumulate without pruning — snapshots are only written
-on approval writes and no pruning exists (`[assumption]` per the task brief; no pruning code
-found in internal/ownerdb/manager.go or session.go, `unverified` in detail).
-
-**Recommended rule:** keeper-side retention of **last N = 10** approval-snapshot files per
-vault, pruned **before creating the new snapshot**, inside the same manager-level critical
-section as the composite write (§4.3.1). Rationale:
+Keeper-side retention keeps the **last N = 10** approval-snapshot files per vault. The oldest are
+removed **after the new snapshot is written**, inside the same manager-level critical section as the
+composite write (§4.3.1). Rationale:
 
 - N = 10 comfortably covers any plausible crash-recovery window while bounding worst-case disk
 growth to 10 × vault ciphertext size.
 - Pruning inside the composite critical section keeps the rule self-enforcing: no background
   sweeper, timer, or config surface; accumulation is capped at the moment it would grow.
-- **Hard bound, fail closed:** if pruning fails (e.g. an unremovable file), the composite write
-  is refused with the `operation` error class. A silently exceeded bound voids the DoS argument
-  in §6.5.
-- Snapshot creation uses direct `O_EXCL` create-and-write, not staged CAS (§1.4). If interrupted,
-  a partial/unparseable file may remain. A later attempt uses a new random unique filename; the
-  retention prune runs before creation and treats such files as prunable. If pruning fails, the
-  operation is refused with `operation`; no rollback or deletion of the partial is guaranteed
-  until a prune succeeds. The vault itself remains unaffected.
+- **An old snapshot is given up only for a new one:** a snapshot that could not be written removes nothing.
+- **Hard bound, fail closed:** if pruning fails (e.g. an unremovable file), the new snapshot is
+  removed and the composite write is refused with the `operation` error class. A silently exceeded
+  bound voids the DoS argument in §6.5.
+- The new snapshot is never the one removed, even when the clock went back.
 
 ## 5. Protocol versioning and mixed-build refusal
 

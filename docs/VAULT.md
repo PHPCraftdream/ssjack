@@ -175,9 +175,9 @@ ssjack vault check backups/home.ssjack.ktav
 ssjack vault restore backups/home.ssjack.ktav
 ```
 
-Create the backup directory yourself. Backup authenticates and validates the database, then copies exactly the verified ciphertext to an exclusive new file and flushes it. No private payload is staged as plaintext. `vault check` requests the backup secret and verifies the profile, authentication, schema, and keys without modifying files or making network connections.
+Create the backup directory yourself. Backup authenticates and validates the database, then copies exactly the verified ciphertext to a new file, flushes it and gives it its name only when it is complete. An existing file is refused. No private payload is staged as plaintext. `vault check` requests the backup secret and verifies the profile, authentication, schema, and keys without modifying files or making network connections.
 
-Restore validates the source and, when present, the current database with their respective secrets **before** asking for exact `RESTORE` confirmation. It preserves a uniquely named encrypted previous copy before a same-directory revision-checked replacement. Source backups and recovery copies are retained. A conflict or failure does not delete the current file to make replacement succeed. A missing destination is created exclusively. Source and destination cannot be the same file.
+Restore validates the source and, when present, the current database with their respective secrets **before** asking for exact `RESTORE` confirmation. It preserves a uniquely named encrypted previous copy before a same-directory revision-checked replacement. Source backups and recovery copies are retained. A conflict or failure does not delete the current file to make replacement succeed. A missing destination appears complete or not at all: after a failed write you can repeat the command with the same name. A file that already exists is never replaced this way. Source and destination cannot be the same file.
 
 The restored database uses the **backup's secret**, not necessarily the previous current secret. Old copies keep their old protection. Deletion is not guaranteed secure erasure from storage, snapshots, or external backups.
 
