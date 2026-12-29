@@ -2,6 +2,7 @@ package source_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/internal/transfercore"
 	. "github.com/PHPCraftdream/ssjack/internal/transferlocal"
+	"github.com/PHPCraftdream/ssjack/internal/transferlocal/source"
 )
 
 func sampleTree(t *testing.T, dir string) map[string][]byte {
@@ -57,7 +59,7 @@ func sameManifest(a, b transfercore.Manifest) bool {
 func TestWalkSourceManifest(t *testing.T) {
 	root, dir := testRoot(t)
 	files := sampleTree(t, dir)
-	m, err := root.WalkSource("", transfercore.DefaultLimits())
+	m, err := root.WalkSource(t.Context(), "", transfercore.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +81,7 @@ func TestWalkSourceManifest(t *testing.T) {
 			t.Fatalf("entry %q digest mismatch", rel)
 		}
 	}
-	sub, err := root.WalkSource("docs", transfercore.DefaultLimits())
+	sub, err := root.WalkSource(t.Context(), "docs", transfercore.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +102,7 @@ func TestWalkSourceManifest(t *testing.T) {
 			t.Fatalf("subtree entry %q digest mismatch", c.wantPath)
 		}
 	}
-	single, err := root.WalkSource("top.txt", transfercore.DefaultLimits())
+	single, err := root.WalkSource(t.Context(), "top.txt", transfercore.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +129,7 @@ func TestWalkSourceLimits(t *testing.T) {
 			for _, rel := range []string{"a.txt", "b.txt", "c.txt", "docs/x.txt", "longname.txt"} {
 				writeFile(t, filepath.Join(dir, filepath.FromSlash(rel)), bytes.Repeat([]byte("0123456789"), 1))
 			}
-			_, err := root.WalkSource("", c.limits)
+			_, err := root.WalkSource(t.Context(), "", c.limits)
 			requireClass(t, err, c.class, dir)
 		})
 	}
@@ -136,7 +138,7 @@ func TestWalkSourceLimits(t *testing.T) {
 func TestWalkSourceSingleFileBudget(t *testing.T) {
 	root, dir := testRoot(t)
 	writeFile(t, filepath.Join(dir, "big.bin"), bytes.Repeat([]byte("a"), 100))
-	_, err := root.WalkSource("", transfercore.Limits{MaxBytes: 50, MaxEntries: 100, MaxPathBytes: 1024, MaxDepth: 64})
+	_, err := root.WalkSource(t.Context(), "", transfercore.Limits{MaxBytes: 50, MaxEntries: 100, MaxPathBytes: 1024, MaxDepth: 64})
 	requireClass(t, err, transfercore.ClassLimit, dir)
 }
 
@@ -147,9 +149,9 @@ func TestSourceRefusesControlEntries(t *testing.T) {
 			writeFile(t, filepath.Join(dir, filepath.FromSlash(rel)), []byte("x"))
 			_, _, err := root.OpenSourceFile(rel)
 			requireClass(t, err, transfercore.ClassRefusedPath, dir)
-			_, err = root.WalkSource(rel, transfercore.DefaultLimits())
+			_, err = root.WalkSource(t.Context(), rel, transfercore.DefaultLimits())
 			requireClass(t, err, transfercore.ClassRefusedPath, dir)
-			_, err = root.WalkSource("", transfercore.DefaultLimits())
+			_, err = root.WalkSource(t.Context(), "", transfercore.DefaultLimits())
 			requireClass(t, err, transfercore.ClassRefusedPath, dir)
 			stale := transfercore.Manifest{Files: []transfercore.Entry{{Path: rel, Size: 1}}}
 			requireClass(t, root.BuildTar(io.Discard, "", stale), transfercore.ClassRefusedPath, dir)
@@ -162,7 +164,7 @@ func TestSourceAllowsProjectDotDirectories(t *testing.T) {
 	for _, name := range []string{".github", ".vscode", ".husky", ".hg", ".svn"} {
 		writeFile(t, filepath.Join(dir, name, "f"), []byte("x"))
 	}
-	m, err := root.WalkSource("", transfercore.DefaultLimits())
+	m, err := root.WalkSource(t.Context(), "", transfercore.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,14 +182,14 @@ func TestSourceRefusesHardLink(t *testing.T) {
 	}
 	_, _, err := root.OpenSourceFile("original.txt")
 	requireClass(t, err, transfercore.ClassRefusedPath, dir)
-	_, err = root.WalkSource("", transfercore.DefaultLimits())
+	_, err = root.WalkSource(t.Context(), "", transfercore.DefaultLimits())
 	requireClass(t, err, transfercore.ClassRefusedPath, dir)
 }
 
 func TestRoundTrip(t *testing.T) {
 	root, dir := testRoot(t)
 	files := sampleTree(t, dir)
-	walked, err := root.WalkSource("", transfercore.DefaultLimits())
+	walked, err := root.WalkSource(t.Context(), "", transfercore.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +228,7 @@ func TestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	republished, err := second.WalkSource("out", transfercore.DefaultLimits())
+	republished, err := second.WalkSource(t.Context(), "out", transfercore.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +242,7 @@ func TestBuildTarDetectsChangedFile(t *testing.T) {
 		root, dir := testRoot(t)
 		writeFile(t, filepath.Join(dir, "one.txt"), []byte("aaaaaaaaaa"))
 		writeFile(t, filepath.Join(dir, "two.txt"), []byte("bbbbbbbbbb"))
-		m, err := root.WalkSource("", transfercore.DefaultLimits())
+		m, err := root.WalkSource(t.Context(), "", transfercore.DefaultLimits())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -254,7 +256,7 @@ func TestBuildTarDetectsChangedFile(t *testing.T) {
 	t.Run("different length", func(t *testing.T) {
 		root, dir := testRoot(t)
 		writeFile(t, filepath.Join(dir, "one.txt"), []byte("aaaaaaaaaa"))
-		m, err := root.WalkSource("", transfercore.DefaultLimits())
+		m, err := root.WalkSource(t.Context(), "", transfercore.DefaultLimits())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -269,7 +271,7 @@ func TestBuildTarDetectsChangedFile(t *testing.T) {
 		root, dir := testRoot(t)
 		writeFile(t, filepath.Join(dir, "one.txt"), []byte("aaaaaaaaaa"))
 		writeFile(t, filepath.Join(dir, "two.txt"), []byte("bbbbbbbbbb"))
-		m, err := root.WalkSource("", transfercore.DefaultLimits())
+		m, err := root.WalkSource(t.Context(), "", transfercore.DefaultLimits())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -283,7 +285,7 @@ func TestBuildTarDetectsChangedFile(t *testing.T) {
 	t.Run("replaced by directory", func(t *testing.T) {
 		root, dir := testRoot(t)
 		writeFile(t, filepath.Join(dir, "one.txt"), []byte("aaaaaaaaaa"))
-		m, err := root.WalkSource("", transfercore.DefaultLimits())
+		m, err := root.WalkSource(t.Context(), "", transfercore.DefaultLimits())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -323,4 +325,48 @@ func TestOpenSourceFile(t *testing.T) {
 	requireClass(t, err, transfercore.ClassRefusedPath, dir)
 	_, _, err = root.OpenSourceFile("missing.bin")
 	requireClass(t, err, transfercore.ClassRefusedPath, dir)
+}
+
+// cancelAfter is a context that ends after its state was asked left times.
+type cancelAfter struct {
+	context.Context
+	left int
+}
+
+func (c *cancelAfter) Err() error {
+	if c.left == 0 {
+		return context.Canceled
+	}
+	c.left--
+	return nil
+}
+
+func TestWalkSourceStopsWhenCancelled(t *testing.T) {
+	root, dir := testRoot(t)
+	if err := os.Mkdir(filepath.Join(dir, "tree"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tree/a", "tree/b", "tree/c"} {
+		if err := os.WriteFile(filepath.Join(dir, name), make([]byte, 1<<20), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opened := 0
+	source.BeforeOpen = func() { opened++ }
+	t.Cleanup(func() { source.BeforeOpen = func() {} })
+	for _, c := range []struct {
+		name         string
+		rel          string
+		left, opened int
+	}{
+		{"before the first directory", "tree", 0, 0},
+		{"inside the first file", "tree", 5, 1},
+		{"inside a single file", "tree/a", 3, 1},
+	} {
+		opened = 0
+		_, err := root.WalkSource(&cancelAfter{Context: t.Context(), left: c.left}, c.rel, transfercore.DefaultLimits())
+		if transfercore.ClassOf(err) != transfercore.ClassCancelled || opened != c.opened {
+			t.Errorf("%s: %v, %d files opened, want %d", c.name, err, opened, c.opened)
+		}
+	}
 }

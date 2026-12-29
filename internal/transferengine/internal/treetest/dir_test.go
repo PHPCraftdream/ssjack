@@ -9,6 +9,7 @@ import (
 	"github.com/PHPCraftdream/ssjack/internal/transferengine/internal/enginetest"
 	"github.com/PHPCraftdream/ssjack/internal/transferengine/internal/testfixture"
 	"github.com/PHPCraftdream/ssjack/internal/transferlocal"
+	"github.com/PHPCraftdream/ssjack/internal/transferlocal/source"
 	"os"
 	"path/filepath"
 	"testing"
@@ -74,7 +75,7 @@ func TestUploadDirRoundTrip(t *testing.T) {
 	engine := enginetest.TestEngine(t, fake, transfercore.DefaultLimits())
 	root := enginetest.TestRoot(t)
 	seedLocalTree(t, root, "src")
-	manifest, err := root.WalkSource("src", transfercore.DefaultLimits())
+	manifest, err := root.WalkSource(t.Context(), "src", transfercore.DefaultLimits())
 	if err != nil {
 		t.Fatalf("WalkSource: %v", err)
 	}
@@ -112,13 +113,31 @@ func TestUploadDirRoundTrip(t *testing.T) {
 	enginetest.ExpectContentFree(t, result, err, files["one.bin"], root.Dir())
 }
 
+// A transfer canceled while the source is read contacts no server.
+func TestUploadDirCancelledWhileReadingTheSource(t *testing.T) {
+	fake := testfixture.NewFakeRemote()
+	engine := enginetest.TestEngine(t, fake, transfercore.DefaultLimits())
+	root := enginetest.TestRoot(t)
+	seedLocalTree(t, root, "src")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	opened := 0
+	source.BeforeOpen = func() { opened++; cancel() }
+	t.Cleanup(func() { source.BeforeOpen = func() {} })
+	_, err := engine.Upload(ctx, root, "src", "/data/out", false, nil)
+	if transfercore.ClassOf(err) != transfercore.ClassCancelled || opened != 1 {
+		t.Fatalf("Upload: %v, %d files opened, want 1", err, opened)
+	}
+	testfixture.ExpectCalls(t, fake, nil)
+}
+
 func TestDownloadDirRoundTrip(t *testing.T) {
 	fake := testfixture.NewFakeRemote()
 	engine := enginetest.TestEngine(t, fake, transfercore.DefaultLimits())
 	root := enginetest.TestRoot(t)
 	seedRemoteTree(t, fake, "/data/tree")
 	seedLocalTree(t, root, "expected")
-	manifest, walkErr := root.WalkSource("expected", transfercore.DefaultLimits())
+	manifest, walkErr := root.WalkSource(t.Context(), "expected", transfercore.DefaultLimits())
 	if walkErr != nil {
 		t.Fatalf("WalkSource: %v", walkErr)
 	}
@@ -209,7 +228,7 @@ func TestUploadDirDirsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	manifest, walkErr := root.WalkSource("src", transfercore.DefaultLimits())
+	manifest, walkErr := root.WalkSource(t.Context(), "src", transfercore.DefaultLimits())
 	if walkErr != nil {
 		t.Fatalf("WalkSource: %v", walkErr)
 	}
@@ -244,7 +263,7 @@ func TestDownloadDirDirsOnly(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root.Dir(), "expected", "nested"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	manifest, walkErr := root.WalkSource("expected", transfercore.DefaultLimits())
+	manifest, walkErr := root.WalkSource(t.Context(), "expected", transfercore.DefaultLimits())
 	if walkErr != nil {
 		t.Fatalf("WalkSource: %v", walkErr)
 	}

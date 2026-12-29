@@ -58,9 +58,9 @@ func TestReparsePointRefusedWindows(t *testing.T) {
 		t.Fatalf("osfs.StatPath(link) = %+v, want reparse:true exist:true", info)
 	}
 
-	_, err = root.WalkSource("link", transfercore.DefaultLimits())
+	_, err = root.WalkSource(t.Context(), "link", transfercore.DefaultLimits())
 	requireClass(t, err, transfercore.ClassRefusedPath, dir)
-	_, err = root.WalkSource("link/inside.txt", transfercore.DefaultLimits())
+	_, err = root.WalkSource(t.Context(), "link/inside.txt", transfercore.DefaultLimits())
 	requireClass(t, err, transfercore.ClassRefusedPath, dir)
 	if _, _, err := root.OpenSourceFile("link/inside.txt"); err == nil {
 		t.Fatal("OpenSourceFile(link/inside.txt) = nil error, want refused")

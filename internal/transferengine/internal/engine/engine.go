@@ -426,7 +426,7 @@ func (e *Engine) Upload(ctx context.Context, root *transferlocal.Root, local, re
 	if err == nil {
 		return e.uploadFile(ctx, file, sizeAtOpen, local, remote, overwrite, progress)
 	}
-	manifest, walkErr := root.WalkSource(local, e.limits)
+	manifest, walkErr := root.WalkSource(ctx, local, e.limits)
 	if walkErr != nil {
 		return Result{}, walkErr
 	}

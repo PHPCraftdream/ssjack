@@ -49,7 +49,7 @@ func shStreamRunner() remote.StreamRunner {
 // transferengine.Result of a successful round trip.
 func linuxWantDirResult(t *testing.T, root *transferlocal.Root, rel string) transferengine.Result {
 	t.Helper()
-	manifest, err := root.WalkSource(rel, transfercore.DefaultLimits())
+	manifest, err := root.WalkSource(t.Context(), rel, transfercore.DefaultLimits())
 	if err != nil {
 		t.Fatalf("walk %s: %v", rel, err)
 	}

@@ -1,6 +1,7 @@
 package transferlocal
 
 import (
+	"context"
 	"io"
 	"os"
 
@@ -11,9 +12,10 @@ import (
 
 // WalkSource walks the tree at rel under the root and returns the manifest of
 // regular files and directories only. rel "" means the root itself; a regular
-// file rel yields a single-file manifest whose Path is rel itself.
-func (r *Root) WalkSource(rel string, limits transfercore.Limits) (transfercore.Manifest, error) {
-	return source.Walk(r.path, rel, limits)
+// file rel yields a single-file manifest whose Path is rel itself. It ends with
+// ClassCancelled soon after ctx does.
+func (r *Root) WalkSource(ctx context.Context, rel string, limits transfercore.Limits) (transfercore.Manifest, error) {
+	return source.Walk(ctx, r.path, rel, limits)
 }
 
 // OpenSourceFile no-follow opens rel as a regular file for single-file

@@ -22,7 +22,7 @@ func TestSymlinkLeafRefusedUnix(t *testing.T) {
 		t.Fatalf("Symlink: %v", err)
 	}
 	defer os.Remove(link)
-	_, err := root.WalkSource("link.txt", transfercore.DefaultLimits())
+	_, err := root.WalkSource(t.Context(), "link.txt", transfercore.DefaultLimits())
 	requireClass(t, err, transfercore.ClassRefusedPath, dir)
 	if _, _, err := root.OpenSourceFile("link.txt"); err == nil {
 		t.Fatal("OpenSourceFile(link.txt) succeeded, want refused")
@@ -42,9 +42,9 @@ func TestSymlinkComponentRefusedUnix(t *testing.T) {
 		t.Fatalf("Symlink: %v", err)
 	}
 	defer os.Remove(link)
-	_, err := root.WalkSource("link/file.txt", transfercore.DefaultLimits())
+	_, err := root.WalkSource(t.Context(), "link/file.txt", transfercore.DefaultLimits())
 	requireClass(t, err, transfercore.ClassRefusedPath, dir)
-	_, err = root.WalkSource("link", transfercore.DefaultLimits())
+	_, err = root.WalkSource(t.Context(), "link", transfercore.DefaultLimits())
 	requireClass(t, err, transfercore.ClassRefusedPath, dir)
 }
 
@@ -70,7 +70,7 @@ func TestFifoRefusedUnix(t *testing.T) {
 		t.Fatalf("Mkfifo: %v", err)
 	}
 	defer os.Remove(fifo)
-	_, err := root.WalkSource("", transfercore.DefaultLimits())
+	_, err := root.WalkSource(t.Context(), "", transfercore.DefaultLimits())
 	requireClass(t, err, transfercore.ClassRefusedPath, dir)
 	if _, _, err := root.OpenSourceFile("pipe"); err == nil {
 		t.Fatal("OpenSourceFile(pipe) succeeded, want refused without blocking")
@@ -89,7 +89,7 @@ func TestHardLinkRefusedUnix(t *testing.T) {
 	defer os.Remove(second)
 	// Both single-file entry points (WalkSource and OpenSourceFile) refuse
 	// multi-linked files, as does the directory walk.
-	_, err := root.WalkSource("", transfercore.DefaultLimits())
+	_, err := root.WalkSource(t.Context(), "", transfercore.DefaultLimits())
 	requireClass(t, err, transfercore.ClassRefusedPath, dir)
 	if _, _, err := root.OpenSourceFile("original.txt"); err == nil {
 		t.Fatal("OpenSourceFile(original.txt) succeeded, want refused")
@@ -104,7 +104,7 @@ func TestControlCharacterNameRefusedUnix(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	defer os.Remove(bad)
-	_, err := root.WalkSource("", transfercore.DefaultLimits())
+	_, err := root.WalkSource(t.Context(), "", transfercore.DefaultLimits())
 	requireClass(t, err, transfercore.ClassRefusedPath, dir)
 }
 

@@ -18,7 +18,7 @@ func TestBuildTarNestedRelRoundTrip(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(dir, "a", "b", "deep.bin"), deep)
 	writeFile(t, filepath.Join(dir, "a", "b", "sub", "x.txt"), []byte("x"))
-	walked, err := root.WalkSource("a/b", transfercore.DefaultLimits())
+	walked, err := root.WalkSource(t.Context(), "a/b", transfercore.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestBuildTarSingleFileRoundTrip(t *testing.T) {
 	root, dir := testRoot(t)
 	content := []byte("single file bytes")
 	writeFile(t, filepath.Join(dir, "top.bin"), content)
-	walked, err := root.WalkSource("top.bin", transfercore.DefaultLimits())
+	walked, err := root.WalkSource(t.Context(), "top.bin", transfercore.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}

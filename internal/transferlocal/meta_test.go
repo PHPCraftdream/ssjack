@@ -28,7 +28,7 @@ func TestBuildTarCarriesModTimes(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(dir, "tree", "sub"), metaDirTime, metaDirTime); err != nil {
 		t.Fatal(err)
 	}
-	walked, err := root.WalkSource("tree", transfercore.DefaultLimits())
+	walked, err := root.WalkSource(t.Context(), "tree", transfercore.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestBuildTarKeepsEachSubtreeTogether(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "tree", "a", "b", "x.txt"), []byte("x"))
 	writeFile(t, filepath.Join(dir, "tree", "a", "y.txt"), []byte("y"))
 	writeFile(t, filepath.Join(dir, "tree", "a-b.txt"), []byte("z"))
-	walked, err := root.WalkSource("tree", transfercore.DefaultLimits())
+	walked, err := root.WalkSource(t.Context(), "tree", transfercore.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}

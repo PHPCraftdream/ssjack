@@ -229,7 +229,7 @@ The owner menu has the same actions: `import-secret`, `export-secret`, `export-s
 
 ## Secrets and placeholders
 
-A secret is a key and a value in the encrypted database, next to the SSH and mcp-jack keys. The key is also the placeholder: the model writes `{{KEY}}`, ssjack puts the value there just before sending, and masks the value in everything that comes back.
+A secret is a key and a value in the encrypted database, next to the SSH and mcp-jack keys. The key is also the placeholder: the model writes `{{KEY}}`, ssjack puts the value there just before sending, and masks the exact value in what comes back.
 
 | Where `{{KEY}}` works | Which secrets |
 | --- | --- |
@@ -241,6 +241,7 @@ A secret is a key and a value in the encrypted database, next to the SSH and mcp
 - An unknown `{{WORD}}` stays as it is, because it may be a template of another program. Spaces inside the braces are not accepted.
 - An agent session uses only the secrets you [marked at its start](SESSION-CHOICE.md).
 - The model sees the keys through the tool `secret_keys`, never the values.
+- Masking covers more than the marked secrets: every stored value of the database, also one that was replaced during the session, becomes `[REDACTED]` in the output of SSH commands, applications and MCP tools. Each stream is masked on its own; your own SSH sessions are not masked. `ssjack --no-output-filter run HARNESS` turns this off for one launch: the output of an SSH command then shows even a value that was inserted into it. A value inserted into an mcp-jack call stays masked in its answer.
 - A value is text of 4 bytes to 16 KiB. All records of one database together have at most 64 KiB.
 
 What this does not protect against: a model that may run commands can make a command transform a value, for example encode or split it, and masking finds only the exact value. Mark only the secrets that a session needs, and bind a secret to its server where possible. In an SSH command the value is part of the remote command line, which other users of that machine may see while it runs; `printf %s '{{KEY}}' | command` keeps it out of the command's own arguments. A server that receives a value can store it: Process Jack, for example, writes it into its configuration file.

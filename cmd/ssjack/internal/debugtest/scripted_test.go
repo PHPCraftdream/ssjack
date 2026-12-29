@@ -14,6 +14,7 @@ import (
 
 	"github.com/PHPCraftdream/ssjack/cmd/ssjack/internal/cli"
 	"github.com/PHPCraftdream/ssjack/internal/debugmode"
+	"github.com/PHPCraftdream/ssjack/internal/startupsecret"
 )
 
 const password = "synthetic-debug-passphrase"
@@ -89,5 +90,91 @@ func TestVaultScriptedModeFullProfile(t *testing.T) {
 	}
 	if err := run(t, "", debugmode.Option+"=synthetic-wrong-value", "--vault", database, "list"); err == nil {
 		t.Fatal("a wrong debug password unlocked the database")
+	}
+}
+
+const (
+	harnessReport = "SSJACK_DEBUGTEST_HARNESS_REPORT"
+	otherPassword = "synthetic-debug-other-value"
+)
+
+// TestVaultHarnessChild is the harness of TestVaultHarnessGetsNoPasswordFullProfile:
+// it reports what of its arguments and environment tells the database password.
+func TestVaultHarnessChild(t *testing.T) {
+	report := os.Getenv(harnessReport)
+	if report == "" {
+		t.Skip("harness child only")
+	}
+	found := "clean"
+	for _, entry := range append(os.Environ(), os.Args...) {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.Contains(entry, password) || strings.Contains(entry, otherPassword) ||
+			strings.EqualFold(name, startupsecret.Environment) || strings.EqualFold(name, "--vault-password") || strings.EqualFold(name, debugmode.Option) {
+			found = "leaked: " + name // never the value
+		}
+	}
+	if err := os.WriteFile(report, []byte(found), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVaultHarnessGetsNoPasswordFullProfile(t *testing.T) {
+	if os.Getenv("SSJACK_TEST_FULL_KDF") != "1" {
+		t.Skip("production KDF acceptance is CI-only")
+	}
+	t.Cleanup(func() { _, _ = debugmode.Consume(nil) })
+	directory := t.TempDir()
+	t.Chdir(directory) // a start writes its registration here
+	private, public := writeKeys(t, directory)
+	database := filepath.Join(directory, "test.ssjack.ktav")
+	debug := debugmode.Option + "=" + password
+	answers := strings.Join([]string{"127.0.0.1:2222", "debug", private, public, "agent", ""}, "\n")
+	if err := run(t, answers, debug, "--vault", database, "vault", "init"); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := []string{"--vault", database, "--server", "main", "--account", "main", "run", executable, "-test.run=^TestVaultHarnessChild$"}
+	const supplied = "WARNING: vault password supplied through argv/environment"
+	for _, c := range []struct {
+		name, environment, warning string
+		options                    []string
+	}{
+		{"environment", password, supplied, nil},
+		{"argument", otherPassword, supplied, []string{"--vault-password", password}},
+		{"debug", "", strings.TrimSpace(debugmode.Warning), []string{debug}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, _ = debugmode.Consume(nil)
+			report := filepath.Join(t.TempDir(), "report")
+			t.Setenv(harnessReport, report)
+			if c.environment != "" {
+				t.Setenv(startupsecret.Environment, c.environment)
+			}
+			shown, err := os.Create(filepath.Join(t.TempDir(), "output"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer shown.Close()
+			stdout, stderr := os.Stdout, os.Stderr
+			os.Stdout, os.Stderr = shown, shown
+			runErr := run(t, "", append(c.options, start...)...)
+			os.Stdout, os.Stderr = stdout, stderr
+			output, err := os.ReadFile(shown.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(output), password) || strings.Contains(string(output), otherPassword) {
+				t.Fatal("the start showed a password")
+			}
+			if runErr != nil || strings.Count(string(output), c.warning) != 1 {
+				t.Fatalf("start: %v, output %q", runErr, output)
+			}
+			if got, err := os.ReadFile(report); err != nil || string(got) != "clean" {
+				t.Fatalf("harness: %q %v", got, err)
+			}
+		})
 	}
 }

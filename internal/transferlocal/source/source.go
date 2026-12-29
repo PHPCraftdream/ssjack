@@ -3,6 +3,7 @@
 package source
 
 import (
+	"context"
 	"io"
 	"io/fs"
 	"os"
@@ -19,9 +20,30 @@ import (
 // walkState carries the walk budget so a tree can be refused while walking,
 // not only after the manifest is complete.
 type walkState struct {
+	ctx    context.Context
 	limits transfercore.Limits
 	total  int64
 	count  int
+}
+
+func (s *walkState) cancelled() error {
+	if s.ctx.Err() != nil {
+		return transfercore.Fail(transfercore.ClassCancelled, "transfer was cancelled")
+	}
+	return nil
+}
+
+// cancelReader makes the walk stop between two blocks of a file.
+type cancelReader struct {
+	io.Reader
+	state *walkState
+}
+
+func (r cancelReader) Read(p []byte) (int, error) {
+	if err := r.state.cancelled(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
 }
 
 const msgControlTree = "source tree contains a protected control entry (.git, .ssh, .claude or .mcp.json)"
@@ -42,7 +64,7 @@ func refuseControl(root, rel string) error {
 // file rel yields a single-file manifest. Tree manifests list dirs and files
 // relative to the walked rel directory; walking a single regular file yields
 // a one-entry manifest whose Path is rel itself.
-func Walk(root, rel string, limits transfercore.Limits) (transfercore.Manifest, error) {
+func Walk(ctx context.Context, root, rel string, limits transfercore.Limits) (transfercore.Manifest, error) {
 	if err := limits.Validate(); err != nil {
 		return transfercore.Manifest{}, transfercore.Fail(transfercore.ClassInternal, "transfer limits are invalid")
 	}
@@ -53,12 +75,13 @@ func Walk(root, rel string, limits transfercore.Limits) (transfercore.Manifest, 
 	if err := refuseControl(root, rel); err != nil {
 		return transfercore.Manifest{}, err
 	}
+	state := &walkState{ctx: ctx, limits: limits}
 	var m transfercore.Manifest
 	if info.Regular && rel != "" {
 		if info.MultiLinked {
 			return transfercore.Manifest{}, transfercore.Fail(transfercore.ClassRefusedPath, "source file has more than one hard link")
 		}
-		n, digest, err := hashOneFile(root, rel, &walkState{limits: limits})
+		n, digest, err := hashOneFile(root, rel, state)
 		if err != nil {
 			return transfercore.Manifest{}, err
 		}
@@ -69,7 +92,6 @@ func Walk(root, rel string, limits transfercore.Limits) (transfercore.Manifest, 
 	if !info.Dir {
 		return transfercore.Manifest{}, transfercore.Fail(transfercore.ClassRefusedPath, "source entry type is not supported")
 	}
-	state := &walkState{limits: limits}
 	if err := walk(root, abs, rel, "", &m, state); err != nil {
 		return transfercore.Manifest{}, err
 	}
@@ -80,11 +102,17 @@ func Walk(root, rel string, limits transfercore.Limits) (transfercore.Manifest, 
 // walk recurses one directory, refusing anything that is not a plain file or
 // directory and re-checking limits on every entry.
 func walk(root, absDir, dirRel, relPrefix string, m *transfercore.Manifest, state *walkState) error {
+	if err := state.cancelled(); err != nil {
+		return err
+	}
 	entries, err := readDirBeneath(root, dirRel)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
+		if err := state.cancelled(); err != nil {
+			return err
+		}
 		childRel := pathsafe.JoinRel(relPrefix, entry.Name())
 		if err := pathsafe.ValidateLocalRelPath(childRel, state.limits); err != nil {
 			return err
@@ -154,7 +182,10 @@ func hashOneFile(root, rel string, state *walkState) (int64, [32]byte, error) {
 		return 0, [32]byte{}, transfercore.Fail(transfercore.ClassLimit, "transfer exceeds the configured limits")
 	}
 	c := hashcount.New(nil)
-	if _, err := io.Copy(c, file); err != nil {
+	if _, err := io.Copy(c, cancelReader{file, state}); err != nil {
+		if cancelled := state.cancelled(); cancelled != nil {
+			return 0, [32]byte{}, cancelled
+		}
 		return 0, [32]byte{}, transfercore.Fail(transfercore.ClassInternal, "source could not be read")
 	}
 	n := c.Count()

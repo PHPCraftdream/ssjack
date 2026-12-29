@@ -88,8 +88,12 @@ func TestApplicationCapturesKnownValuesOnlyThroughGuard(t *testing.T) {
 	defer cancel()
 	manager := fixtureManager(t, ctx)
 	var started remote.StartOutput
-	applicationCall(t, ctx, manager, "app_start", Input{Application: fixtureName, Arguments: []string{"inspect", "synthetic-app-credential"}}, &started)
+	applicationCall(t, ctx, manager, "app_start", Input{Application: fixtureName, Arguments: []string{"inspect", "synthetic-app-credential", "{{KEY}}"}}, &started)
 	out := readApplication(t, ctx, manager, started.JobID)
+	// Placeholders are for SSH and mcp-jack; an application gets them as written.
+	if !strings.Contains(string(out.Stdout), "{{KEY}}") {
+		t.Fatalf("application arguments were changed: %q", out.Stdout)
+	}
 	if out.ExitCode != 7 || out.Error != "" || strings.Contains(string(out.Stdout), "synthetic-app-credential") || !strings.Contains(string(out.Stdout), outputguard.Marker) || string(out.Stderr) != "***" {
 		t.Fatal("application model output bypassed known-value or bootstrap masking")
 	}
