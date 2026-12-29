@@ -783,7 +783,38 @@ func (h servedHandle) TakeTransport() (mcp.Transport, error) {
 	if _, err := server.Connect(context.Background(), serve, nil); err != nil {
 		return nil, err
 	}
-	return client, nil
+	return pipeTransport{client}, nil
+}
+
+// pipeTransport ends the reads of a closed in-memory connection with io.EOF, as
+// the transports of the bridge do. The SDK closes the pipe before it marks the
+// connection closed, and a read in between would fail the close.
+type pipeTransport struct{ mcp.Transport }
+
+func (p pipeTransport) Connect(ctx context.Context) (mcp.Connection, error) {
+	conn, err := p.Transport.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &pipeConnection{Connection: conn}, nil
+}
+
+type pipeConnection struct {
+	mcp.Connection
+	closing atomic.Bool
+}
+
+func (c *pipeConnection) Read(ctx context.Context) (jsonrpc.Message, error) {
+	message, err := c.Connection.Read(ctx)
+	if err != nil && c.closing.Load() {
+		err = io.EOF
+	}
+	return message, err
+}
+
+func (c *pipeConnection) Close() error {
+	c.closing.Store(true)
+	return c.Connection.Close()
 }
 
 func binding(account string) mcpdirectory.Binding {
