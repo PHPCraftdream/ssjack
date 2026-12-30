@@ -13,6 +13,7 @@ class AuditTests(unittest.TestCase):
         self.policy = {
             "modules": {"example.org/dep": {"version": "v1", "license_file": "LICENSE", "source_sha256": hashlib.sha256(b"MIT").hexdigest(), "license_sha256": h("MIT"), "source": "https://example.org/LICENSE", "source_review": "verified", "notice_heading": "Example"}},
             "toolchain": {"LICENSE": {"source_sha256": hashlib.sha256(b"Go").hexdigest(), "sha256": h("Go"), "source": "https://github.com/golang/go/blob/go1.26.12/LICENSE", "source_review": "verified", "notice_heading": "Runtime"}, "PATENTS": {"source_sha256": hashlib.sha256(b"Patent").hexdigest(), "sha256": h("Patent"), "source": "https://github.com/golang/go/blob/go1.26.12/PATENTS", "source_review": "verified", "notice_heading": "Patent"}},
+            "incorporated": {},
             "embedded": {"LICENSE-MIT": {"kind": "file", "sha256": h("project")}},
             "factual_source_review": "verified",
             "legal_review": "required-not-asserted",
@@ -125,6 +126,19 @@ class AuditTests(unittest.TestCase):
         self.policy["factual_source_review"] = "verified"
         self.policy["legal_review"] = "approved"
         with self.assertRaises(ValueError): self.check()
+
+    def test_incorporated_notice_must_be_present_exact_and_reviewed(self):
+        base = "## Example\n```text\nMIT\n```\n## Runtime\n```text\nGo\n```\n## Patent\n```text\nPatent\n```\n"
+        entry = {"source": "https://example.org/data", "source_review": "verified", "sha256": h("Data terms")}
+        self.policy["incorporated"] = {"Data": entry}
+        notice = "## Data\n```text\nData terms\n```\n"
+        self.check(base + notice)
+        for bad in ("", "## Data\n```text\nother\n```\n", notice + notice):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "incorporated notice mismatch"):
+                self.check(base + bad)
+        entry["source_review"] = "review-required"
+        with self.assertRaisesRegex(ValueError, "incorporated source review"):
+            self.check(base + notice)
 
     def test_rejects_unreviewed_module_source(self):
         self.policy["modules"]["example.org/dep"]["source_review"] = "review-required"

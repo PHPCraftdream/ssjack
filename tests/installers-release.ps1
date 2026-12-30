@@ -66,11 +66,16 @@ try {
             throw "Wrong build identity: $identity"
         }
         Write-Host $identity
-        # Through a file: PowerShell decodes and splits what a program prints.
-        $printed = Join-Path $temporary 'licenses.txt'
-        $process = Start-Process -FilePath $installed -ArgumentList '--licenses' -NoNewWindow -Wait -PassThru -RedirectStandardOutput $printed
+        # As bytes: PowerShell can decode and split what a program prints.
+        $start = [Diagnostics.ProcessStartInfo]::new($installed, '--licenses')
+        $start.UseShellExecute = $false
+        $start.RedirectStandardOutput = $true
+        $process = [Diagnostics.Process]::Start($start)
+        $printed = [IO.MemoryStream]::new()
+        $process.StandardOutput.BaseStream.CopyTo($printed)
+        $process.WaitForExit()
         if ($process.ExitCode -ne 0) { throw "--licenses ended with code $($process.ExitCode)." }
-        if ([IO.File]::ReadAllText($printed) -cne $licenses) { throw 'The licence text differs from the source.' }
+        if ([Text.Encoding]::UTF8.GetString($printed.ToArray()) -cne $licenses) { throw 'The licence text differs from the source.' }
     }
     Write-Host 'The release files install and start on this computer.'
 } finally {

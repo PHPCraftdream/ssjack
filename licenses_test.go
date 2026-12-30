@@ -20,6 +20,7 @@ func TestLicenseTextIncludesProjectAndPinnedDependencyNotices(t *testing.T) {
 		"The Ktav contributors", "licensing transition from the MIT License to the Apache License", "JSON Schema Go Project Authors",
 		"Kohei YOSHIDA", "The Go Authors", "v0.8.1", "v1.8.0", "v0.4.3", "v3.0.2",
 		"v0.56.0", "v0.47.0", "v0.45.0", "go1.26.12", "Additional IP Rights Grant (Patents)",
+		"UNICODE LICENSE V3", "Nicholas Marriott",
 	} {
 		if !strings.Contains(text, required) {
 			t.Fatalf("missing distribution notice %q", required)

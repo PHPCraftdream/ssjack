@@ -95,6 +95,14 @@ def validate(inventories, notices, policy, license_texts, embedded_texts, embed_
             inside = False
         elif inside:
             current.append(line)
+    # Code and data copied into modules: no module file holds these texts.
+    for heading, entry in policy["incorporated"].items():
+        if entry.get("source_review") != "verified" or not entry.get("source"):
+            raise ValueError(f"incorporated source review is incomplete: {heading}")
+        blocks = [block for block in actual_blocks if block[0] == heading]
+        if len(blocks) != 1 or digest(blocks[0][1]) != entry["sha256"]:
+            raise ValueError(f"incorporated notice mismatch: {heading}")
+        actual_blocks.remove(blocks[0])
     if inside or sorted(actual_blocks) != sorted(set(expected_blocks)):
         raise ValueError("notice heading/text pairs do not match policy components")
     expected_embeds = {n for n, e in policy["embedded"].items() if e["kind"] in ("file", "notice")}

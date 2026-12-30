@@ -35,6 +35,10 @@
     "LICENSE": {"sha256": "22975ebe413674bc619428a26e53412013dccffa69e2f27100dbd8d946fde287", "source_sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad", "source": "https://github.com/golang/go/blob/go1.26.12/LICENSE", "source_review": "verified", "notice_heading": "Go runtime and Go extended libraries"},
     "PATENTS": {"sha256": "2728f4d067c60d35428020435045d9a8340391082b792d9529fa52bfa4f40993", "source_sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc", "source": "https://github.com/golang/go/blob/go1.26.12/PATENTS", "source_review": "verified", "notice_heading": "Go runtime and Go extended libraries"}
   },
+  "incorporated": {
+    "Unicode Character Database": {"source": "https://www.unicode.org/license.txt", "source_review": "verified", "sha256": "8fa201617d2c10c64205a88903dfac046417e6b95748e36b492026fbc38c5b94"},
+    "tmux colour.c": {"source": "https://github.com/tmux/tmux/blob/3.5a/colour.c", "source_review": "verified", "sha256": "154f0b0f5587b5a846560eea3fd9de59cc3fec47367417b5a132f46cbc090875"}
+  },
   "embedded": {
     "LICENSE-MIT": {"kind": "file", "sha256": "0bfaa2eb2e1aac6f66914ad0606ca5c65cd4d21b51b5b8ce824506919908940b"},
     "LICENSE-APACHE": {"kind": "file", "sha256": "283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b"},

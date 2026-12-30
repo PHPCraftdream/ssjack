@@ -10,4 +10,6 @@ CI reads each pinned `golang.org/x/crypto`, `golang.org/x/sys`, `golang.org/x/te
 
 The Go `EmbedFiles` inventory is collected only for first-party packages across CLI and UI plugin targets; module dependency embeds are excluded because dependency licenses are tracked by module policy. Paths are normalized relative to repository root. Explicit embedded policy includes project license files and plugin assets; `THIRD_PARTY_NOTICES.md` is dynamic and is checked against active module/toolchain license and PATENTS texts rather than self-digested. Project embed hashes were derived from local files, not legal review.
 
+`incorporated` in the policy lists material that dependencies copied from elsewhere and whose terms are not in their own license files: Unicode data tables and one function ported from tmux. CI checks that each of these notices is present once and matches the recorded hash. It does not discover new copied material, so look for it when a dependency changes.
+
 On dependency/toolchain updates, pin versions, inspect exact upstream terms, verify hashes, and refresh source attribution and notice text. Review copyright, attribution, patent, and redistribution conditions with a human before distribution.
